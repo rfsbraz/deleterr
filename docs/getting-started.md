@@ -98,7 +98,7 @@ The repository includes a Community Applications XML template at [`templates/del
 3. Confirm the Config path (`/config`, default `/mnt/user/appdata/deleterr`).
 4. Click **Apply**.
 
-The container stays idle until `/config/settings.yaml` exists. Copy [`config/settings.yaml.example`](https://github.com/rfsbraz/deleterr/blob/main/config/settings.yaml.example) to that path as `settings.yaml`. Set your service URLs and keys. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`. `localhost` in that file refers to the container, not the Unraid host. Use the server IP or a shared Docker network name. Then restart the container.
+The container stays idle until `/config/settings.yaml` exists. Copy [`config/settings.yaml.example`](https://github.com/rfsbraz/deleterr/blob/main/config/settings.yaml.example) to that path as `settings.yaml`. Set your service URLs and keys. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`. `localhost` in that file refers to the container, not the Unraid host. Use the Unraid host IP, or another container name if they share a custom network. The example Movies library cannot keep both `watch_status` and `apply_last_watch_threshold_to_collections`, so remove one of them. Then restart the container.
 
 The template pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
 
