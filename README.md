@@ -195,10 +195,10 @@ The container reads `/config/settings.yaml`. If that file is missing, Deleterr l
 
 1. Copy [config/settings.yaml.example](config/settings.yaml.example) to `/mnt/user/appdata/deleterr/settings.yaml` on the Unraid server.
 2. Edit that file. Set your Plex, Radarr, and/or Sonarr URLs and keys. Use the Unraid host IP, or another container name if they share a custom network. On the default bridge network, `localhost` inside the container is not your Unraid server.
-3. Keep `dry_run: true` for the first run.
+3. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`.
 4. Restart the container.
 
-The template pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly on Sunday at 3 AM (UTC unless you set `scheduler.timezone` in the file).
+The template pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
 
 ## Leaving Soon: Give Users Time to Watch
 

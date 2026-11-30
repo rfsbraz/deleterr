@@ -161,6 +161,50 @@ def test_overview_covers_yaml_config_and_no_web_ui():
     assert "dry_run" in lowered or "dry run" in lowered
 
 
+def _section(path: Path, heading: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    start = text.index(heading)
+    rest = text[start + len(heading):]
+    # Stop at the next same-level markdown heading.
+    nxt = rest.find("\n## ")
+    return heading + (rest if nxt == -1 else rest[:nxt])
+
+
+def _unraid_copy_places() -> list[tuple[str, str]]:
+    return [
+        ("templates/deleterr.xml Overview", _text(_root(), "Overview")),
+        (
+            "README.md Install on Unraid",
+            _section(REPO_ROOT / "README.md", "## Install on Unraid"),
+        ),
+        (
+            "docs/getting-started.md Install on Unraid",
+            _section(REPO_ROOT / "docs" / "getting-started.md", "## Install on Unraid"),
+        ),
+    ]
+
+
+WEEKDAY_NAMES = (
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+)
+
+
+def test_unraid_schedule_copy_has_no_weekday():
+    """The new Unraid copy must not name a weekday. Leave other Sunday text alone."""
+    for place, text in _unraid_copy_places():
+        lowered = text.lower()
+        for day in WEEKDAY_NAMES:
+            assert day.lower() not in lowered, f"{place} names a weekday ({day})"
+        assert "weekly at 3 AM UTC" in text, f"{place} should say weekly at 3 AM UTC"
+        assert "scheduler.timezone" in text, f"{place} should mention scheduler.timezone"
+
+
 def test_required_paths_are_mapped():
     configs = {
         cfg.attrib.get("Target"): cfg

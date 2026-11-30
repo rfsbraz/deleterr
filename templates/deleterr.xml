@@ -12,7 +12,7 @@
   <ReadMe>https://github.com/rfsbraz/deleterr#install-on-unraid</ReadMe>
   <TemplateURL>https://raw.githubusercontent.com/rfsbraz/deleterr/main/templates/deleterr.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/rfsbraz/deleterr/main/templates/icon.png</Icon>
-  <Overview>Self-hosted Plex library cleaner that removes media through Radarr and Sonarr based on watch history and your rules. This container has no web UI. Configuration is a YAML file at /config/settings.yaml. Copy the example from the repository to the Config path, set dry_run to true for the first run, and point Plex, Radarr, and Sonarr URLs at your other containers or the Unraid host (localhost inside the container is not the host). The built-in scheduler is on by default and runs weekly on Sunday at 3 AM UTC unless you set scheduler.timezone in that file.</Overview>
+  <Overview>Self-hosted Plex library cleaner that removes media through Radarr and Sonarr based on watch history and your rules. This container has no web UI. Configuration is a YAML file at /config/settings.yaml. Copy the example from the repository to the Config path, set dry_run to true for the first run, and point Plex, Radarr, and Sonarr URLs at your other containers or the Unraid host (localhost inside the container is not the host). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set scheduler.timezone in settings.yaml to use local time.</Overview>
   <Category>MediaApp:Other</Category>
   <ExtraSearchTerms>plex radarr sonarr tautulli media cleanup library leaving soon</ExtraSearchTerms>
   <Requires>A Plex server, at least one of Radarr or Sonarr, and a settings.yaml file in the Config path. Tautulli or Tracearr is optional for watch history.</Requires>
