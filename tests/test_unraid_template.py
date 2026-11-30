@@ -249,6 +249,22 @@ def test_unraid_docs_warn_about_movies_both_keys():
         )
 
 
+LIBRARY_FOLLOWS_INSTANCE_SENTENCE = (
+    "Also remove any library that names an instance you removed."
+)
+
+
+def test_unraid_docs_remove_libraries_for_removed_instances():
+    """Removing a sonarr or radarr instance is not enough if a library still names it."""
+    for place, text in (
+        ("README.md Install on Unraid", _readme_unraid()),
+        ("docs/getting-started.md Install on Unraid", _getting_started_unraid()),
+    ):
+        assert LIBRARY_FOLLOWS_INSTANCE_SENTENCE in text, (
+            f"{place} must say to also remove any library that names an instance you removed"
+        )
+
+
 def test_required_paths_are_mapped():
     configs = {
         cfg.attrib.get("Target"): cfg
