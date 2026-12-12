@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>deleterr</Name>
+  <Repository>rfsbraz/deleterr:latest</Repository>
+  <Registry>https://hub.docker.com/r/rfsbraz/deleterr</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rfsbraz/deleterr/issues</Support>
+  <Project>https://github.com/rfsbraz/deleterr</Project>
+  <GitHub>https://github.com/rfsbraz/deleterr</GitHub>
+  <ReadMe>https://github.com/rfsbraz/deleterr#install-on-unraid</ReadMe>
+  <TemplateURL>https://raw.githubusercontent.com/rfsbraz/deleterr/main/templates/deleterr.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/rfsbraz/deleterr/main/templates/icon.png</Icon>
+  <Overview>Self-hosted Plex library cleaner that removes media through Radarr and Sonarr based on watch history and your rules. This container has no web UI. Configuration is a YAML file at /config/settings.yaml. Copy the example from the repository to the Config path, set dry_run to true for the first run, and point Plex, Radarr, and Sonarr URLs at your other containers or the Unraid host (localhost inside the container is not the host). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set scheduler.timezone in settings.yaml to use local time.</Overview>
+  <Category>MediaApp:Other</Category>
+  <ExtraSearchTerms>plex radarr sonarr tautulli media cleanup library leaving soon</ExtraSearchTerms>
+  <Requires>A Plex server, at least one of Radarr or Sonarr, and a settings.yaml file in the Config path. Tautulli or Tracearr is optional for watch history.</Requires>
+  <License>MIT</License>
+  <DonateText>Buy me a coffee</DonateText>
+  <DonateLink>https://buymeacoffee.com/rfsbraz</DonateLink>
+  <Date>2026-11-30</Date>
+  <Changes>Add the initial Unraid Community Applications template.</Changes>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/deleterr" Mode="rw" Description="settings.yaml, logs, and run state. Copy settings.yaml.example here as settings.yaml before the first start. The container stays idle if that file is missing." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Log Level" Target="LOG_LEVEL" Default="INFO" Description="Log verbosity. Use INFO or DEBUG. The app reads this at startup." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Timezone" Target="TZ" Default="UTC" Description="Container timezone, for example Europe/Lisbon. The scheduler timezone is set separately with scheduler.timezone in settings.yaml." Type="Variable" Display="always" Required="false" Mask="false"/>
+</Container>
