@@ -173,6 +173,35 @@ For a one-time run (no scheduler), add `--run-once`:
 docker run -v ./config:/config ghcr.io/rfsbraz/deleterr:latest --run-once
 ```
 
+Installing on Unraid? See [Install on Unraid](#install-on-unraid) for the Community Applications user template.
+
+
+## Install on Unraid
+
+This repository includes a Community Applications XML template at [templates/deleterr.xml](templates/deleterr.xml). It is not listed in the Community Applications store yet. Install it as a user template.
+
+### Add the template
+
+1. Copy `templates/deleterr.xml` to `/boot/config/plugins/dockerMan/templates-user/deleterr.xml` on your Unraid server.
+2. Open the **Docker** tab and click **Add Container**.
+3. Select **deleterr** from the **Template** dropdown.
+4. Confirm the **Config** host path (default `/mnt/user/appdata/deleterr`). This is `/config` in the container. Logs go in `logs/` under that path.
+5. Set **Timezone** if you want container time to match the server. The scheduler timezone is set in `settings.yaml`.
+6. Click **Apply**.
+
+### Add settings.yaml
+
+The container reads `/config/settings.yaml`. If that file is missing, Deleterr logs an error and stays idle.
+
+1. Copy [config/settings.yaml.example](config/settings.yaml.example) to `/mnt/user/appdata/deleterr/settings.yaml` on the Unraid server.
+2. Edit that file. Set your Plex, Radarr, and/or Sonarr URLs and keys. Use the Unraid host IP, or another container name if they share a custom network. On the default bridge network, `localhost` inside the container is not your Unraid server.
+3. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`.
+4. Also remove any library that names an instance you removed.
+5. The example Movies library cannot keep both `watch_status` and `apply_last_watch_threshold_to_collections`, so remove one of them.
+6. Restart the container.
+
+The template pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
+
 ## Leaving Soon: Give Users Time to Watch
 
 The **Leaving Soon** feature implements a "death row" pattern that warns users before content is removed:
