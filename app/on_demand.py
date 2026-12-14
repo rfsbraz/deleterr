@@ -271,9 +271,15 @@ class OnDemandCleaner:
                 continue
 
             library_name = library.get("name", "Unknown")
+            rules_library = library
+            if library.get("keep_collections_together"):
+                # Emergency cleanup deletes one movie at a time and stops at the target,
+                # so it cannot keep a collection together.
+                logger.info(f"Library '{library_name}': keep_collections_together is ignored by --free-up")
+                rules_library = {**library, "keep_collections_together": False}
             try:
                 candidates = self.media_cleaner.get_ordered_candidates(
-                    library, instance, media_type, all_data
+                    rules_library, instance, media_type, all_data
                 )
             except (ConfigurationError, TautulliApiError) as e:
                 logger.error(f"Failed to gather candidates for library '{library_name}': {e}")

@@ -31,6 +31,12 @@ libraries:
 
 Every movie counts against `max_actions_per_run`, or `batch_size` with [Leaving Soon](leaving-soon.md). A collection that does not fit in the remaining slots waits for a later run. A collection larger than the limit goes alone when it comes first, so it is never split.
 
+With Leaving Soon, a collection is deleted only when every one of its movies is still in the Leaving Soon batch and still qualifies. If someone removes one movie from the Leaving Soon collection, none of the others are deleted that run, and the collection is tagged again as a whole.
+
+## On-demand cleanup
+
+`--free-up` deletes one movie at a time and stops at the free-space target, so it ignores `keep_collections_together`.
+
 ## Output
 
 In dry runs, in the Leaving Soon tagging list, and in notifications, each movie of a collection shows `[collection: <name>]` and the movies of a collection are listed next to each other.

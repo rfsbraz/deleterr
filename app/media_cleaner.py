@@ -401,6 +401,16 @@ def take_batch(candidates, limit):
     return batch
 
 
+def whole_groups_only(selected, candidates):
+    """Drop selected movies whose collection group is only partly selected (#425)."""
+    chosen = {id(m) for m in selected}
+    partial = {
+        m[COLLECTION_GROUP_KEY] for m in candidates
+        if m.get(COLLECTION_GROUP_KEY) and id(m) not in chosen
+    }
+    return [m for m in selected if m.get(COLLECTION_GROUP_KEY) not in partial]
+
+
 def collection_info(media_data):
     """Log text for a movie that is deleted together with a Plex collection."""
     label = media_data.get(COLLECTION_GROUP_KEY)
@@ -862,17 +872,18 @@ class MediaCleaner:
                 library, movies_library, all_movie_data, movie_activity, trakt_movies,
                 radarr_instance=radarr_instance, mdblist_items=mdblist_items
             )
-            batch = None
-            if library.get("keep_collections_together"):
+            grouped = library.get("keep_collections_together")
+            if grouped:
                 candidates = list(candidates)
-                batch = {id(m) for m in take_batch(candidates, max_actions_per_run or len(candidates))}
+                batch = take_batch(candidates, max_actions_per_run or len(candidates))
+                in_batch = {id(m) for m in batch}
+                preview_candidates = take_batch(
+                    [m for m in candidates if id(m) not in in_batch], preview_next
+                )
+                candidates = batch
 
             for radarr_movie in candidates:
-                if (
-                        id(radarr_movie) not in batch
-                        if batch is not None
-                        else max_actions_per_run and actions_performed >= max_actions_per_run
-                ):
+                if not grouped and max_actions_per_run and actions_performed >= max_actions_per_run:
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(radarr_movie)

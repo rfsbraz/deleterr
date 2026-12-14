@@ -356,3 +356,67 @@ def test_death_row_deletion_log_names_the_collection(deleterr_instance):
         )
 
     assert mock_logger.log_deletion.call_args.kwargs["extra_info"] == "collection: Wick"
+
+
+# --- review follow-ups: partial death row, previews, on-demand ----------------
+
+
+def test_death_row_with_only_part_of_a_collection_deletes_nothing(deleterr_instance):
+    group = [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3)]
+    deleterr_instance._get_death_row_items = MagicMock(return_value=[MagicMock(ratingKey=1)])
+    deleterr_instance._get_deletion_candidates = MagicMock(return_value=group)
+    deleterr_instance.media_server.find_item.side_effect = (
+        lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    )
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+
+    _, deleted, preview, *_ = deleterr_instance._process_death_row(library, MagicMock(), "movie")
+
+    assert deleted == []
+    assert [m["title"] for m in preview] == ["W1", "W2", "W3"]
+
+
+def test_death_row_with_a_whole_collection_deletes_all(deleterr_instance):
+    group = [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3)]
+    deleterr_instance._get_death_row_items = MagicMock(
+        return_value=[MagicMock(ratingKey=i) for i in (1, 2, 3)]
+    )
+    deleterr_instance._get_deletion_candidates = MagicMock(return_value=group)
+    deleterr_instance.media_server.find_item.side_effect = (
+        lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    )
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+
+    _, deleted, *_ = deleterr_instance._process_death_row(library, MagicMock(), "movie")
+
+    assert [m["title"] for m in deleted] == ["W1", "W2", "W3"]
+
+
+def test_preview_candidates_do_not_split_a_collection(media_cleaner):
+    titles = {1: "Solo", 2: "W1", 3: "W2", 4: "W3"}
+    plex_library, radarr = _setup(media_cleaner, titles, {"Wick": [2, 3, 4]})
+
+    _, deleted, preview = _run_movies(media_cleaner, radarr, plex_library, LIBRARY, 2, 1)
+
+    assert _titles(deleted) == ["Solo"]
+    assert _titles(preview) == ["W1", "W2", "W3"]
+
+
+def test_free_up_ignores_the_option():
+    """--free-up deletes one movie at a time, so it does not group collections."""
+    from app.on_demand import OnDemandCleaner
+
+    config = MagicMock(settings={
+        "dry_run": True, "sonarr": [], "radarr": [], "plex": {"url": "http://p", "token": "t"},
+        "libraries": [{"name": "Movies", "radarr": "R", "keep_collections_together": True}],
+    })
+    with patch("app.on_demand.PlexMediaServer"), patch("app.on_demand.MediaCleaner"), \
+            patch("app.on_demand.NotificationManager"):
+        cleaner = OnDemandCleaner(config)
+    cleaner.radarr = {"R": MagicMock()}
+    cleaner.media_cleaner.get_ordered_candidates.return_value = []
+
+    cleaner._gather_candidates([{"path": "/data", "libraries": []}], target_bytes=1)
+
+    asked = cleaner.media_cleaner.get_ordered_candidates.call_args.args[0]
+    assert asked["keep_collections_together"] is False

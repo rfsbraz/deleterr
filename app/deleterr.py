@@ -23,6 +23,7 @@ from app.media_cleaner import (
     collection_info,
     parse_leaving_soon_duration,
     take_batch,
+    whole_groups_only,
 )
 from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
@@ -501,6 +502,8 @@ class Deleterr:
             for plex_key in death_row_keys:
                 if plex_key in candidate_by_plex_key:
                     items_to_delete.append(candidate_by_plex_key[plex_key])
+            # A collection goes together or not at all (keep_collections_together)
+            items_to_delete = whole_groups_only(items_to_delete, all_deletion_candidates)
 
         saved_space = 0
         deleted_items = []
