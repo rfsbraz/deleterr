@@ -390,6 +390,8 @@ def take_batch(candidates, limit):
     A group that does not fit in the remaining slots waits for the next run.
     A group larger than ``limit`` goes alone when it comes first.
     """
+    if limit is None:
+        return list(candidates)
     if limit <= 0:
         return []
     batch = []
@@ -1507,7 +1509,15 @@ class MediaCleaner:
         self.watched_collections = set()
         self._collection_membership = None
         if apply_last_watch_threshold_to_collections or keep_collections_together:
-            self._collection_membership = self.load_collection_membership(plex_library)
+            self._collection_membership = self.load_collection_membership(
+                plex_library,
+                " and ".join(
+                    name for name, on in (
+                        ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
+                        ("keep_collections_together", keep_collections_together),
+                    ) if on
+                ),
+            )
 
         if (
                 apply_last_watch_threshold_to_collections
@@ -1720,7 +1730,7 @@ class MediaCleaner:
 
         return True
 
-    def load_collection_membership(self, plex_library):
+    def load_collection_membership(self, plex_library, needed_by="apply_last_watch_threshold_to_collections"):
         """Map each item's ratingKey to the titles of its Plex collections.
 
         Library listings return partial items whose ``collections`` can be
@@ -1738,7 +1748,7 @@ class MediaCleaner:
             logger.warning(
                 f"Could not load Plex collections for library "
                 f"'{getattr(plex_library, 'title', plex_library)}': {e}. "
-                f"apply_last_watch_threshold_to_collections can't be verified, "
+                f"{needed_by} can't be verified, "
                 f"so no items will be deleted from this library this run."
             )
             return COLLECTIONS_UNAVAILABLE

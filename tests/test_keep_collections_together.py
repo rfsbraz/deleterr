@@ -298,7 +298,8 @@ LEAVING_SOON = {"collection": {"name": "Leaving Soon"}, "batch_size": 2}
 def test_leaving_soon_batch_never_splits_a_collection(deleterr_instance):
     candidates = [_candidate(1, "W1", "Wick"), _candidate(2, "W2", "Wick"),
                   _candidate(3, "W3", "Wick"), _candidate(4, "Solo")]
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
 
     _, _, preview, *_ = _death_row(deleterr_instance, candidates, library)
 
@@ -308,7 +309,8 @@ def test_leaving_soon_batch_never_splits_a_collection(deleterr_instance):
 def test_leaving_soon_collection_that_does_not_fit_waits(deleterr_instance):
     candidates = [_candidate(1, "Solo"), _candidate(2, "W1", "Wick"),
                   _candidate(3, "W2", "Wick"), _candidate(4, "W3", "Wick")]
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
 
     _, _, preview, *_ = _death_row(deleterr_instance, candidates, library)
 
@@ -317,7 +319,8 @@ def test_leaving_soon_collection_that_does_not_fit_waits(deleterr_instance):
 
 def test_leaving_soon_batch_without_collections_is_a_plain_slice(deleterr_instance):
     candidates = [_candidate(i, f"M{i}") for i in range(1, 5)]
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
 
     _, _, preview, *_ = _death_row(deleterr_instance, candidates, library)
 
@@ -325,7 +328,8 @@ def test_leaving_soon_batch_without_collections_is_a_plain_slice(deleterr_instan
 
 
 def test_dry_run_leaving_soon_lists_collection(deleterr_instance):
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
     preview = [_candidate(1, "W1", "Wick"), _candidate(4, "Solo")]
 
     with patch("app.deleterr.logger") as mock_logger:
@@ -368,7 +372,8 @@ def test_death_row_with_only_part_of_a_collection_deletes_nothing(deleterr_insta
     deleterr_instance.media_server.find_item.side_effect = (
         lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
     )
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
 
     _, deleted, preview, *_ = deleterr_instance._process_death_row(library, MagicMock(), "movie")
 
@@ -385,7 +390,8 @@ def test_death_row_with_a_whole_collection_deletes_all(deleterr_instance):
     deleterr_instance.media_server.find_item.side_effect = (
         lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
     )
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON}
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
 
     _, deleted, *_ = deleterr_instance._process_death_row(library, MagicMock(), "movie")
 
@@ -420,3 +426,43 @@ def test_free_up_ignores_the_option():
 
     asked = cleaner.media_cleaner.get_ordered_candidates.call_args.args[0]
     assert asked["keep_collections_together"] is False
+
+
+def test_collection_load_warning_names_the_option_in_use(media_cleaner):
+    plex_library, radarr = _setup(media_cleaner, JOHN_WICK, WICK_COLLECTION)
+    plex_library.collections.side_effect = Exception("Plex down")
+
+    with patch("app.media_cleaner.logger") as mock_logger:
+        _candidates(media_cleaner, radarr)
+
+    message = mock_logger.warning.call_args.args[0]
+    assert "keep_collections_together can't be verified" in message
+    assert "apply_last_watch_threshold_to_collections" not in message
+
+
+def test_failed_delete_keeps_the_rest_of_the_collection(deleterr_instance):
+    group = [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3)]
+    deleterr_instance.config.settings["dry_run"] = False
+    deleterr_instance._get_death_row_items = MagicMock(
+        return_value=[MagicMock(ratingKey=i) for i in (1, 2, 3)]
+    )
+    deleterr_instance._get_deletion_candidates = MagicMock(return_value=group)
+    deleterr_instance.media_server.find_item.side_effect = (
+        lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    )
+    radarr = MagicMock()
+    radarr.del_movie.side_effect = Exception("Radarr down")
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
+               "keep_collections_together": True}
+
+    _, deleted, *_ = deleterr_instance._process_death_row(library, radarr, "movie")
+
+    assert deleted == []
+    assert radarr.del_movie.call_count == 1
+
+
+def test_take_batch_none_limit_takes_everything():
+    from app.media_cleaner import take_batch
+
+    items = [{"id": 1}, {"id": 2}]
+    assert take_batch(items, None) == items

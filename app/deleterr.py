@@ -15,6 +15,7 @@ from app.modules.plex import PlexMediaServer
 
 from app import logger
 from app.config import hang_on_error, load_config
+from app.constants import COLLECTION_GROUP_KEY
 from app.media_cleaner import (
     ConfigurationError,
     MediaCleaner,
@@ -541,7 +542,15 @@ class Deleterr:
             logger.info("No items in leaving_soon (first run or empty death row)")
 
         # Delete items that are in death row AND still match deletion rules
+        failed_groups = set()
         for media_item in items_to_delete:
+            group = media_item.get(COLLECTION_GROUP_KEY)
+            if group in failed_groups:
+                logger.warning(
+                    f"Skipping '{media_item['title']}': another movie of collection '{group}' "
+                    "could not be deleted. The rest of the collection will be retried on the next run."
+                )
+                continue
             if media_type == "movie":
                 disk_size = media_item.get("sizeOnDisk", 0)
                 extra_info = collection_info(media_item)
@@ -583,6 +592,8 @@ class Deleterr:
                         f"{'Radarr' if media_type == 'movie' else 'Sonarr'}: {e}. "
                         "Will retry on next run."
                     )
+                    if group:
+                        failed_groups.add(group)
                     continue
 
             deleted_items.append(media_item)
@@ -681,13 +692,14 @@ class Deleterr:
         else:
             # No duration, empty own death row, or only foreign items - add new candidates
             waiting_ids = {m.get("id") for m in waiting_media_items}
-            new_candidates = take_batch(
-                [
-                    m for m in all_deletion_candidates
-                    if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
-                ],
-                preview_next,
-            )
+            new_candidates = [
+                m for m in all_deletion_candidates
+                if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
+            ]
+            if library.get("keep_collections_together"):
+                new_candidates = take_batch(new_candidates, preview_next)
+            else:
+                new_candidates = new_candidates[:preview_next]
         preview_candidates = waiting_media_items + new_candidates
 
         logger.info(
