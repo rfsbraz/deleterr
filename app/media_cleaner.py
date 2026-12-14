@@ -384,11 +384,12 @@ class PlexLibraryIndex:
 COLLECTIONS_UNAVAILABLE = object()
 
 
-def take_batch(candidates, limit):
+def take_batch(candidates, limit, allow_oversized=True):
     """First ``limit`` candidates without splitting a collection group (#425).
 
     A group that does not fit in the remaining slots waits for the next run.
-    A group larger than ``limit`` goes alone when it comes first.
+    A group larger than ``limit`` goes alone when it comes first, unless
+    ``allow_oversized`` is False (other items already fill the cycle).
     """
     if limit is None:
         return list(candidates)
@@ -397,7 +398,7 @@ def take_batch(candidates, limit):
     batch = []
     for _, group in groupby(candidates, key=lambda m: m.get(COLLECTION_GROUP_KEY) or id(m)):
         group = list(group)
-        if batch and len(batch) + len(group) > limit:
+        if (batch or not allow_oversized) and len(batch) + len(group) > limit:
             break
         batch.extend(group)
     return batch

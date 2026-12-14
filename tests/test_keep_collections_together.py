@@ -608,3 +608,132 @@ def test_free_up_without_the_option_deletes_one_at_a_time_as_before():
     cleaner._process_disk(disk)
 
     assert cleaner.media_cleaner.delete_movie_if_allowed.call_count == 1
+
+
+# --- QA round 3: batch capacity, all-waiting shortcut, failed deletes ------------
+
+
+def _run_death_row(deleterr, candidates, tagged, dates, library, instance=None, dry_run=True):
+    """Death row with real tmdbIds, so the universe check treats tagged items as this entry's."""
+    deleterr.config.settings["dry_run"] = dry_run
+    instance = instance or MagicMock()
+    instance.get_movies.return_value = candidates
+    deleterr.media_server.get_guids.side_effect = lambda item: {"tmdb_id": item.ratingKey}
+    deleterr.media_server.find_item.side_effect = lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    deleterr._get_death_row_items = MagicMock(
+        return_value=[MagicMock(ratingKey=k, title=f"W{k}") for k in tagged]
+    )
+    deleterr._get_deletion_candidates = MagicMock(return_value=candidates)
+    deleterr.state_manager.get_tagged_dates.return_value = {str(k): v for k, v in dates.items()}
+    return deleterr._process_death_row(library, instance, "movie")
+
+
+def _library(batch_size, duration=None, keep=True):
+    leaving_soon = {"collection": {"name": "Leaving Soon"}, "batch_size": batch_size}
+    if duration:
+        leaving_soon["duration"] = duration
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": leaving_soon}
+    if keep:
+        library["keep_collections_together"] = True
+    return library
+
+
+def _four_film_collection_and_solos(solos=(5, 6)):
+    return (
+        [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3, 4)]
+        + [_candidate(i, f"S{i}") for i in solos]
+    )
+
+
+def test_held_collection_fills_the_batch(deleterr_instance):
+    """Three of four tagged, batch_size 2: the collection is the whole preview."""
+    _, _, preview, *_ = _run_death_row(
+        deleterr_instance, _four_film_collection_and_solos(), [1, 2, 3], {}, _library(2),
+    )
+
+    assert sorted(m["title"] for m in preview) == ["W1", "W2", "W3", "W4"]
+
+
+def test_new_candidates_only_fill_the_slots_a_held_collection_leaves(deleterr_instance):
+    """A held collection of four takes four of five slots, so one solo film is added."""
+    _, _, preview, *_ = _run_death_row(
+        deleterr_instance, _four_film_collection_and_solos((5, 6, 7)), [1, 2, 3], {}, _library(5),
+    )
+
+    assert sorted(m["title"] for m in preview) == ["S5", "W1", "W2", "W3", "W4"]
+
+
+def test_oversized_new_collection_is_not_added_beside_a_held_one(deleterr_instance):
+    held = [_candidate(i, f"H{i}", "Held") for i in (1, 2)]
+    other = [_candidate(i, f"O{i}", "Other") for i in (3, 4, 5)]
+    _, _, preview, *_ = _run_death_row(deleterr_instance, held + other, [1], {}, _library(2))
+
+    assert sorted(m["title"] for m in preview) == ["H1", "H2"]
+
+
+def test_waiting_member_still_completes_its_collection(deleterr_instance):
+    """One tagged member is waiting on its duration: untagged members are tagged now."""
+    result = _run_death_row(
+        deleterr_instance, _four_film_collection_and_solos(()), [1], {1: RECENT},
+        _library(5, duration="7d"),
+    )
+    _, deleted, preview, saved, *_ = result
+
+    assert preview is not None
+    assert deleted == [] and saved == []
+    assert sorted(m["title"] for m in preview) == ["W1", "W2", "W3", "W4"]
+
+
+def test_waiting_members_without_the_option_still_skip_the_scan(deleterr_instance):
+    plain = [_candidate(i, f"M{i}") for i in (1, 2)]
+    result = _run_death_row(
+        deleterr_instance, plain, [1], {1: RECENT}, _library(5, duration="7d", keep=False),
+    )
+
+    assert result[2] is None
+    deleterr_instance._get_deletion_candidates.assert_not_called()
+
+
+def test_failed_collection_delete_keeps_the_rest_tagged_with_their_dates(deleterr_instance):
+    instance = MagicMock()
+
+    def del_movie(movie_id, **kwargs):
+        if movie_id == 2:
+            raise Exception("Radarr down")
+
+    instance.del_movie.side_effect = del_movie
+    _, deleted, preview, saved, *_ = _run_death_row(
+        deleterr_instance, _four_film_collection_and_solos(()), [1, 2, 3, 4],
+        {1: OLD, 2: OLD, 3: OLD, 4: OLD}, _library(5, duration="7d"), instance, dry_run=False,
+    )
+
+    assert [m["title"] for m in deleted] == ["W1"]
+    assert sorted(m["title"] for m in preview) == ["W2", "W3", "W4"]
+    assert saved == []
+    removed = deleterr_instance.state_manager.remove_items.call_args.args[1]
+    assert removed == [1]
+
+
+def test_failed_delete_without_the_option_is_unchanged(deleterr_instance):
+    instance = MagicMock()
+    instance.del_movie.side_effect = Exception("Radarr down")
+    plain = [_candidate(i, f"M{i}") for i in (1, 2)]
+
+    _, deleted, preview, *_ = _run_death_row(
+        deleterr_instance, plain, [1, 2], {1: OLD, 2: OLD},
+        _library(5, duration="7d", keep=False), instance, dry_run=False,
+    )
+
+    assert deleted == []
+    assert preview == []
+
+
+def test_blank_limits_with_the_option_on_preview_everything(deleterr_instance):
+    library = {"name": "Movies", "radarr": "Radarr", "keep_collections_together": True,
+               "max_actions_per_run": None, "leaving_soon": {"collection": {"name": "Leaving Soon"}}}
+
+    _, _, preview, *_ = _run_death_row(
+        deleterr_instance, _four_film_collection_and_solos(), [1], {}, library,
+    )
+
+    assert len(preview) == 6

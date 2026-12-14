@@ -453,8 +453,10 @@ class Deleterr:
         # If all death row items are this entry's own and still waiting for duration, skip the
         # expensive candidate scan. The collection/state are already correct from the previous
         # run. A sibling's waiting items must not stop this entry from tagging its own batch.
+        # With keep_collections_together the scan is needed to tag the rest of a partly tagged collection.
         if (
             duration_str
+            and not library.get("keep_collections_together")
             and all_death_row_plex_items
             and not death_row_plex_items
             and all(item.ratingKey in universe_plex_keys for item in all_death_row_plex_items)
@@ -550,6 +552,7 @@ class Deleterr:
 
         # Delete items that are in death row AND still match deletion rules
         failed_groups = set()
+        retry_items = []  # not deleted this run and retried next run (keep_collections_together)
         for media_item in items_to_delete:
             group = media_item.get(COLLECTION_GROUP_KEY)
             if group in failed_groups:
@@ -557,6 +560,7 @@ class Deleterr:
                     f"Skipping '{media_item['title']}': another movie of collection '{group}' "
                     "could not be deleted. The rest of the collection will be retried on the next run."
                 )
+                retry_items.append(media_item)
                 continue
             if media_type == "movie":
                 disk_size = media_item.get("sizeOnDisk", 0)
@@ -601,6 +605,7 @@ class Deleterr:
                     )
                     if group:
                         failed_groups.add(group)
+                    retry_items.append(media_item)
                     continue
 
             deleted_items.append(media_item)
@@ -664,13 +669,16 @@ class Deleterr:
 
         # A collection that is only partly eligible or tagged is held as a whole: its
         # eligible members stay on death row and its untagged members join them.
-        held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
-        held_groups.discard(None)
-        if held_groups:
+        if library.get("keep_collections_together"):
+            # Members whose delete failed or was skipped stay tagged, with their dates, to be retried.
+            waiting_media_items = waiting_media_items + retry_items
+            held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
+            held_groups.discard(None)
             listed = {id(m) for m in waiting_media_items}
             waiting_media_items = waiting_media_items + [
                 m for m in all_deletion_candidates
                 if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
+                and m.get("id") not in deleted_ids
             ]
 
         # Preserve eligible (duration elapsed) items from other entries too. Own eligible
@@ -715,7 +723,13 @@ class Deleterr:
                 if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
             ]
             if library.get("keep_collections_together"):
-                new_candidates = take_batch(new_candidates, preview_next)
+                # Retained members count against the batch. An oversized new collection
+                # is only allowed when nothing retained already fills the cycle.
+                new_candidates = take_batch(
+                    new_candidates,
+                    None if preview_next is None else max(preview_next - len(waiting_media_items), 0),
+                    allow_oversized=not waiting_media_items,
+                )
             else:
                 new_candidates = new_candidates[:preview_next]
         preview_candidates = waiting_media_items + new_candidates
