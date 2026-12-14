@@ -15,7 +15,15 @@ from app.modules.plex import PlexMediaServer
 
 from app import logger
 from app.config import hang_on_error, load_config
-from app.media_cleaner import ConfigurationError, MediaCleaner, PartialDeletionError, WatchDataError, parse_leaving_soon_duration
+from app.media_cleaner import (
+    ConfigurationError,
+    MediaCleaner,
+    PartialDeletionError,
+    WatchDataError,
+    collection_info,
+    parse_leaving_soon_duration,
+    take_batch,
+)
 from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, LibraryStats
@@ -533,7 +541,7 @@ class Deleterr:
         for media_item in items_to_delete:
             if media_type == "movie":
                 disk_size = media_item.get("sizeOnDisk", 0)
-                extra_info = None
+                extra_info = collection_info(media_item)
             else:
                 disk_size = media_item.get("statistics", {}).get("sizeOnDisk", 0)
                 total_episodes = media_item.get("statistics", {}).get("episodeFileCount", 0)
@@ -670,10 +678,13 @@ class Deleterr:
         else:
             # No duration, empty own death row, or only foreign items - add new candidates
             waiting_ids = {m.get("id") for m in waiting_media_items}
-            new_candidates = [
-                m for m in all_deletion_candidates
-                if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
-            ][:preview_next]
+            new_candidates = take_batch(
+                [
+                    m for m in all_deletion_candidates
+                    if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
+                ],
+                preview_next,
+            )
         preview_candidates = waiting_media_items + new_candidates
 
         logger.info(
@@ -1029,9 +1040,10 @@ class Deleterr:
                 )
                 for item in preview:
                     logger.info(
-                        "[DRY-RUN]   - %s (%s)",
+                        "[DRY-RUN]   - %s (%s)%s",
                         item.get("title", "Unknown"),
-                        item.get("year", "Unknown")
+                        item.get("year", "Unknown"),
+                        f" [{info}]" if (info := collection_info(item)) else "",
                     )
             else:
                 logger.info(
@@ -1267,10 +1279,11 @@ class Deleterr:
                 size = item.get("statistics", {}).get("sizeOnDisk", 0)
 
             logger.info(
-                "%s  %d. %s (%s)",
+                "%s  %d. %s%s (%s)",
                 prefix,
                 i,
                 item["title"],
+                f" [{info}]" if (info := collection_info(item)) else "",
                 print_readable_freed_space(size),
             )
 

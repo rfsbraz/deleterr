@@ -62,6 +62,8 @@ exclude:
     - "Star Wars Collection"
 ```
 
+To keep every film of a franchise together without listing collections, see [Keep Collections Together](collections.md).
+
 ### Actors
 
 Match against Plex actor credits (case-insensitive):

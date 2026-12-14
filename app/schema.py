@@ -608,6 +608,10 @@ class LibraryConfig(BaseModel):
         default=False,
         description="Apply last watched threshold to all items in the same collection",
     )
+    keep_collections_together: bool = Field(
+        default=False,
+        description="Treat each Plex collection as one unit. A movie in a collection is only deleted when every movie in that collection qualifies, and then they are all deleted together. Any excluded or protected member keeps the whole collection. Radarr only",
+    )
     add_list_exclusion_on_delete: bool = Field(
         default=False,
         description="Prevent Radarr from re-importing deleted media from lists. Radarr only",

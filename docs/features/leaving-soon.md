@@ -48,6 +48,10 @@ When `batch_size` is set, `preview_next` is no longer required and can be omitte
 !!! note "max_actions_per_run is ignored"
     When `leaving_soon` is configured, `max_actions_per_run` has no effect on the death row path. Use `batch_size` to control the number of items per cycle instead. If `max_actions_per_run` is explicitly set, Deleterr will log a warning.
 
+### Collections
+
+With `keep_collections_together`, a movie in a Plex collection is only tagged when every movie in that collection qualifies, and the whole collection is tagged in the same batch. See [Keep Collections Together](collections.md).
+
 ### Duration
 
 The `duration` property controls how long items stay in the "Leaving Soon" state before deletion. When set, the exact deletion date is displayed in notifications and the Plex collection description, giving users a clear deadline.

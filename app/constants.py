@@ -25,4 +25,10 @@ SETTINGS_PER_ACTION = {
 
 SETTINGS_PER_INSTANCE = {
     "add_list_exclusion_on_delete": ["radarr"],
+    "keep_collections_together": ["radarr"],
 }
+
+# Key set on a candidate dict when it must be deleted together with other
+# Plex collection members (keep_collections_together). The value is the
+# collection label shown in logs and notifications.
+COLLECTION_GROUP_KEY = "_collection_group"

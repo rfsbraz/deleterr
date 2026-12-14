@@ -58,6 +58,7 @@ nav:
     - Leaving Soon: features/leaving-soon.md
     - Notifications: features/notifications.md
     - Exclusions: features/exclusions.md
+    - Keep Collections Together: features/collections.md
     - Sorting & Prioritization: features/sorting.md
     - Disk Thresholds: features/disk-thresholds.md
     - Multi-Instance Support: features/multi-instance.md

@@ -1,0 +1,136 @@
+"""keep_collections_together is off by default and changes nothing then (#425)."""
+
+import os
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+
+from app.config import Config, load_config
+from app.constants import COLLECTION_GROUP_KEY
+from app.media_cleaner import MediaCleaner
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIGS = [
+    os.path.join(REPO_ROOT, "config", "settings.yaml.example"),
+    *sorted(
+        os.path.join(REPO_ROOT, "tests", "configs", name)
+        for name in os.listdir(os.path.join(REPO_ROOT, "tests", "configs"))
+        if name.endswith(".yaml")
+    ),
+]
+OPTED_IN = "0.3.4_keep_collections_together.yaml"
+
+
+def _radarr_libraries(path):
+    with open(path) as f:
+        libraries = (yaml.safe_load(f) or {}).get("libraries") or []
+    return [lib for lib in libraries if "radarr" in lib]
+
+
+LIBRARIES = [
+    pytest.param(lib, id=f"{os.path.basename(path)}:{lib['name']}")
+    for path in CONFIGS
+    if not path.endswith(OPTED_IN)
+    for lib in _radarr_libraries(path)
+]
+
+
+def test_configs_in_the_wild_do_not_set_the_option():
+    """The example and every older config load as they are, without the key."""
+    for path in CONFIGS:
+        if path.endswith(OPTED_IN):
+            continue
+        for lib in _radarr_libraries(path):
+            assert "keep_collections_together" not in lib, path
+
+
+def test_opted_in_config_loads_and_sets_the_option():
+    path = os.path.join(REPO_ROOT, "tests", "configs", OPTED_IN)
+    assert any(lib.get("keep_collections_together") is True for lib in _radarr_libraries(path))
+    assert load_config(path).settings["libraries"]
+
+
+def test_schema_default_is_off():
+    from app.schema import LibraryConfig
+
+    assert LibraryConfig.model_fields["keep_collections_together"].default is False
+
+
+def _validate_library(extra):
+    library = {"name": "Lib", "action_mode": "delete", **extra}
+    settings = {
+        "plex": {"url": "http://localhost:32400", "token": "TOKEN"},
+        "radarr": [{"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}],
+        "sonarr": [{"name": "Sonarr", "url": "http://localhost:8989", "api_key": "KEY"}],
+        "libraries": [library],
+    }
+    return Config(settings).validate_libraries()
+
+
+def test_option_is_accepted_on_a_radarr_library():
+    _validate_library({"radarr": "Radarr", "keep_collections_together": True})
+
+
+def test_option_is_rejected_on_a_sonarr_library():
+    with patch("app.config.hang_on_error", side_effect=SystemExit(1)), pytest.raises(SystemExit):
+        _validate_library({"sonarr": "Sonarr", "keep_collections_together": True})
+
+
+@pytest.fixture
+def media_cleaner():
+    config = MagicMock(settings={"plex": {"url": "http://plex", "token": "t"}, "dry_run": True})
+    with patch("app.media_cleaner.PlexServer"), \
+            patch("app.modules.plex_watch_provider.PlexServer"):
+        yield MediaCleaner(config)
+
+
+def _scenario(media_cleaner):
+    """Four movies, two in a collection, one of those watched recently."""
+    items = []
+    for key, title in enumerate(["Alpha", "Bravo", "Charlie", "Delta"], start=1):
+        items.append(MagicMock(
+            guid=f"plex://movie/{key}", guids=[], ratingKey=key, title=title, year=2001,
+            collections=[], genres=[], labels=[], studio=None, addedAt=datetime(2015, 1, 1),
+        ))
+    collection = MagicMock(title="Franchise")
+    collection.items.return_value = items[:2]
+    plex_library = MagicMock(key=1, totalSize=4)
+    plex_library.all.return_value = items
+    plex_library.collections.return_value = [collection]
+    media_cleaner.get_plex_library = MagicMock(return_value=plex_library)
+    media_cleaner.watch_provider = MagicMock()
+    media_cleaner.watch_provider.get_activity.return_value = {
+        "plex://movie/2": {"last_watched": datetime.now() - timedelta(days=2), "title": "Bravo", "year": 2001},
+        "plex://movie/3": {"last_watched": datetime.now() - timedelta(days=4000), "title": "Charlie", "year": 2001},
+    }
+    radarr = MagicMock()
+    radarr.get_movies.return_value = [
+        {"id": i, "title": t, "year": 2001, "alternateTitles": [], "movieFileId": 1,
+         "sizeOnDisk": 1, "path": f"/movies/{t}"}
+        for i, t in enumerate(["Alpha", "Bravo", "Charlie", "Delta"], start=1)
+    ]
+    return plex_library, radarr
+
+
+def _run(media_cleaner, library):
+    plex_library, radarr = _scenario(media_cleaner)
+    candidates = media_cleaner.get_ordered_candidates(library, radarr, "movie")
+    return [dict(c) for c in candidates], plex_library.collections.call_count
+
+
+@pytest.mark.parametrize("library", LIBRARIES)
+def test_default_off_leaves_candidates_unchanged(media_cleaner, library):
+    """Same candidates whether the key is absent or false, for every bundled library."""
+    library = {k: v for k, v in library.items() if k not in ("exclude", "leaving_soon", "disk_size_threshold")}
+    library["allow_empty_watch_history"] = True
+
+    absent, absent_calls = _run(media_cleaner, library)
+    off, off_calls = _run(media_cleaner, dict(library, keep_collections_together=False))
+
+    assert [c["title"] for c in absent] == [c["title"] for c in off]
+    assert all(COLLECTION_GROUP_KEY not in c for c in absent + off)
+    # Collections are only fetched when the older collection setting asks for it.
+    expected_calls = 1 if library.get("apply_last_watch_threshold_to_collections") else 0
+    assert absent_calls == off_calls == expected_calls

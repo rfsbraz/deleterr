@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
+from app.constants import COLLECTION_GROUP_KEY
+
 
 @dataclass
 class LibraryStats:
@@ -29,19 +31,23 @@ class DeletedItem:
     size_bytes: int
     library_name: str
     instance_name: str
+    collection: Optional[str] = None  # set when deleted together with a Plex collection
+
+    def _suffix(self) -> str:
+        return f" [collection: {self.collection}]" if self.collection else ""
 
     def format_title(self) -> str:
         """Format title with year if available."""
         if self.year:
-            return f"{self.title} ({self.year})"
-        return self.title
+            return f"{self.title} ({self.year}){self._suffix()}"
+        return f"{self.title}{self._suffix()}"
 
     def format_title_with_library(self) -> str:
         """Format title with library name prefix and year."""
         prefix = f"[{self.library_name}] " if self.library_name else ""
         if self.year:
-            return f"{prefix}{self.title} ({self.year})"
-        return f"{prefix}{self.title}"
+            return f"{prefix}{self.title} ({self.year}){self._suffix()}"
+        return f"{prefix}{self.title}{self._suffix()}"
 
     @classmethod
     def from_radarr(cls, data: dict, library_name: str, instance_name: str) -> "DeletedItem":
@@ -53,6 +59,7 @@ class DeletedItem:
             size_bytes=data.get("sizeOnDisk", 0),
             library_name=library_name,
             instance_name=instance_name,
+            collection=data.get(COLLECTION_GROUP_KEY),
         )
 
     @classmethod

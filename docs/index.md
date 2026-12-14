@@ -62,6 +62,12 @@ Protect content by genre, actor, Plex labels, streaming availability (JustWatch)
 
 [Learn more about Exclusions](features/exclusions.md)
 
+### Keep Collections Together
+
+Optionally treat each Plex collection (for example a film franchise) as one unit: it is deleted only when every movie in it qualifies, and then together.
+
+[Learn more about Keep Collections Together](features/collections.md)
+
 ### Multi-Instance Support
 
 Configure multiple Radarr/Sonarr instances (e.g., separate 4K libraries) with different retention policies.
