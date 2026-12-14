@@ -21,6 +21,7 @@ Leaving Soon / death-row grace period is bypassed (immediate hard delete).
 from datetime import datetime
 
 from app import logger
+from app.constants import COLLECTION_GROUP_KEY
 from app.media_cleaner import ConfigurationError, MediaCleaner
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem
 from app.modules.plex import PlexMediaServer
@@ -271,15 +272,9 @@ class OnDemandCleaner:
                 continue
 
             library_name = library.get("name", "Unknown")
-            rules_library = library
-            if library.get("keep_collections_together"):
-                # Emergency cleanup deletes one movie at a time and stops at the target,
-                # so it cannot keep a collection together.
-                logger.info(f"Library '{library_name}': keep_collections_together is ignored by --free-up")
-                rules_library = {**library, "keep_collections_together": False}
             try:
                 candidates = self.media_cleaner.get_ordered_candidates(
-                    rules_library, instance, media_type, all_data
+                    library, instance, media_type, all_data
                 )
             except (ConfigurationError, TautulliApiError) as e:
                 logger.error(f"Failed to gather candidates for library '{library_name}': {e}")
@@ -291,6 +286,9 @@ class OnDemandCleaner:
                 continue
 
             self.libraries_processed += 1
+
+            if library.get("keep_collections_together"):
+                candidates = self._whole_collections_on_one_disk(candidates, disk_paths, library_name)
 
             queue_by_disk = {}
             unmapped = 0
@@ -316,6 +314,27 @@ class OnDemandCleaner:
                 mapped,
                 f" ({unmapped} on other disks)" if unmapped else "",
             )
+
+    @staticmethod
+    def _whole_collections_on_one_disk(candidates, disk_paths, library_name):
+        """Keep a collection only when every member sits on one targeted disk.
+
+        A collection that has a member on another disk, or off the targeted disks,
+        is skipped so it is never deleted in part or split across disk queues.
+        """
+        disks_by_group = {}
+        for item in candidates:
+            group = item.get(COLLECTION_GROUP_KEY)
+            if group:
+                disks_by_group.setdefault(group, set()).add(map_path_to_disk(item.get("path"), disk_paths))
+        skipped = {g for g, disks in disks_by_group.items() if len(disks) != 1 or None in disks}
+        if skipped:
+            logger.info(
+                "Library '%s': skipping collection(s) %s, their movies are not all on one targeted disk",
+                library_name,
+                ", ".join(sorted(skipped)),
+            )
+        return [i for i in candidates if i.get(COLLECTION_GROUP_KEY) not in skipped]
 
     # -- step 3: round-robin delete per disk -----------------------------------
 
@@ -352,7 +371,11 @@ class OnDemandCleaner:
                 if not q["queue"]:
                     continue
                 item = q["queue"].pop(0)
-                size = self._delete(q, item)
+                members = [item]
+                group = item.get(COLLECTION_GROUP_KEY)
+                while group and q["queue"] and q["queue"][0].get(COLLECTION_GROUP_KEY) == group:
+                    members.append(q["queue"].pop(0))
+                size = self._delete_unit(q, members)
                 if size is None:
                     # Deletion skipped (e.g. episode file in use) - don't count it.
                     continue
@@ -386,6 +409,19 @@ class OnDemandCleaner:
                 print_readable_freed_space(freed),
                 print_readable_freed_space(disk["deficit"]),
             )
+
+    def _delete_unit(self, queue_entry, members):
+        """Delete one movie, or every movie of a collection (stopping at the first failure).
+
+        Returns the bytes freed, or None if nothing was deleted.
+        """
+        freed = None
+        for member in members:
+            size = self._delete(queue_entry, member)
+            if size is None:
+                break
+            freed = (freed or 0) + size
+        return freed
 
     def _delete(self, queue_entry, item):
         """

@@ -251,3 +251,52 @@ def test_process_movies_with_none_preview_matches_main():
         _process_movies(library, -1, None)
     with pytest.raises(PartialDeletionError):
         _process_movies(library, 2, None)
+
+
+# --- mixed leaving_soon.duration expiry, option off, same as main --------------
+
+OLD_TAG = (datetime.now() - timedelta(days=30)).isoformat()
+NEW_TAG = datetime.now().isoformat()
+
+
+def _mixed_expiry(states, dry_run, duration, extra):
+    deleterr = object.__new__(Deleterr)
+    deleterr.config = MagicMock(settings={"dry_run": dry_run, "libraries": []})
+    deleterr.media_server = MagicMock()
+    deleterr.media_cleaner = MagicMock()
+    deleterr.state_manager = MagicMock()
+    deleterr.notifications = MagicMock()
+    tagged = [i for i, s in enumerate(states, 1) if s != "untagged"]
+    dates = {str(i): (OLD_TAG if s == "old" else NEW_TAG)
+             for i, s in enumerate(states, 1) if s in ("old", "recent")}
+    deleterr._get_death_row_items = MagicMock(
+        return_value=[MagicMock(ratingKey=i, title=f"M{i}") for i in tagged]
+    )
+    deleterr._get_deletion_candidates = MagicMock(return_value=_movies(4))
+    deleterr.state_manager.get_tagged_dates.return_value = dates
+    deleterr.media_server.find_item.side_effect = lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    leaving_soon = {"collection": {"name": "Leaving Soon"}, "batch_size": 3}
+    if duration:
+        leaving_soon["duration"] = duration
+    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": leaving_soon, **extra}
+    result = deleterr._process_death_row(library, MagicMock(), "movie")
+    return [m["title"] for m in result[1]], [m["title"] for m in result[2]], [p.ratingKey for p in result[3]]
+
+
+@pytest.mark.parametrize("extra", [{}, {"keep_collections_together": False}], ids=["absent", "false"])
+@pytest.mark.parametrize(
+    "states, dry_run, duration, deleted, preview",
+    [
+        ("old/old/recent/untagged", True, "7d", ["M1", "M2"], ["M3"]),
+        ("old/old/recent/untagged", False, "7d", ["M1", "M2"], ["M3"]),
+        ("recent/untagged/untagged/untagged", True, "7d", [], ["M1"]),
+        ("old/untagged/old/old", True, None, ["M1", "M3", "M4"], ["M2"]),
+        ("old/recent/nodate/untagged", True, "7d", ["M1"], ["M2", "M3"]),
+        ("old/old/old/old", True, "7d", ["M1", "M2", "M3", "M4"], []),
+    ],
+)
+def test_mixed_expiry_matches_main(states, dry_run, duration, deleted, preview, extra):
+    result = _mixed_expiry(states.split("/"), dry_run, duration, extra)
+
+    assert (sorted(result[0]), result[1]) == (deleted, preview)
+    assert result[2] == []

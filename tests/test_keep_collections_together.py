@@ -408,61 +408,203 @@ def test_preview_candidates_do_not_split_a_collection(media_cleaner):
     assert _titles(preview) == ["W1", "W2", "W3"]
 
 
-def test_free_up_ignores_the_option():
-    """--free-up deletes one movie at a time, so it does not group collections."""
+# --- Copilot follow-ups: staggered expiry, partial death row, free-up, previews ---
+
+from datetime import datetime, timedelta  # noqa: E402
+
+OLD = (datetime.now() - timedelta(days=30)).isoformat()
+RECENT = datetime.now().isoformat()
+KEEP_DURATION = {
+    "name": "Movies", "radarr": "Radarr", "keep_collections_together": True,
+    "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d", "batch_size": 5},
+}
+
+
+def _death_row_with_dates(deleterr, group, tagged, dates, library=KEEP_DURATION):
+    """tagged: ratingKeys on death row; dates: {ratingKey: iso timestamp} in state."""
+    deleterr._get_death_row_items = MagicMock(
+        return_value=[MagicMock(ratingKey=k, title=f"W{k}") for k in tagged]
+    )
+    deleterr._get_deletion_candidates = MagicMock(return_value=group)
+    deleterr.state_manager.get_tagged_dates.return_value = {str(k): v for k, v in dates.items()}
+    deleterr.media_server.find_item.side_effect = lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
+    return deleterr._process_death_row(library, MagicMock(), "movie")
+
+
+def _wick():
+    return [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3)]
+
+
+def test_staggered_expiry_holds_the_whole_collection(deleterr_instance):
+    result = _death_row_with_dates(
+        deleterr_instance, _wick(), [1, 2, 3], {1: OLD, 2: OLD, 3: RECENT},
+    )
+    _, deleted, preview, saved, *_ = result
+
+    assert deleted == []
+    assert sorted(m["title"] for m in preview) == ["W1", "W2", "W3"]
+    assert saved == []
+
+
+def test_collection_is_deleted_once_every_member_has_expired(deleterr_instance):
+    _, deleted, *_ = _death_row_with_dates(
+        deleterr_instance, _wick(), [1, 2, 3], {1: OLD, 2: OLD, 3: OLD},
+    )
+    assert sorted(m["title"] for m in deleted) == ["W1", "W2", "W3"]
+
+
+def test_partially_tagged_collection_is_completed_not_saved(deleterr_instance):
+    """Two of three are on death row and expired: nothing is deleted, the third joins."""
+    _, deleted, preview, saved, *_ = _death_row_with_dates(
+        deleterr_instance, _wick(), [1, 2], {1: OLD, 2: OLD},
+    )
+
+    assert deleted == []
+    assert sorted(m["title"] for m in preview) == ["W1", "W2", "W3"]
+    assert saved == []
+
+
+def test_partially_tagged_waiting_collection_is_completed(deleterr_instance):
+    """One member is waiting on its duration and two are untagged: the whole group is previewed."""
+    _, deleted, preview, saved, *_ = _death_row_with_dates(
+        deleterr_instance, _wick(), [1], {1: RECENT},
+    )
+
+    assert deleted == []
+    assert sorted(m["title"] for m in preview) == ["W1", "W2", "W3"]
+    assert saved == []
+
+
+def test_mixed_expiry_without_the_option_deletes_the_expired_as_on_main(deleterr_instance):
+    library = {k: v for k, v in KEEP_DURATION.items() if k != "keep_collections_together"}
+    plain = [_candidate(i, f"W{i}") for i in (1, 2, 3)]
+    deleterr_instance.config.settings["dry_run"] = True
+
+    _, deleted, preview, *_ = _death_row_with_dates(
+        deleterr_instance, plain, [1, 2, 3], {1: OLD, 2: OLD, 3: RECENT}, library,
+    )
+
+    assert sorted(m["title"] for m in deleted) == ["W1", "W2"]
+    assert [m["title"] for m in preview] == ["W3"]
+
+
+def test_preview_keeps_the_collection_whole_through_process_library_movies(media_cleaner):
+    titles = {1: "Solo", 2: "W1", 3: "W2", 4: "W3"}
+    plex_library, radarr = _setup(media_cleaner, titles, {"Wick": [2, 3, 4]})
+    library = dict(LIBRARY, max_actions_per_run=2, preview_next=1)
+    media_cleaner.get_plex_library = MagicMock(return_value=plex_library)
+    plex_library.totalSize = 4
+    media_cleaner.get_trakt_items = MagicMock(return_value={})
+    media_cleaner.get_mdblist_items = MagicMock(return_value={})
+    media_cleaner.get_movie_activity = MagicMock(return_value={})
+    media_cleaner.guard_empty_watch_activity = MagicMock()
+
+    with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+        _, deleted, preview = media_cleaner.process_library_movies(library, radarr)
+
+    assert _titles(deleted) == ["Solo"]
+    assert _titles(preview) == ["W1", "W2", "W3"]
+
+
+# --- on-demand --free-up -----------------------------------------------------
+
+
+def _free_up_cleaner(libraries, dry_run=False):
     from app.on_demand import OnDemandCleaner
 
     config = MagicMock(settings={
-        "dry_run": True, "sonarr": [], "radarr": [], "plex": {"url": "http://p", "token": "t"},
-        "libraries": [{"name": "Movies", "radarr": "R", "keep_collections_together": True}],
+        "dry_run": dry_run, "sonarr": [], "radarr": [], "plex": {"url": "http://p", "token": "t"},
+        "libraries": libraries,
     })
     with patch("app.on_demand.PlexMediaServer"), patch("app.on_demand.MediaCleaner"), \
             patch("app.on_demand.NotificationManager"):
         cleaner = OnDemandCleaner(config)
     cleaner.radarr = {"R": MagicMock()}
-    cleaner.media_cleaner.get_ordered_candidates.return_value = []
+    return cleaner
 
-    cleaner._gather_candidates([{"path": "/data", "libraries": []}], target_bytes=1)
 
+def _wick_on_disk(paths, label="Wick"):
+    movies = []
+    for i, path in enumerate(paths, start=1):
+        movie = {"id": i, "title": f"W{i}", "path": path, "sizeOnDisk": 100}
+        if label:
+            movie[COLLECTION_GROUP_KEY] = label
+        movies.append(movie)
+    return movies
+
+
+FREE_UP_LIBRARY = {"name": "Movies", "radarr": "R", "keep_collections_together": True}
+
+
+def _gathered(cleaner, candidates, disks=("/data",)):
+    cleaner.media_cleaner.get_ordered_candidates.return_value = candidates
+    targets = [{"path": p, "free_space": 0, "target": 1000, "deficit": 1000,
+                "libraries": [], "instance": MagicMock()} for p in disks]
+    cleaner._gather_candidates(targets, target_bytes=1000)
+    return targets
+
+
+def test_free_up_queues_a_collection_on_one_disk_as_a_unit():
+    cleaner = _free_up_cleaner([FREE_UP_LIBRARY])
+    solo = {"id": 9, "title": "Solo", "path": "/data/Solo", "sizeOnDisk": 1}
+
+    (disk,) = _gathered(cleaner, [solo] + _wick_on_disk(["/data/a", "/data/b", "/data/c"]))
+
+    assert [i["title"] for i in disk["libraries"][0]["queue"]] == ["Solo", "W1", "W2", "W3"]
     asked = cleaner.media_cleaner.get_ordered_candidates.call_args.args[0]
-    assert asked["keep_collections_together"] is False
+    assert asked["keep_collections_together"] is True
 
 
-def test_collection_load_warning_names_the_option_in_use(media_cleaner):
-    plex_library, radarr = _setup(media_cleaner, JOHN_WICK, WICK_COLLECTION)
-    plex_library.collections.side_effect = Exception("Plex down")
+def test_free_up_skips_a_collection_with_a_member_on_another_disk():
+    cleaner = _free_up_cleaner([FREE_UP_LIBRARY])
 
-    with patch("app.media_cleaner.logger") as mock_logger:
-        _candidates(media_cleaner, radarr)
+    (disk,) = _gathered(cleaner, _wick_on_disk(["/data/a", "/data/b", "/elsewhere/c"]))
 
-    message = mock_logger.warning.call_args.args[0]
-    assert "keep_collections_together can't be verified" in message
-    assert "apply_last_watch_threshold_to_collections" not in message
+    assert disk["libraries"] == []
 
 
-def test_failed_delete_keeps_the_rest_of_the_collection(deleterr_instance):
-    group = [_candidate(i, f"W{i}", "Wick") for i in (1, 2, 3)]
-    deleterr_instance.config.settings["dry_run"] = False
-    deleterr_instance._get_death_row_items = MagicMock(
-        return_value=[MagicMock(ratingKey=i) for i in (1, 2, 3)]
-    )
-    deleterr_instance._get_deletion_candidates = MagicMock(return_value=group)
-    deleterr_instance.media_server.find_item.side_effect = (
-        lambda lib, tmdb_id=None, **kw: MagicMock(ratingKey=tmdb_id)
-    )
-    radarr = MagicMock()
-    radarr.del_movie.side_effect = Exception("Radarr down")
-    library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": LEAVING_SOON,
-               "keep_collections_together": True}
+def test_free_up_skips_a_collection_split_across_targeted_disks():
+    cleaner = _free_up_cleaner([FREE_UP_LIBRARY])
 
-    _, deleted, *_ = deleterr_instance._process_death_row(library, radarr, "movie")
+    disks = _gathered(cleaner, _wick_on_disk(["/data/a", "/data/b", "/more/c"]), ("/data", "/more"))
 
-    assert deleted == []
-    assert radarr.del_movie.call_count == 1
+    assert all(d["libraries"] == [] for d in disks)
 
 
-def test_take_batch_none_limit_takes_everything():
-    from app.media_cleaner import take_batch
+def test_free_up_deletes_the_whole_collection_even_when_the_target_is_met_early():
+    cleaner = _free_up_cleaner([FREE_UP_LIBRARY])
+    queue = _wick_on_disk(["/data/a", "/data/b", "/data/c"])
+    disk = {"path": "/data", "free_space": 0, "target": 50, "deficit": 50, "instance": MagicMock(),
+            "libraries": [{"library": FREE_UP_LIBRARY, "instance": MagicMock(),
+                           "media_type": "movie", "queue": queue}]}
 
-    items = [{"id": 1}, {"id": 2}]
-    assert take_batch(items, None) == items
+    cleaner._process_disk(disk)
+
+    assert cleaner.media_cleaner.delete_movie_if_allowed.call_count == 3
+    assert disk["freed"] == 300
+
+
+def test_free_up_stops_a_collection_after_a_failed_delete():
+    cleaner = _free_up_cleaner([FREE_UP_LIBRARY])
+    queue = _wick_on_disk(["/data/a", "/data/b", "/data/c"])
+    cleaner.media_cleaner.delete_movie_if_allowed.side_effect = [None, Exception("boom"), None]
+    disk = {"path": "/data", "free_space": 0, "target": 1000, "deficit": 1000, "instance": MagicMock(),
+            "libraries": [{"library": FREE_UP_LIBRARY, "instance": MagicMock(),
+                           "media_type": "movie", "queue": queue}]}
+
+    cleaner._process_disk(disk)
+
+    assert cleaner.media_cleaner.delete_movie_if_allowed.call_count == 2
+
+
+def test_free_up_without_the_option_deletes_one_at_a_time_as_before():
+    library = {"name": "Movies", "radarr": "R"}
+    cleaner = _free_up_cleaner([library])
+    queue = _wick_on_disk(["/data/a", "/data/b", "/data/c"], label=None)
+    disk = {"path": "/data", "free_space": 0, "target": 50, "deficit": 50, "instance": MagicMock(),
+            "libraries": [{"library": library, "instance": MagicMock(),
+                           "media_type": "movie", "queue": queue}]}
+
+    cleaner._process_disk(disk)
+
+    assert cleaner.media_cleaner.delete_movie_if_allowed.call_count == 1

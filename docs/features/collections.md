@@ -31,11 +31,11 @@ libraries:
 
 Every movie counts against `max_actions_per_run`, or `batch_size` with [Leaving Soon](leaving-soon.md). A collection that does not fit in the remaining slots waits for a later run. A collection larger than the limit goes alone when it comes first, so it is never split.
 
-With Leaving Soon, a collection is deleted only when every one of its movies is still in the Leaving Soon batch and still qualifies. If someone removes one movie from the Leaving Soon collection, none of the others are deleted that run, and the collection is tagged again as a whole.
+With Leaving Soon, a collection is deleted only when every one of its movies is still in the Leaving Soon batch and still qualifies. If someone removes one movie from the Leaving Soon collection, or the movies were tagged at different times with a `duration`, none of the others are deleted that run. They stay in the Leaving Soon collection with their original dates, the missing movies are tagged with them, and the collection becomes eligible once every movie has served its duration.
 
 ## On-demand cleanup
 
-`--free-up` deletes one movie at a time and stops at the free-space target, so it ignores `keep_collections_together`.
+With `keep_collections_together`, `--free-up` deletes a whole collection or none of it. It can go past the free-space target to finish a collection. A collection is only considered when all of its movies sit on one targeted disk. If a movie is on another disk, or on a disk that is not targeted, the collection is skipped. If a delete fails, the rest of that collection is left alone.
 
 ## Output
 

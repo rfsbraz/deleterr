@@ -250,7 +250,7 @@ libraries:
     keep_collections_together: true  # off by default
 ```
 
-See [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/) for batch sizes and Leaving Soon behaviour.
+It also applies to `--free-up`, which deletes a whole collection or skips it. See [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/) for batch sizes, Leaving Soon and `--free-up` behaviour.
 
 ## Configuration
 

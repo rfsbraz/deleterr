@@ -499,12 +499,16 @@ class Deleterr:
 
         # Items to delete = intersection of death row AND current candidates
         items_to_delete = []
+        held_media = []
         if death_row_keys:
             for plex_key in death_row_keys:
                 if plex_key in candidate_by_plex_key:
                     items_to_delete.append(candidate_by_plex_key[plex_key])
             # A collection goes together or not at all (keep_collections_together)
-            items_to_delete = whole_groups_only(items_to_delete, all_deletion_candidates)
+            selected = items_to_delete
+            items_to_delete = whole_groups_only(selected, all_deletion_candidates)
+            kept_ids = {id(m) for m in items_to_delete}
+            held_media = [m for m in selected if id(m) not in kept_ids]
 
         saved_space = 0
         deleted_items = []
@@ -523,16 +527,19 @@ class Deleterr:
         if death_row_plex_items:
             tagged_dates = self.state_manager.get_tagged_dates(library_name)
             delete_keys = {k for k in candidate_by_plex_key if candidate_by_plex_key[k] in items_to_delete}
+            held_ids = {id(m) for m in held_media}
+            held_keys = {k for k, m in candidate_by_plex_key.items() if id(m) in held_ids}
             for plex_item in death_row_plex_items:
                 key = str(plex_item.ratingKey)
                 if (
                     key in tagged_dates
                     and plex_item.ratingKey not in delete_keys
+                    and plex_item.ratingKey not in held_keys
                     and plex_item.ratingKey in own_plex_keys
                 ):
                     saved_plex_items.append(plex_item)
 
-            unmatched_count = len(death_row_plex_items) - len(items_to_delete)
+            unmatched_count = len(death_row_plex_items) - len(items_to_delete) - len(held_media)
             logger.info(
                 f"Found {len(death_row_plex_items)} items in leaving_soon, "
                 f"{len(items_to_delete)} still match deletion criteria"
@@ -653,6 +660,17 @@ class Deleterr:
             foreign_plex_items = [
                 item for item in duration_waiting_items
                 if item.ratingKey not in own_plex_keys
+            ]
+
+        # A collection that is only partly eligible or tagged is held as a whole: its
+        # eligible members stay on death row and its untagged members join them.
+        held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
+        held_groups.discard(None)
+        if held_groups:
+            listed = {id(m) for m in waiting_media_items}
+            waiting_media_items = waiting_media_items + [
+                m for m in all_deletion_candidates
+                if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
             ]
 
         # Preserve eligible (duration elapsed) items from other entries too. Own eligible
