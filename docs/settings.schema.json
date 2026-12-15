@@ -1,0 +1,1793 @@
+{
+  "$defs": {
+    "DiscordNotificationConfig": {
+      "description": "Discord webhook notification settings.",
+      "properties": {
+        "webhook_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Discord webhook URL. Create one in Server Settings → Integrations → Webhooks",
+          "example": "https://discord.com/api/webhooks/...",
+          "title": "Webhook Url"
+        },
+        "username": {
+          "default": "Deleterr",
+          "description": "Bot username displayed in Discord",
+          "title": "Username",
+          "type": "string"
+        },
+        "avatar_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "URL to avatar image for the bot",
+          "title": "Avatar Url"
+        }
+      },
+      "title": "DiscordNotificationConfig",
+      "type": "object"
+    },
+    "DiskSizeThreshold": {
+      "description": "Disk size threshold configuration.",
+      "properties": {
+        "path": {
+          "description": "Path accessible by Sonarr/Radarr to check disk space",
+          "example": "/data/media",
+          "title": "Path",
+          "type": "string"
+        },
+        "threshold": {
+          "description": "Size threshold. Units: B, KB, MB, GB, TB, PB, EB",
+          "example": "1TB",
+          "title": "Threshold",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "threshold"
+      ],
+      "title": "DiskSizeThreshold",
+      "type": "object"
+    },
+    "EmailNotificationConfig": {
+      "description": "Email notification settings via SMTP.",
+      "properties": {
+        "smtp_server": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SMTP server hostname",
+          "example": "smtp.gmail.com",
+          "title": "Smtp Server"
+        },
+        "smtp_port": {
+          "default": 587,
+          "description": "SMTP port (587 for TLS, 465 for SSL)",
+          "title": "Smtp Port",
+          "type": "integer"
+        },
+        "smtp_username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SMTP username for authentication",
+          "title": "Smtp Username"
+        },
+        "smtp_password": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SMTP password for authentication",
+          "title": "Smtp Password"
+        },
+        "use_tls": {
+          "default": true,
+          "description": "Use TLS encryption (STARTTLS on port 587)",
+          "title": "Use Tls",
+          "type": "boolean"
+        },
+        "use_ssl": {
+          "default": false,
+          "description": "Use SSL encryption (implicit SSL on port 465)",
+          "title": "Use Ssl",
+          "type": "boolean"
+        },
+        "from_address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sender email address",
+          "example": "deleterr@yourdomain.com",
+          "title": "From Address"
+        },
+        "to_addresses": {
+          "description": "Recipient email addresses",
+          "example": [
+            "user1@example.com",
+            "user2@example.com"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "To Addresses",
+          "type": "array"
+        },
+        "subject": {
+          "default": "Deleterr Run Complete",
+          "description": "Email subject line",
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "title": "EmailNotificationConfig",
+      "type": "object"
+    },
+    "Exclusions": {
+      "description": "Exclusion rules to protect media from deletion.",
+      "properties": {
+        "titles": {
+          "description": "Exact titles to exclude",
+          "example": [
+            "Forrest Gump",
+            "The Godfather"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Titles",
+          "type": "array"
+        },
+        "plex_labels": {
+          "description": "Plex labels to exclude",
+          "example": [
+            "favorite",
+            "keep"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Plex Labels",
+          "type": "array"
+        },
+        "genres": {
+          "description": "Genres to exclude",
+          "example": [
+            "documentary",
+            "horror"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Genres",
+          "type": "array"
+        },
+        "collections": {
+          "description": "Collections to exclude",
+          "example": [
+            "Marvel Cinematic Universe"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Collections",
+          "type": "array"
+        },
+        "actors": {
+          "description": "Actors to exclude",
+          "example": [
+            "Tom Hanks",
+            "Brad Pitt"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Actors",
+          "type": "array"
+        },
+        "producers": {
+          "description": "Producers to exclude",
+          "example": [
+            "Steven Spielberg"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Producers",
+          "type": "array"
+        },
+        "directors": {
+          "description": "Directors to exclude",
+          "example": [
+            "Christopher Nolan"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Directors",
+          "type": "array"
+        },
+        "writers": {
+          "description": "Writers to exclude",
+          "example": [
+            "Aaron Sorkin"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Writers",
+          "type": "array"
+        },
+        "studios": {
+          "description": "Studios to exclude",
+          "example": [
+            "Studio Ghibli",
+            "A24"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Studios",
+          "type": "array"
+        },
+        "release_years": {
+          "default": 0,
+          "description": "Exclude media released within last X years",
+          "example": 2,
+          "title": "Release Years",
+          "type": "integer"
+        },
+        "trakt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TraktExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Trakt list exclusions"
+        },
+        "mdblist": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MdblistExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mdblist list exclusions"
+        },
+        "justwatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JustWatchExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JustWatch streaming availability exclusions"
+        },
+        "radarr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RadarrExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Radarr-specific exclusions (movies only)"
+        },
+        "sonarr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SonarrExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sonarr-specific exclusions (TV shows only)"
+        },
+        "seerr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SeerrExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Seerr/Overseerr request-based exclusions"
+        }
+      },
+      "title": "Exclusions",
+      "type": "object"
+    },
+    "JustWatchExclusions": {
+      "description": "JustWatch streaming availability exclusions.",
+      "properties": {
+        "country": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override global country setting for this library",
+          "example": "US",
+          "title": "Country"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override global language setting for this library",
+          "title": "Language"
+        },
+        "available_on": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exclude media available on these providers. Use ['any'] for any service. Mutually exclusive with not_available_on",
+          "example": [
+            "netflix",
+            "disneyplus"
+          ],
+          "title": "Available On"
+        },
+        "not_available_on": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exclude media NOT available on these providers. Mutually exclusive with available_on",
+          "example": [
+            "any"
+          ],
+          "title": "Not Available On"
+        }
+      },
+      "title": "JustWatchExclusions",
+      "type": "object"
+    },
+    "JustWatchGlobalConfig": {
+      "description": "Global JustWatch settings for streaming availability lookups.",
+      "properties": {
+        "country": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 3166-1 alpha-2 country code (e.g., US, GB, DE)",
+          "example": "US",
+          "title": "Country"
+        },
+        "language": {
+          "default": "en",
+          "description": "Language code for API responses",
+          "example": "en",
+          "title": "Language",
+          "type": "string"
+        }
+      },
+      "title": "JustWatchGlobalConfig",
+      "type": "object"
+    },
+    "LeavingSoonCollectionConfig": {
+      "description": "Configuration for Leaving Soon collection in Plex.",
+      "properties": {
+        "name": {
+          "default": "Leaving Soon",
+          "description": "Name of the collection to create in Plex",
+          "title": "Name",
+          "type": "string"
+        },
+        "promote_home": {
+          "default": true,
+          "description": "Promote collection to appear on your Plex Home page",
+          "title": "Promote Home",
+          "type": "boolean"
+        },
+        "promote_shared": {
+          "default": true,
+          "description": "Promote collection to appear on shared users' Home pages (Friends' Home)",
+          "title": "Promote Shared",
+          "type": "boolean"
+        }
+      },
+      "title": "LeavingSoonCollectionConfig",
+      "type": "object"
+    },
+    "LeavingSoonConfig": {
+      "description": "Configuration for marking media that is scheduled for deletion.\n\nImplements a \"death row\" pattern: items are first tagged to the collection/label,\nthen deleted on the next run. This gives users a warning period before deletion.\n\nFirst run: Tag preview candidates, no deletions\nSubsequent runs: Delete previously tagged items, then tag new candidates.\nWith duration set, the run that deletes a batch tags nothing new; the next batch\nis tagged on the following run, so a cycle is the duration plus one run.",
+      "properties": {
+        "duration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long items stay in 'Leaving Soon' before deletion. Used to display the deletion date in notifications and collection descriptions. Examples: '7d', '24h', '30d'. Defaults to schedule interval if not set. The next batch is tagged on the run after a batch is deleted, so a cycle is the duration plus one run",
+          "example": "7d",
+          "title": "Duration"
+        },
+        "collection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeavingSoonCollectionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configuration for the Leaving Soon collection"
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeavingSoonLabelConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configuration for the Leaving Soon labels"
+        },
+        "batch_size": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Number of items to add to the Leaving Soon collection per cycle. Defaults to the library's max_actions_per_run if not set",
+          "title": "Batch Size"
+        }
+      },
+      "title": "LeavingSoonConfig",
+      "type": "object"
+    },
+    "LeavingSoonLabelConfig": {
+      "description": "Configuration for Leaving Soon labels in Plex.",
+      "properties": {
+        "name": {
+          "default": "leaving-soon",
+          "description": "Label/tag to add to items scheduled for deletion",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "title": "LeavingSoonLabelConfig",
+      "type": "object"
+    },
+    "LeavingSoonNotificationConfig": {
+      "description": "Dedicated notifications for leaving soon items (user-facing).\n\nThese notifications inform users about content scheduled for deletion,\ngiving them a chance to watch before items are removed.\n\nNote: Presence of this config = enabled (no explicit 'enabled' field).\nProviders must be explicitly configured here - they do NOT inherit\nfrom the main notification config.",
+      "properties": {
+        "include_saved_items": {
+          "default": true,
+          "description": "Include items that were saved from deletion (watched or no longer matching) in the notification",
+          "title": "Include Saved Items",
+          "type": "boolean"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Path to custom HTML template for emails. Uses built-in template if not specified",
+          "example": "/config/my-custom-template.html",
+          "title": "Template"
+        },
+        "subject": {
+          "default": "Leaving Soon - Content scheduled for removal",
+          "description": "Email subject for leaving soon notifications",
+          "title": "Subject",
+          "type": "string"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmailNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Email notification settings for leaving soon alerts"
+        },
+        "discord": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiscordNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Discord webhook settings for leaving soon alerts"
+        },
+        "slack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slack webhook settings for leaving soon alerts"
+        },
+        "telegram": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelegramNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Telegram settings for leaving soon alerts"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Generic webhook settings for leaving soon alerts"
+        }
+      },
+      "title": "LeavingSoonNotificationConfig",
+      "type": "object"
+    },
+    "LibraryConfig": {
+      "description": "Configuration for a Plex library.",
+      "properties": {
+        "name": {
+          "description": "Name of the Plex library (must match exactly)",
+          "example": "Movies",
+          "title": "Name",
+          "type": "string"
+        },
+        "radarr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the Radarr instance to use. Mutually exclusive with sonarr",
+          "example": "Radarr",
+          "title": "Radarr"
+        },
+        "sonarr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the Sonarr instance to use. Mutually exclusive with radarr",
+          "example": "Sonarr",
+          "title": "Sonarr"
+        },
+        "series_type": {
+          "default": "standard",
+          "description": "Series type filter for Sonarr libraries",
+          "enum": [
+            "standard",
+            "anime",
+            "daily"
+          ],
+          "title": "Series Type",
+          "type": "string"
+        },
+        "action_mode": {
+          "const": "delete",
+          "description": "Action to perform on matching media",
+          "title": "Action Mode",
+          "type": "string"
+        },
+        "watch_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "watched",
+                "unwatched"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter by watch status. If not set, both watched and unwatched media are considered",
+          "title": "Watch Status"
+        },
+        "last_watched_threshold": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Days since last watch. Media watched within this period is protected",
+          "example": 90,
+          "title": "Last Watched Threshold"
+        },
+        "added_at_threshold": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Days since added to Plex. Media added within this period is protected",
+          "example": 180,
+          "title": "Added At Threshold"
+        },
+        "allow_empty_watch_history": {
+          "default": false,
+          "description": "Allow watch-based rules to run when the library has zero watch history. Off by default: empty history makes everything look unwatched, so the library is skipped to avoid mass deletion",
+          "title": "Allow Empty Watch History",
+          "type": "boolean"
+        },
+        "apply_last_watch_threshold_to_collections": {
+          "default": false,
+          "description": "Apply last watched threshold to all items in the same collection",
+          "title": "Apply Last Watch Threshold To Collections",
+          "type": "boolean"
+        },
+        "keep_collections_together": {
+          "default": false,
+          "description": "Treat each Plex collection as one unit. A movie in a collection is only deleted when every movie in that collection qualifies, and then they are all deleted together. Any excluded or protected member keeps the whole collection. Radarr only",
+          "title": "Keep Collections Together",
+          "type": "boolean"
+        },
+        "add_list_exclusion_on_delete": {
+          "default": false,
+          "description": "Prevent Radarr from re-importing deleted media from lists. Radarr only",
+          "title": "Add List Exclusion On Delete",
+          "type": "boolean"
+        },
+        "max_actions_per_run": {
+          "default": 10,
+          "description": "Maximum deletions per run",
+          "title": "Max Actions Per Run",
+          "type": "integer"
+        },
+        "preview_next": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Number of items to preview for next run. Defaults to max_actions_per_run. Set to 0 to disable",
+          "title": "Preview Next"
+        },
+        "disk_size_threshold": {
+          "description": "Only delete when disk space is below threshold",
+          "items": {
+            "$ref": "#/$defs/DiskSizeThreshold"
+          },
+          "title": "Disk Size Threshold",
+          "type": "array"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SortConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sorting configuration for deletion order"
+        },
+        "exclude": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exclusion rules to protect media"
+        },
+        "leaving_soon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeavingSoonConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configuration for 'death row' deletion pattern. Items are first tagged to collection/label, then deleted on the next run. Presence of this config enables the feature (no 'enabled' field needed)"
+        }
+      },
+      "required": [
+        "name",
+        "action_mode"
+      ],
+      "title": "LibraryConfig",
+      "type": "object"
+    },
+    "MdblistConfig": {
+      "description": "Mdblist API credentials. Required only for Mdblist list exclusions.",
+      "properties": {
+        "api_key": {
+          "description": "Mdblist API key from https://mdblist.com/preferences/",
+          "example": "YOUR_MDBLIST_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "api_key"
+      ],
+      "title": "MdblistConfig",
+      "type": "object"
+    },
+    "MdblistExclusions": {
+      "description": "Mdblist list exclusions.",
+      "properties": {
+        "max_items_per_list": {
+          "default": 1000,
+          "description": "Maximum items to fetch from each Mdblist list",
+          "title": "Max Items Per List",
+          "type": "integer"
+        },
+        "lists": {
+          "description": "Mdblist list URLs to exclude",
+          "example": [
+            "https://mdblist.com/lists/username/listname"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Lists",
+          "type": "array"
+        }
+      },
+      "title": "MdblistExclusions",
+      "type": "object"
+    },
+    "NotificationConfig": {
+      "description": "Notification settings for alerting about deletions.\n\nConfigure one or more notification providers to receive alerts when\nDeleterr deletes media or has items scheduled for deletion.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Enable/disable all notifications",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "notify_on_dry_run": {
+          "default": true,
+          "description": "Send notifications even in dry-run mode",
+          "title": "Notify On Dry Run",
+          "type": "boolean"
+        },
+        "include_preview": {
+          "default": true,
+          "description": "Include next scheduled deletions in notifications",
+          "title": "Include Preview",
+          "type": "boolean"
+        },
+        "min_deletions_to_notify": {
+          "default": 0,
+          "description": "Minimum number of deletions required to send a notification. Set to 0 to always notify",
+          "minimum": 0,
+          "title": "Min Deletions To Notify",
+          "type": "integer"
+        },
+        "discord": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiscordNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Discord webhook notification settings"
+        },
+        "slack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slack webhook notification settings"
+        },
+        "telegram": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelegramNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Telegram Bot API notification settings"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Generic webhook notification settings"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmailNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Email notification settings via SMTP"
+        },
+        "leaving_soon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LeavingSoonNotificationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "User-facing notifications for items scheduled for deletion. Presence of this config enables the feature (no 'enabled' field needed)"
+        }
+      },
+      "title": "NotificationConfig",
+      "type": "object"
+    },
+    "PlexConfig": {
+      "description": "Plex server connection settings.",
+      "properties": {
+        "url": {
+          "description": "URL of your Plex server",
+          "example": "http://localhost:32400",
+          "title": "Url",
+          "type": "string"
+        },
+        "token": {
+          "description": "Plex authentication token. [How to get](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)",
+          "example": "YOUR_PLEX_TOKEN",
+          "title": "Token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "token"
+      ],
+      "title": "PlexConfig",
+      "type": "object"
+    },
+    "ProtectUnwatchedRequesters": {
+      "description": "Protect content that hasn't been watched by the person who requested it via Seerr/Overseerr.\n\nCombines Seerr request data with Tautulli per-user watch history.\nIf the requester hasn't watched the content yet, it's protected from deletion.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Enable requester watch protection",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "min_request_age_days": {
+          "default": 0,
+          "description": "Grace period: always protect requests younger than this many days, regardless of watch status",
+          "title": "Min Request Age Days",
+          "type": "integer"
+        },
+        "max_protection_days": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Expiry: allow deletion after this many days regardless of watch status. If not set, protection never expires",
+          "title": "Max Protection Days"
+        },
+        "user_mapping": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Manual mapping from Seerr username to Tautulli username, for cases where usernames differ between systems",
+          "example": {
+            "seerr_user": "tautulli_user"
+          },
+          "title": "User Mapping",
+          "type": "object"
+        }
+      },
+      "title": "ProtectUnwatchedRequesters",
+      "type": "object"
+    },
+    "RadarrExclusions": {
+      "description": "Radarr-specific exclusions. Only applies to movie libraries.",
+      "properties": {
+        "tags": {
+          "description": "Radarr tags to exclude (case-insensitive)",
+          "example": [
+            "4K",
+            "keep",
+            "favorite"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "quality_profiles": {
+          "description": "Quality profiles to exclude (exact match)",
+          "example": [
+            "Remux-2160p",
+            "Bluray-2160p"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Quality Profiles",
+          "type": "array"
+        },
+        "paths": {
+          "description": "Paths to exclude (substring match)",
+          "example": [
+            "/data/media/4k"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "monitored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True to exclude monitored movies, False to exclude unmonitored",
+          "title": "Monitored"
+        }
+      },
+      "title": "RadarrExclusions",
+      "type": "object"
+    },
+    "RadarrInstance": {
+      "description": "Radarr instance connection settings.",
+      "properties": {
+        "name": {
+          "description": "Identifier for this Radarr instance (used in library config)",
+          "example": "Radarr",
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "description": "URL of your Radarr server",
+          "example": "http://localhost:7878",
+          "title": "Url",
+          "type": "string"
+        },
+        "api_key": {
+          "description": "Radarr API key",
+          "example": "YOUR_RADARR_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "api_key"
+      ],
+      "title": "RadarrInstance",
+      "type": "object"
+    },
+    "SchedulerConfig": {
+      "description": "Built-in scheduler configuration.\n\nProvides an alternative to external schedulers like Ofelia or system cron.\nWhen enabled, Deleterr runs as a long-lived process and executes on the\nconfigured schedule.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Enable built-in scheduler. Set to false for external schedulers (Ofelia, cron) where Deleterr should run once and exit",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "schedule": {
+          "default": "weekly",
+          "description": "Cron expression or preset (hourly, daily, weekly, monthly). Examples: 'weekly', '0 3 * * 0' (Sunday 3 AM)",
+          "example": "weekly",
+          "title": "Schedule",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "description": "Timezone for schedule (e.g., 'America/New_York', 'Europe/London')",
+          "example": "UTC",
+          "title": "Timezone",
+          "type": "string"
+        },
+        "run_on_startup": {
+          "default": false,
+          "description": "Run immediately when container starts, in addition to scheduled runs",
+          "title": "Run On Startup",
+          "type": "boolean"
+        }
+      },
+      "title": "SchedulerConfig",
+      "type": "object"
+    },
+    "SeerrConfig": {
+      "description": "Seerr/Overseerr connection settings for request-based exclusions.",
+      "properties": {
+        "url": {
+          "description": "URL of your Seerr (or Overseerr) server",
+          "example": "http://localhost:5055",
+          "title": "Url",
+          "type": "string"
+        },
+        "api_key": {
+          "description": "Seerr API key. Found in Seerr Settings → General",
+          "example": "YOUR_SEERR_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "api_key"
+      ],
+      "title": "SeerrConfig",
+      "type": "object"
+    },
+    "SeerrExclusions": {
+      "description": "Seerr/Overseerr request-based exclusions.",
+      "properties": {
+        "mode": {
+          "default": "exclude",
+          "description": "How to handle requested media. `exclude` protects requested items from deletion. `include_only` deletes ONLY requested items",
+          "enum": [
+            "exclude",
+            "include_only"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "users": {
+          "description": "Only consider requests from these users (username, email, or Plex username). If empty, all requests are considered",
+          "example": [
+            "user1",
+            "admin"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Users",
+          "type": "array"
+        },
+        "include_pending": {
+          "default": true,
+          "description": "Whether to include pending (not yet approved) requests",
+          "title": "Include Pending",
+          "type": "boolean"
+        },
+        "request_status": {
+          "description": "Only consider requests with these statuses: `pending`, `approved`, `declined`. If empty, all statuses are considered",
+          "example": [
+            "approved"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Request Status",
+          "type": "array"
+        },
+        "min_request_age_days": {
+          "default": 0,
+          "description": "Only consider requests older than this many days",
+          "title": "Min Request Age Days",
+          "type": "integer"
+        },
+        "update_status": {
+          "default": false,
+          "description": "After deletion, mark the media as deleted in Seerr so it can be requested again",
+          "title": "Update Status",
+          "type": "boolean"
+        },
+        "protect_unwatched_requesters": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProtectUnwatchedRequesters"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Protect content that hasn't been watched by the requester. Combines Seerr request data with Tautulli per-user watch history"
+        }
+      },
+      "title": "SeerrExclusions",
+      "type": "object"
+    },
+    "SlackNotificationConfig": {
+      "description": "Slack webhook notification settings.",
+      "properties": {
+        "webhook_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slack Incoming Webhook URL. Create one at api.slack.com/apps",
+          "example": "https://hooks.slack.com/services/...",
+          "title": "Webhook Url"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override the default channel for this webhook",
+          "example": "#media-cleanup",
+          "title": "Channel"
+        },
+        "username": {
+          "default": "Deleterr",
+          "description": "Bot username displayed in Slack",
+          "title": "Username",
+          "type": "string"
+        },
+        "icon_emoji": {
+          "default": ":wastebasket:",
+          "description": "Emoji icon for the bot",
+          "title": "Icon Emoji",
+          "type": "string"
+        }
+      },
+      "title": "SlackNotificationConfig",
+      "type": "object"
+    },
+    "SonarrExclusions": {
+      "description": "Sonarr-specific exclusions. Only applies to TV show libraries.",
+      "properties": {
+        "status": {
+          "description": "Sonarr series status to exclude: continuing, ended, upcoming, deleted",
+          "example": [
+            "continuing",
+            "upcoming"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Status",
+          "type": "array"
+        },
+        "tags": {
+          "description": "Sonarr tags to exclude (case-insensitive)",
+          "example": [
+            "4K",
+            "keep",
+            "favorite"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "quality_profiles": {
+          "description": "Quality profiles to exclude (exact match)",
+          "example": [
+            "Remux-2160p",
+            "Bluray-2160p"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Quality Profiles",
+          "type": "array"
+        },
+        "paths": {
+          "description": "Paths to exclude (substring match)",
+          "example": [
+            "/data/media/4k"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "monitored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True to exclude monitored shows, False to exclude unmonitored",
+          "title": "Monitored"
+        }
+      },
+      "title": "SonarrExclusions",
+      "type": "object"
+    },
+    "SonarrInstance": {
+      "description": "Sonarr instance connection settings.",
+      "properties": {
+        "name": {
+          "description": "Identifier for this Sonarr instance (used in library config)",
+          "example": "Sonarr",
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "description": "URL of your Sonarr server",
+          "example": "http://localhost:8989",
+          "title": "Url",
+          "type": "string"
+        },
+        "api_key": {
+          "description": "Sonarr API key",
+          "example": "YOUR_SONARR_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "api_key"
+      ],
+      "title": "SonarrInstance",
+      "type": "object"
+    },
+    "SortConfig": {
+      "description": "Sorting configuration for deletion order.",
+      "properties": {
+        "field": {
+          "default": "title",
+          "description": "Field(s) to sort by. Comma-separated for multi-level sorting. Options: title, size, release_year, runtime, added_date, rating, seasons, episodes, last_watched. Example: 'last_watched,size' sorts by watch status first, then size",
+          "title": "Field",
+          "type": "string"
+        },
+        "order": {
+          "default": "asc",
+          "description": "Sort order(s): asc (ascending), desc (descending). Comma-separated to match fields. If fewer orders than fields, last order is reused. Example: 'desc,asc' or just 'desc'",
+          "title": "Order",
+          "type": "string"
+        }
+      },
+      "title": "SortConfig",
+      "type": "object"
+    },
+    "TautulliConfig": {
+      "description": "Tautulli connection settings for watch history tracking.",
+      "properties": {
+        "url": {
+          "description": "URL of your Tautulli server",
+          "example": "http://localhost:8181",
+          "title": "Url",
+          "type": "string"
+        },
+        "api_key": {
+          "description": "Tautulli API key",
+          "example": "YOUR_TAUTULLI_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "api_key"
+      ],
+      "title": "TautulliConfig",
+      "type": "object"
+    },
+    "TelegramNotificationConfig": {
+      "description": "Telegram Bot API notification settings.",
+      "properties": {
+        "bot_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Telegram bot token from @BotFather",
+          "example": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+          "title": "Bot Token"
+        },
+        "chat_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Telegram chat ID (user, group, or channel). Use @userinfobot to find your ID",
+          "example": "-1001234567890",
+          "title": "Chat Id"
+        },
+        "parse_mode": {
+          "default": "MarkdownV2",
+          "description": "Message parsing mode: MarkdownV2, HTML, or Markdown",
+          "title": "Parse Mode",
+          "type": "string"
+        }
+      },
+      "title": "TelegramNotificationConfig",
+      "type": "object"
+    },
+    "TracearrConfig": {
+      "description": "Tracearr connection settings for watch history tracking.",
+      "properties": {
+        "url": {
+          "description": "URL of your Tracearr server",
+          "example": "http://localhost:3000",
+          "title": "Url",
+          "type": "string"
+        },
+        "api_key": {
+          "description": "Tracearr API key (trr_pub_...). Generate it in Settings > Data & API > API.",
+          "example": "trr_pub_YOUR_TRACEARR_API_KEY",
+          "title": "Api Key",
+          "type": "string"
+        },
+        "server_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional name of the Tracearr-monitored server to query. If omitted, plays from every monitored server are included",
+          "example": "Plex",
+          "title": "Server Name"
+        }
+      },
+      "required": [
+        "url",
+        "api_key"
+      ],
+      "title": "TracearrConfig",
+      "type": "object"
+    },
+    "TraktConfig": {
+      "description": "Trakt API credentials. Required only for Trakt list exclusions.",
+      "properties": {
+        "client_id": {
+          "description": "Trakt client ID. Create an app at [trakt.tv/oauth/applications](https://trakt.tv/oauth/applications)",
+          "example": "YOUR_TRAKT_CLIENT_ID",
+          "title": "Client Id",
+          "type": "string"
+        },
+        "client_secret": {
+          "description": "Trakt client secret",
+          "example": "YOUR_TRAKT_CLIENT_SECRET",
+          "title": "Client Secret",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "client_secret"
+      ],
+      "title": "TraktConfig",
+      "type": "object"
+    },
+    "TraktExclusions": {
+      "description": "Trakt list exclusions.",
+      "properties": {
+        "max_items_per_list": {
+          "default": 100,
+          "description": "Maximum items to fetch from each Trakt list",
+          "title": "Max Items Per List",
+          "type": "integer"
+        },
+        "lists": {
+          "description": "Trakt list URLs to exclude. Supports official lists (trending, popular) and user lists",
+          "example": [
+            "https://trakt.tv/movies/trending",
+            "https://trakt.tv/users/justin/lists/imdb-top-rated-movies"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Lists",
+          "type": "array"
+        }
+      },
+      "title": "TraktExclusions",
+      "type": "object"
+    },
+    "WebhookNotificationConfig": {
+      "description": "Generic webhook notification settings.",
+      "properties": {
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Webhook URL to receive JSON payloads",
+          "example": "https://example.com/webhook",
+          "title": "Url"
+        },
+        "method": {
+          "default": "POST",
+          "description": "HTTP method: POST or PUT",
+          "title": "Method",
+          "type": "string"
+        },
+        "headers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Custom HTTP headers to include with requests",
+          "example": {
+            "Authorization": "Bearer token"
+          },
+          "title": "Headers"
+        },
+        "timeout": {
+          "default": 30,
+          "description": "Request timeout in seconds",
+          "title": "Timeout",
+          "type": "integer"
+        }
+      },
+      "title": "WebhookNotificationConfig",
+      "type": "object"
+    }
+  },
+  "description": "Root configuration for Deleterr.\n\nDeleterr uses Radarr, Sonarr, and Tautulli or Tracearr to identify and delete media files\nbased on user-specified criteria.",
+  "properties": {
+    "dry_run": {
+      "default": true,
+      "description": "If true, actions are only logged, not performed",
+      "title": "Dry Run",
+      "type": "boolean"
+    },
+    "ssl_verify": {
+      "default": false,
+      "description": "Enable SSL certificate verification for API connections",
+      "title": "Ssl Verify",
+      "type": "boolean"
+    },
+    "action_delay": {
+      "default": 0,
+      "description": "Delay (in seconds) between actions. Increase if Plex/Sonarr/Radarr timeout on remote mounts",
+      "title": "Action Delay",
+      "type": "integer"
+    },
+    "plex_library_scan_after_actions": {
+      "default": false,
+      "description": "Trigger a Plex library scan after actions are performed",
+      "title": "Plex Library Scan After Actions",
+      "type": "boolean"
+    },
+    "tautulli_library_scan_after_actions": {
+      "default": false,
+      "description": "Trigger a Tautulli library scan after actions are performed",
+      "title": "Tautulli Library Scan After Actions",
+      "type": "boolean"
+    },
+    "plex": {
+      "$ref": "#/$defs/PlexConfig",
+      "description": "Plex server connection settings"
+    },
+    "tautulli": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TautulliConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Tautulli connection settings. If configured, Tautulli is used for watch history. Otherwise Tracearr is used when configured, or the Plex API as a final fallback"
+    },
+    "tracearr": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TracearrConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Tracearr connection settings. Used for watch history when Tautulli is not configured. Requires Tracearr 2.0 or later (public API v2)"
+    },
+    "radarr": {
+      "description": "Radarr instance connections. Configure multiple for 4K instances",
+      "items": {
+        "$ref": "#/$defs/RadarrInstance"
+      },
+      "title": "Radarr",
+      "type": "array"
+    },
+    "sonarr": {
+      "description": "Sonarr instance connections. Configure multiple for 4K instances",
+      "items": {
+        "$ref": "#/$defs/SonarrInstance"
+      },
+      "title": "Sonarr",
+      "type": "array"
+    },
+    "trakt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TraktConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Trakt API credentials. Required only for Trakt list exclusions"
+    },
+    "mdblist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MdblistConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Mdblist API credentials. Required only for Mdblist list exclusions"
+    },
+    "justwatch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JustWatchGlobalConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Global JustWatch settings for streaming availability lookups"
+    },
+    "seerr": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SeerrConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Seerr/Overseerr connection settings for request-based exclusions"
+    },
+    "scheduler": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SchedulerConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Built-in scheduler configuration. Alternative to external schedulers like Ofelia"
+    },
+    "notifications": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotificationConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Notification settings for alerting about deletions via Discord, Slack, Telegram, or webhooks"
+    },
+    "libraries": {
+      "description": "Configuration for each Plex library to manage",
+      "items": {
+        "$ref": "#/$defs/LibraryConfig"
+      },
+      "minItems": 1,
+      "title": "Libraries",
+      "type": "array"
+    }
+  },
+  "required": [
+    "plex",
+    "libraries"
+  ],
+  "title": "Deleterr settings",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rfsbraz.github.io/deleterr/settings.schema.json"
+}

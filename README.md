@@ -254,7 +254,7 @@ It also applies to `--free-up`, which deletes a whole collection or skips it. Se
 
 ## Configuration
 
-Deleterr is configured via a YAML file. An example configuration file, `settings.example.yaml`, is provided. Copy this file to `settings.yaml` and adjust the settings as needed.
+Deleterr is configured via a YAML file. An example configuration file, `settings.example.yaml`, is provided. Copy this file to `settings.yaml` and adjust the settings as needed. A [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) lists every setting, so editors can check the file as you type.
 
 Please refer to the [configuration guide](https://rfsbraz.github.io/deleterr/CONFIGURATION) for a full list of options and their descriptions.
 
