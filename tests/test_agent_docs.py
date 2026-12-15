@@ -289,7 +289,7 @@ def test_validation_warnings_and_unchecked_names_hold_back_the_dry_run():
 
     assert "warnings" in step and '"false"' in step
     assert "exists: null" in step
-    assert "warnings" in AGENTS.read_text(encoding="utf-8").split("## What the agent does")[1]
+    assert "warnings" in step and "warning" in AGENTS.read_text(encoding="utf-8").split("## What the agent does")[1]
 
 
 def test_unverified_plex_checks_in_the_report_do_not_count_as_checked():
@@ -300,3 +300,14 @@ def test_unverified_plex_checks_in_the_report_do_not_count_as_checked():
 def test_going_live_from_a_draft_installs_the_reviewed_draft_while_the_scheduler_is_paused():
     for text in (skill_step(8), AGENTS.read_text(encoding="utf-8")):
         assert "draft" in text and "paused" in text
+
+
+def test_every_warning_is_fixed_before_the_dry_run():
+    assert "every warning" in skill_step(4)
+    assert "every warning" in AGENTS.read_text(encoding="utf-8").split("## What the agent does")[1]
+
+
+def test_the_draft_mount_is_a_v_flag_and_env_variables_are_passed_into_the_container():
+    for text in (SKILL.read_text(encoding="utf-8"), AGENTS.read_text(encoding="utf-8")):
+        assert "-v /path/to/draft:/draft" in text
+        assert "!env" in text and "-e NAME" in text and "container" in text
