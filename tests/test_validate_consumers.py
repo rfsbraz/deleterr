@@ -112,6 +112,23 @@ def webhook(value, section=None):
     return provider.send(result)
 
 
+def smtp_port(shape):
+    """A local server stands in for the mail server. The port is a number, or the same digits with a trailing space."""
+    with socketserver.TCPServer(("127.0.0.1", 0), _Smtp) as server:
+        number = server.server_address[1]
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        provider = EmailProvider({
+            "smtp_server": "127.0.0.1", "smtp_port": {"number": number, "padded": f"{number} "}[shape],
+            "use_tls": False, "use_ssl": False, "from_address": "a@example.com", "to_addresses": ["b@example.com"],
+        })
+        try:
+            connection = provider._create_smtp_connection()
+        except socket.gaierror as err:
+            raise ConnectionError(f"the port could not be resolved: {err}") from err
+        connection.close()
+        return "connected"
+
+
 def monitored(kind, value):
     item = {"title": "T", "monitored": True}
     exclude = {kind: {"monitored": value}}
@@ -149,6 +166,7 @@ BREAKS = {
     ("sonarr.monitored", "text"): (lambda v: monitored("sonarr", v), True, "true"),
     ("ssl_verify", "text"): (ssl_verify, True, "false"),
     ("action_delay", "text"): (lambda v: process_shows({"action_delay": v}), 1, "1"),
+    ("email.smtp_port", "text"): (smtp_port, "number", "padded"),
 }
 
 
