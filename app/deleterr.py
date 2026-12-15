@@ -15,7 +15,17 @@ from app.modules.plex import PlexMediaServer
 
 from app import logger
 from app.config import hang_on_error, load_config
-from app.media_cleaner import ConfigurationError, MediaCleaner, PartialDeletionError, WatchDataError, parse_leaving_soon_duration
+from app.constants import COLLECTION_GROUP_KEY
+from app.media_cleaner import (
+    ConfigurationError,
+    MediaCleaner,
+    PartialDeletionError,
+    WatchDataError,
+    collection_info,
+    parse_leaving_soon_duration,
+    take_batch,
+    whole_groups_only,
+)
 from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, LibraryStats
@@ -443,8 +453,10 @@ class Deleterr:
         # If all death row items are this entry's own and still waiting for duration, skip the
         # expensive candidate scan. The collection/state are already correct from the previous
         # run. A sibling's waiting items must not stop this entry from tagging its own batch.
+        # With keep_collections_together the scan is needed to tag the rest of a partly tagged collection.
         if (
             duration_str
+            and not library.get("keep_collections_together")
             and all_death_row_plex_items
             and not death_row_plex_items
             and all(item.ratingKey in universe_plex_keys for item in all_death_row_plex_items)
@@ -489,10 +501,16 @@ class Deleterr:
 
         # Items to delete = intersection of death row AND current candidates
         items_to_delete = []
+        held_media = []
         if death_row_keys:
             for plex_key in death_row_keys:
                 if plex_key in candidate_by_plex_key:
                     items_to_delete.append(candidate_by_plex_key[plex_key])
+            # A collection goes together or not at all (keep_collections_together)
+            selected = items_to_delete
+            items_to_delete = whole_groups_only(selected, all_deletion_candidates)
+            kept_ids = {id(m) for m in items_to_delete}
+            held_media = [m for m in selected if id(m) not in kept_ids]
 
         saved_space = 0
         deleted_items = []
@@ -511,16 +529,19 @@ class Deleterr:
         if death_row_plex_items:
             tagged_dates = self.state_manager.get_tagged_dates(library_name)
             delete_keys = {k for k in candidate_by_plex_key if candidate_by_plex_key[k] in items_to_delete}
+            held_ids = {id(m) for m in held_media}
+            held_keys = {k for k, m in candidate_by_plex_key.items() if id(m) in held_ids}
             for plex_item in death_row_plex_items:
                 key = str(plex_item.ratingKey)
                 if (
                     key in tagged_dates
                     and plex_item.ratingKey not in delete_keys
+                    and plex_item.ratingKey not in held_keys
                     and plex_item.ratingKey in own_plex_keys
                 ):
                     saved_plex_items.append(plex_item)
 
-            unmatched_count = len(death_row_plex_items) - len(items_to_delete)
+            unmatched_count = len(death_row_plex_items) - len(items_to_delete) - len(held_media)
             logger.info(
                 f"Found {len(death_row_plex_items)} items in leaving_soon, "
                 f"{len(items_to_delete)} still match deletion criteria"
@@ -530,10 +551,20 @@ class Deleterr:
             logger.info("No items in leaving_soon (first run or empty death row)")
 
         # Delete items that are in death row AND still match deletion rules
+        failed_groups = set()
+        retry_items = []  # not deleted this run and retried next run (keep_collections_together)
         for media_item in items_to_delete:
+            group = media_item.get(COLLECTION_GROUP_KEY)
+            if group in failed_groups:
+                logger.warning(
+                    f"Skipping '{media_item['title']}': another movie of collection '{group}' "
+                    "could not be deleted. The rest of the collection will be retried on the next run."
+                )
+                retry_items.append(media_item)
+                continue
             if media_type == "movie":
                 disk_size = media_item.get("sizeOnDisk", 0)
-                extra_info = None
+                extra_info = collection_info(media_item)
             else:
                 disk_size = media_item.get("statistics", {}).get("sizeOnDisk", 0)
                 total_episodes = media_item.get("statistics", {}).get("episodeFileCount", 0)
@@ -572,6 +603,9 @@ class Deleterr:
                         f"{'Radarr' if media_type == 'movie' else 'Sonarr'}: {e}. "
                         "Will retry on next run."
                     )
+                    if group:
+                        failed_groups.add(group)
+                    retry_items.append(media_item)
                     continue
 
             deleted_items.append(media_item)
@@ -633,6 +667,20 @@ class Deleterr:
                 if item.ratingKey not in own_plex_keys
             ]
 
+        # A collection that is only partly eligible or tagged is held as a whole: its
+        # eligible members stay on death row and its untagged members join them.
+        if library.get("keep_collections_together"):
+            # Members whose delete failed or was skipped stay tagged, with their dates, to be retried.
+            waiting_media_items = waiting_media_items + retry_items
+            held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
+            held_groups.discard(None)
+            listed = {id(m) for m in waiting_media_items}
+            waiting_media_items = waiting_media_items + [
+                m for m in all_deletion_candidates
+                if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
+                and m.get("id") not in deleted_ids
+            ]
+
         # Preserve eligible (duration elapsed) items from other entries too. Own eligible
         # items that aren't current candidates are saved and intentionally dropped here.
         foreign_eligible = [
@@ -673,7 +721,17 @@ class Deleterr:
             new_candidates = [
                 m for m in all_deletion_candidates
                 if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
-            ][:preview_next]
+            ]
+            if library.get("keep_collections_together"):
+                # Retained members count against the batch. An oversized new collection
+                # is only allowed when nothing retained already fills the cycle.
+                new_candidates = take_batch(
+                    new_candidates,
+                    None if preview_next is None else max(preview_next - len(waiting_media_items), 0),
+                    allow_oversized=not waiting_media_items,
+                )
+            else:
+                new_candidates = new_candidates[:preview_next]
         preview_candidates = waiting_media_items + new_candidates
 
         logger.info(
@@ -1029,9 +1087,10 @@ class Deleterr:
                 )
                 for item in preview:
                     logger.info(
-                        "[DRY-RUN]   - %s (%s)",
+                        "[DRY-RUN]   - %s (%s)%s",
                         item.get("title", "Unknown"),
-                        item.get("year", "Unknown")
+                        item.get("year", "Unknown"),
+                        f" [{info}]" if (info := collection_info(item)) else "",
                     )
             else:
                 logger.info(
@@ -1267,10 +1326,11 @@ class Deleterr:
                 size = item.get("statistics", {}).get("sizeOnDisk", 0)
 
             logger.info(
-                "%s  %d. %s (%s)",
+                "%s  %d. %s%s (%s)",
                 prefix,
                 i,
                 item["title"],
+                f" [{info}]" if (info := collection_info(item)) else "",
                 print_readable_freed_space(size),
             )
 

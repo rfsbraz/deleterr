@@ -13,6 +13,7 @@ Deleterr uses Radarr, Sonarr, and Tautulli or Tracearr to identify and delete me
 ## Key Features
 
 - **Smart Exclusions** - Protect content by genre, actor, collection, streaming availability (JustWatch), Trakt lists, and more
+- **Keep Collections Together** - Optionally treat a Plex collection (a film franchise) as one unit, deleted only when every movie in it qualifies
 - **Watch-Based Rules** - Delete only unwatched content, or content not watched in X days
 - **Multi-Instance Support** - Manage multiple Radarr/Sonarr instances (regular + 4K libraries)
 - **Dry Run Mode** - Preview what would be deleted before enabling real deletions
@@ -235,6 +236,21 @@ notifications:
       smtp_server: "smtp.gmail.com"
       to_addresses: ["family@example.com"]
 ```
+
+## Keep Franchises Together
+
+Plex collections group a film series. By default Deleterr can remove one film of a series and leave the rest. Turn on `keep_collections_together` for a movie library to delete a collection only when every movie in it qualifies, and then delete them all at once. One protected or excluded movie keeps the whole collection.
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 90
+    keep_collections_together: true  # off by default
+```
+
+It also applies to `--free-up`, which deletes a whole collection or skips it. See [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/) for batch sizes, Leaving Soon and `--free-up` behaviour.
 
 ## Configuration
 

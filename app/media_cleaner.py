@@ -2,12 +2,14 @@ import re
 import time
 import unicodedata
 from datetime import datetime, timedelta
+from itertools import groupby
 
 import requests
 from plexapi.server import PlexServer
 from pyarr.exceptions import PyarrResourceNotFound, PyarrServerError
 
 from app import logger
+from app.constants import COLLECTION_GROUP_KEY
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
@@ -380,6 +382,42 @@ class PlexLibraryIndex:
 
 # Sentinel: Plex collection membership could not be loaded (#321)
 COLLECTIONS_UNAVAILABLE = object()
+
+
+def take_batch(candidates, limit, allow_oversized=True):
+    """First ``limit`` candidates without splitting a collection group (#425).
+
+    A group that does not fit in the remaining slots waits for the next run.
+    A group larger than ``limit`` goes alone when it comes first, unless
+    ``allow_oversized`` is False (other items already fill the cycle).
+    """
+    if limit is None:
+        return list(candidates)
+    if limit <= 0:
+        return []
+    batch = []
+    for _, group in groupby(candidates, key=lambda m: m.get(COLLECTION_GROUP_KEY) or id(m)):
+        group = list(group)
+        if (batch or not allow_oversized) and len(batch) + len(group) > limit:
+            break
+        batch.extend(group)
+    return batch
+
+
+def whole_groups_only(selected, candidates):
+    """Drop selected movies whose collection group is only partly selected (#425)."""
+    chosen = {id(m) for m in selected}
+    partial = {
+        m[COLLECTION_GROUP_KEY] for m in candidates
+        if m.get(COLLECTION_GROUP_KEY) and id(m) not in chosen
+    }
+    return [m for m in selected if m.get(COLLECTION_GROUP_KEY) not in partial]
+
+
+def collection_info(media_data):
+    """Log text for a movie that is deleted together with a Plex collection."""
+    label = media_data.get(COLLECTION_GROUP_KEY)
+    return f"collection: {label}" if label else None
 
 
 class MediaCleaner:
@@ -833,11 +871,22 @@ class MediaCleaner:
         all_movie_data = radarr_instance.get_movies()
 
         try:
-            for radarr_movie in self.process_library_rules(
-                    library, movies_library, all_movie_data, movie_activity, trakt_movies,
-                    radarr_instance=radarr_instance, mdblist_items=mdblist_items
-            ):
-                if max_actions_per_run and actions_performed >= max_actions_per_run:
+            candidates = self.process_library_rules(
+                library, movies_library, all_movie_data, movie_activity, trakt_movies,
+                radarr_instance=radarr_instance, mdblist_items=mdblist_items
+            )
+            grouped = library.get("keep_collections_together")
+            if grouped:
+                candidates = list(candidates)
+                batch = take_batch(candidates, max_actions_per_run or len(candidates))
+                in_batch = {id(m) for m in batch}
+                preview_candidates = take_batch(
+                    [m for m in candidates if id(m) not in in_batch], preview_next
+                )
+                candidates = batch
+
+            for radarr_movie in candidates:
+                if not grouped and max_actions_per_run and actions_performed >= max_actions_per_run:
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(radarr_movie)
@@ -890,6 +939,7 @@ class MediaCleaner:
             is_dry_run=is_dry_run,
             action_num=actions_performed,
             max_actions=max_actions_per_run,
+            extra_info=collection_info(radarr_movie),
         )
 
         if not is_dry_run:
@@ -1436,6 +1486,8 @@ class MediaCleaner:
         apply_last_watch_threshold_to_collections = library_config.get(
             "apply_last_watch_threshold_to_collections", False
         )
+        keep_collections_together = bool(library_config.get("keep_collections_together"))
+        qualified = []
 
         plex_guid_item_pair = [
             (
@@ -1457,8 +1509,16 @@ class MediaCleaner:
 
         self.watched_collections = set()
         self._collection_membership = None
-        if apply_last_watch_threshold_to_collections:
-            self._collection_membership = self.load_collection_membership(plex_library)
+        if apply_last_watch_threshold_to_collections or keep_collections_together:
+            self._collection_membership = self.load_collection_membership(
+                plex_library,
+                " and ".join(
+                    name for name, on in (
+                        ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
+                        ("keep_collections_together", keep_collections_together),
+                    ) if on
+                ),
+            )
 
         if (
                 apply_last_watch_threshold_to_collections
@@ -1538,9 +1598,69 @@ class MediaCleaner:
             ):
                 continue
 
-            yield media_data
+            if keep_collections_together:
+                qualified.append((media_data, plex_media_item))
+            else:
+                yield media_data
 
         logger.info(f"Found {len(all_data)} items, {unmatched} unmatched")
+        if keep_collections_together:
+            yield from self._keep_collections_together(library_config, qualified)
+
+    def _keep_collections_together(self, library_config, qualified):
+        """Yield qualifying movies, dropping any whose Plex collection is not fully qualifying (#425).
+
+        Collections that share a movie are one unit. Members that are not
+        candidates (excluded, protected, not in Radarr, gone) keep the unit.
+        Units are yielded contiguously and tagged with COLLECTION_GROUP_KEY.
+        """
+        if self._collection_membership is COLLECTIONS_UNAVAILABLE:
+            return  # the warning was logged when loading failed
+        leaving_soon = ((library_config.get("leaving_soon") or {}).get("collection") or {}).get(
+            "name", "Leaving Soon"
+        )
+        members = {}
+        for key, titles in self._collection_membership.items():
+            for title in titles - {leaving_soon}:
+                members.setdefault(title, set()).add(key)
+
+        units = []
+        for title, keys in members.items():
+            titles = {title}
+            for unit in [u for u in units if u[0] & keys]:
+                units.remove(unit)
+                keys, titles = keys | unit[0], titles | unit[1]
+            units.append((keys, titles))
+
+        qualifying = {str(item.ratingKey) for _, item in qualified}
+        label_of, blocked = {}, set()
+        for keys, titles in units:
+            if keys <= qualifying:
+                if len(keys) > 1:
+                    label_of.update(dict.fromkeys(keys, ", ".join(sorted(titles))))
+            else:
+                blocked |= keys
+
+        ordered = [
+            (media_data, str(item.ratingKey))
+            for media_data, item in qualified
+            if str(item.ratingKey) not in blocked
+        ]
+        logger.debug(
+            f"{len(qualified) - len(ordered)} movies kept because another member of their collection does not qualify"
+        )
+        groups = {}
+        for media_data, key in ordered:
+            if key in label_of:
+                groups.setdefault(label_of[key], []).append(media_data)
+        for media_data, key in ordered:
+            label = label_of.get(key)
+            if label is None:
+                yield media_data
+            elif label in groups:
+                for member in groups.pop(label):
+                    member[COLLECTION_GROUP_KEY] = label
+                    yield member
 
     def is_movie_actionable(
             self,
@@ -1611,7 +1731,7 @@ class MediaCleaner:
 
         return True
 
-    def load_collection_membership(self, plex_library):
+    def load_collection_membership(self, plex_library, needed_by="apply_last_watch_threshold_to_collections"):
         """Map each item's ratingKey to the titles of its Plex collections.
 
         Library listings return partial items whose ``collections`` can be
@@ -1629,7 +1749,7 @@ class MediaCleaner:
             logger.warning(
                 f"Could not load Plex collections for library "
                 f"'{getattr(plex_library, 'title', plex_library)}': {e}. "
-                f"apply_last_watch_threshold_to_collections can't be verified, "
+                f"{needed_by} can't be verified, "
                 f"so no items will be deleted from this library this run."
             )
             return COLLECTIONS_UNAVAILABLE
