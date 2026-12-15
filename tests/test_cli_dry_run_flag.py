@@ -1,6 +1,7 @@
 # encoding: utf-8
 """--dry-run on the command line must stop every delete and Plex write, whatever the config says (#442)."""
 
+import logging
 import sys
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app import deleterr
+from app.config import Config
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
 
@@ -198,3 +200,44 @@ def test_free_up_gets_the_flag(monkeypatch, flags, config_dry_run):
         assert seen["dry_run"] is True
     else:
         assert seen["dry_run"] == ("absent" if config_dry_run is None else config_dry_run)
+
+
+BANNER = "Running in dry-run mode, no changes will be made."
+
+
+def banner_lines(monkeypatch, caplog, config_dry_run, flags, mode):
+    """Real Config.validate, so the startup banner comes from the code that prints it."""
+    settings = {"scheduler": {"enabled": mode == "--scheduler"}}
+    if config_dry_run is not None:
+        settings["dry_run"] = config_dry_run
+    # A real init_logger() elsewhere in the suite turns propagation off, which hides records from caplog.
+    monkeypatch.setattr(logging.getLogger("deleterr"), "propagate", True)
+    config = Config(settings)
+    with patch.object(Config, "validate_config", return_value=True), \
+            patch("app.scheduler.DeleterrScheduler"), \
+            patch("app.deleterr.Deleterr", return_value=MagicMock(has_fatal_errors=lambda: False)), \
+            caplog.at_level(logging.INFO, logger="deleterr"):
+        run_main(monkeypatch, config, *flags, mode=mode)
+    return [r.getMessage() for r in caplog.records if r.getMessage() == BANNER], config
+
+
+@pytest.mark.parametrize("mode", ["--run-once", "--scheduler"])
+@pytest.mark.parametrize("config_dry_run", [False, None], ids=["config-false", "config-absent"])
+def test_dry_run_flag_alone_prints_the_dry_run_banner(monkeypatch, caplog, config_dry_run, mode):
+    banners, config = banner_lines(monkeypatch, caplog, config_dry_run, ["--dry-run"], mode)
+
+    assert banners == [BANNER]
+    assert config.settings["dry_run"] is True
+
+
+def test_banner_is_printed_once_when_config_and_flag_agree(monkeypatch, caplog):
+    banners, _ = banner_lines(monkeypatch, caplog, True, ["--dry-run"], "--run-once")
+
+    assert banners == [BANNER]
+
+
+def test_no_banner_for_a_real_run(monkeypatch, caplog):
+    banners, config = banner_lines(monkeypatch, caplog, False, [], "--run-once")
+
+    assert banners == []
+    assert config.settings["dry_run"] is False
