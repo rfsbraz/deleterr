@@ -657,6 +657,13 @@ class TestCommand:
         deleterr.Deleterr.assert_not_called()
         assert target.read_text(encoding="utf-8") == "old"
 
+    def test_a_path_with_dots_through_a_missing_folder_is_written_where_it_was_checked(self, cli):
+        target = cli.tmp / "missing" / ".." / "r.json"
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        assert json.loads((cli.tmp / "r.json").read_text())["libraries"][0]["name"] == "Films"
+
     def test_the_writable_check_leaves_no_file_behind(self, cli):
         target = cli.tmp / "r.json"
 
