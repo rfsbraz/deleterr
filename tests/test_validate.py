@@ -246,6 +246,38 @@ def test_legacy_overseerr_keys_are_accepted(tmp_path, services):
     assert not [e for e in result["errors"] if e["stage"] == "schema"], result["errors"]
 
 
+@pytest.mark.parametrize("libraries", [None, ["Movies"], "Movies", [None]])
+def test_malformed_libraries_is_a_json_error_not_a_traceback(tmp_path, services, capsys, libraries):
+    settings = valid_settings()
+    settings["libraries"] = libraries
+
+    assert validate.run_validate(write_config(tmp_path, settings), as_json=True) == 1
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is False
+    assert {e["stage"] for e in result["errors"]} == {"schema"}
+    assert services.calls == []
+
+
+def test_a_secret_reused_in_another_field_is_never_echoed(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0]["leaving_soon"] = {"duration": PLEX_TOKEN}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    assert PLEX_TOKEN not in json.dumps(result)
+
+
+def test_preview_next_zero_is_accepted_with_leaving_soon_like_startup_does(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0].update({"preview_next": 0, "leaving_soon": {"collection": {"name": "Leaving Soon"}}})
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True, result["errors"]
+
+
 class TestNeverDeletes:
     """--validate only reads. The fakes fail on any other call, and no run object is ever built."""
 
