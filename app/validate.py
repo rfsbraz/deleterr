@@ -99,18 +99,52 @@ def _normalized(settings):
 STARTUP_ACCEPTS = "leaving_soon requires preview_next > 0"
 
 
-def check_schema(settings):
-    settings = _normalized(settings)
-    issues = []
+def _errors(settings, strict):
     try:
-        DeleterrConfig.model_validate(settings, strict=True)
+        DeleterrConfig.model_validate(settings, strict=strict)
     except ValidationError as err:
-        issues += [
-            Issue("schema", _loc(e["loc"]) or "(root)", e["msg"])
-            for e in err.errors() if STARTUP_ACCEPTS not in e["msg"]
-        ]
+        return [e for e in err.errors() if STARTUP_ACCEPTS not in e["msg"]]
+    return []
+
+
+def _read_as(error):
+    """How startup uses a value of the wrong type. It never converts it, it uses the value as written."""
+    value = error["input"]
+    if error["type"] == "bool_type":
+        return (
+            f"{value!r} is not a boolean. Startup does not convert it, so it is read as "
+            f"{str(bool(value)).lower()}. Write true or false"
+        )
+    if isinstance(value, str):
+        used = f"read as the text {value!r}"
+    else:
+        used = "used as written"
+    return (
+        f"{value!r} is not the type the schema expects ({error['msg'].rstrip('.').lower()}). "
+        f"Startup does not convert it, so it is {used}"
+    )
+
+
+def check_schema(settings):
+    """Errors only. A wrong type that the lax schema would convert is a warning, see schema_warnings."""
+    settings = _normalized(settings)
+    broken = {tuple(e["loc"]) for e in _errors(settings, strict=False)}
+    issues = [
+        Issue("schema", _loc(e["loc"]) or "(root)", e["msg"])
+        for e in _errors(settings, strict=True) if tuple(e["loc"]) in broken
+    ]
     issues += [Issue("schema", key.path, key.message()) for key in find_unknown_keys(settings)]
     return issues
+
+
+def schema_warnings(settings):
+    """Values of the wrong type that startup accepts but reads differently from what was meant."""
+    settings = _normalized(settings)
+    broken = {tuple(e["loc"]) for e in _errors(settings, strict=False)}
+    return [
+        Issue("schema", _loc(e["loc"]), _read_as(e))
+        for e in _errors(settings, strict=True) if tuple(e["loc"]) not in broken and "input" in e and e["loc"]
+    ]
 
 
 def check_rules(settings):
@@ -169,15 +203,17 @@ def check_connections(settings):
 
 def _check_statically(path):
     settings, issues = read_settings(path)
+    warnings = []
     if settings is not None:
         issues += check_schema(settings)
+        warnings = schema_warnings(settings) if not issues else []
         if not issues:
             issues += check_rules(settings)
         # A secret can sit in the wrong field, and a rule message quotes the value it rejected.
         secrets = _secrets(settings)
-        for issue in issues:
+        for issue in issues + warnings:
             issue.message = logger.redact_secrets(issue.message, secrets)
-    return settings, issues
+    return settings, issues, warnings
 
 
 def static_issues(path):
@@ -190,12 +226,15 @@ def static_issues(path):
 
 
 def validate(path):
-    settings, issues = _check_statically(path)
+    settings, issues, warnings = _check_statically(path)
     checked = []
     if settings is not None and not issues:
         checked, connection_issues = check_connections(settings)
         issues += connection_issues
-    return {"ok": not issues, "config": path, "checked": checked, "errors": [asdict(i) for i in issues]}
+    return {
+        "ok": not issues, "config": path, "checked": checked,
+        "errors": [asdict(i) for i in issues], "warnings": [asdict(w) for w in warnings],
+    }
 
 
 def run_validate(path, as_json=False):
@@ -206,6 +245,8 @@ def run_validate(path, as_json=False):
     else:
         for error in result["errors"]:
             print(f"ERROR [{error['stage']}] {error['path']}: {error['message']}")
+        for warning in result["warnings"]:
+            print(f"WARNING [{warning['stage']}] {warning['path']}: {warning['message']}")
         for name in result["checked"]:
             if not any(e["path"] == name for e in result["errors"]):
                 print(f"OK {name} is reachable")
