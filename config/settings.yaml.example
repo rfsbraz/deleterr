@@ -78,6 +78,7 @@ trakt:
 # Or use cron expressions: "0 3 * * 0" (minute hour day month day_of_week)
 
 # If true, Deleterr will only log what it would do but not perform the actions
+# Check this file before a run with: deleterr --validate
 dry_run: true
 
 # SSL certificate verification (default: false)
