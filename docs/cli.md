@@ -90,11 +90,12 @@ Names used in the config:
   "tautulli": {"users": [{"username": "mia", "friendly_name": "Mia"}]},
   "referenced": [{"path": "libraries[0].name", "kind": "plex_library", "name": "Films", "exists": true}],
   "missing": [],
-  "errors": []
+  "errors": [],
+  "warnings": []
 }
 ```
 
-The exit code is `1` when a service could not be read, and `0` otherwise. Missing names are reported but do not change the exit code, so read the `missing` list.
+The exit code is `1` when a service could not be read, and `0` otherwise. `warnings` has the same fields as `errors` and never changes the exit code. A `radarr` or `sonarr` section that is empty but not a list, such as `radarr: {}`, is a warning that no instances are configured. Missing names are reported but do not change the exit code, so read the `missing` list.
 
 !!! note "Read only"
     `--inventory` only reads from Plex, Tautulli, Radarr and Sonarr. It writes nothing anywhere.

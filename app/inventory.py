@@ -30,7 +30,7 @@ def _dig(data, *keys):
 
 def collect(path):
     result = {"config": path, "plex": None, "radarr": [], "sonarr": [], "tautulli": None,
-              "referenced": [], "missing": [], "errors": []}
+              "referenced": [], "missing": [], "errors": [], "warnings": []}
     settings, issues = read_settings(path)
     if settings is None:
         result["errors"] = [{"path": i.path, "message": i.message} for i in issues]
@@ -68,7 +68,12 @@ def collect(path):
             result["errors"].append({"path": "tautulli", "message": "tautulli.url and tautulli.api_key are needed to list users"})
 
     for key in ARR:
-        items = settings.get(key) or []
+        items = settings.get(key)
+        if items is None:
+            items = []
+        elif not items and not isinstance(items, list):
+            result["warnings"].append({"path": key, "message": f"{key} is empty, so no instances are configured"})
+            items = []
         if not isinstance(items, list):
             result["errors"].append({"path": key, "message": f"{key} must be a list of instances"})
             continue
@@ -163,6 +168,8 @@ def _check_references(settings, result):
 def _print_text(result):
     for error in result["errors"]:
         print(f"ERROR {error['path']}: {error['message']}")
+    for warning in result["warnings"]:
+        print(f"WARNING {warning['path']}: {warning['message']}")
     if result["plex"]:
         print("Plex libraries:")
         for library in result["plex"]["libraries"]:
