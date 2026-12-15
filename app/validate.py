@@ -107,13 +107,15 @@ def _errors(settings, strict):
     return []
 
 
-def _read_as(error):
+def _read_as(error, path=None):
     """How startup uses a value of the wrong type. It never converts it, it uses the value as written."""
     value = error["input"]
     if error["type"] == "bool_type":
+        truth = bool(value)
+        effect = WARN_ONLY.get(path, ("", ""))[0 if truth else 1]
         return (
-            f"{value!r} is not a boolean. Startup does not convert it, so it is read as "
-            f"{str(bool(value)).lower()}. Write true or false"
+            f"{value!r} is not a boolean. Startup does not convert it: it is read as "
+            f"{str(truth).lower()}, so {effect}. Write true or false"
         )
     if isinstance(value, str):
         used = f"read as the text {value!r}"
@@ -181,15 +183,25 @@ KNOWN_BREAKS = (
 )
 
 # Fields whose consumer only tests the value for truthiness, so "false" acts as true and 0 as false.
-# The warning says how startup reads the value. Each has a proof in tests/test_validate.py.
+# Each maps to what deleterr does when the value is read as true and as false. Each has a proof in tests/test_validate.py.
 WARN_ONLY = {
-    "libraries.allow_empty_watch_history",
-    "notifications.notify_on_dry_run",
-    "notifications.include_preview",
-    "notifications.email.use_tls",
-    "notifications.email.use_ssl",
-    "notifications.leaving_soon.email.use_tls",
-    "notifications.leaving_soon.email.use_ssl",
+    "dry_run": ("nothing is deleted", "deleterr deletes for real"),
+    "scheduler.enabled": ("deleterr keeps running and cleans up on its schedule", "deleterr runs once and exits"),
+    "scheduler.run_on_startup": ("deleterr runs on every restart", "deleterr waits for the first scheduled run"),
+    "notifications.enabled": ("notifications are sent", "no notification is sent"),
+    "notifications.notify_on_dry_run": ("dry runs send notifications", "dry runs send none"),
+    "notifications.include_preview": ("a run that only has a preview still sends a notification", "a run that only has a preview sends none"),
+    "notifications.leaving_soon.include_saved_items": ("the Leaving Soon message lists the titles that were saved", "the message leaves them out"),
+    "notifications.email.use_tls": ("the email connection starts TLS", "the email connection stays unencrypted"),
+    "notifications.email.use_ssl": ("the email connection uses SSL", "the email connection does not use SSL"),
+    "notifications.leaving_soon.email.use_tls": ("the Leaving Soon email connection starts TLS", "the Leaving Soon email connection stays unencrypted"),
+    "notifications.leaving_soon.email.use_ssl": ("the Leaving Soon email connection uses SSL", "the Leaving Soon email connection does not use SSL"),
+    "libraries.allow_empty_watch_history": ("a library whose watch history comes back empty is still processed", "a library whose watch history comes back empty is skipped"),
+    "libraries.keep_collections_together": ("a collection is only deleted whole", "collection members are deleted one by one"),
+    "libraries.apply_last_watch_threshold_to_collections": ("a title is kept when any title of its collection was watched recently", "each title is judged on its own"),
+    "libraries.exclude.seerr.update_status": ("deleted titles are marked as deleted in Seerr", "Seerr is not updated"),
+    "libraries.exclude.seerr.include_pending": ("titles with a pending request are protected", "only approved requests protect a title"),
+    "libraries.exclude.seerr.protect_unwatched_requesters.enabled": ("titles their requester has not watched are protected", "requesters are not checked"),
 }
 
 # Numbers the consumer passes on to a library that takes text just as well, such as a port or a query parameter.
@@ -256,7 +268,7 @@ def _findings(settings):
         elif _kind(e["input"]) == "text" and any(_ends_with(path, f) for f in TEXT_IS_FINE):
             continue
         elif path in WARN_ONLY:
-            warnings.append(Issue("schema", where, _read_as(e)))
+            warnings.append(Issue("schema", where, _read_as(e, path)))
         else:
             kind = EXPECTED.get(e["type"], "the type the schema expects")
             warnings.append(Issue("schema", where, f"{_not_the_type(e, f'write it as {kind} to be safe')}"))

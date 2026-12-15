@@ -560,6 +560,89 @@ def _smtp_calls(value, key, leaving_soon):
     return plain.return_value.starttls.called, secure.called
 
 
+def _runs_for_real(value):
+    from tests.test_cli_dry_run_flag import LIBRARIES, run_cli
+
+    with pytest.MonkeyPatch.context() as patches:
+        deletes, _, _ = run_cli(patches, "movies", value, [])
+    return deletes == 0
+
+
+def _groups_collections(value):
+    from tests.test_cli_dry_run_flag import LIBRARIES, build_config, build_fakes
+
+    library = dict(LIBRARIES["movies"], keep_collections_together=value)
+    cleaner, _, radarr, _ = build_fakes(build_config(library, True), "movie")
+    cleaner._keep_collections_together = MagicMock(return_value=iter(()))
+    list(cleaner.process_library_rules(library, cleaner.get_plex_library(), radarr.get_movies(), {}, {}, radarr_instance=radarr))
+    return cleaner._keep_collections_together.called
+
+
+def _starts_the_scheduler(value):
+    config = MagicMock(settings={"scheduler": {"enabled": value}})
+    with patch.object(deleterr, "load_config", return_value=config), \
+            patch.object(deleterr, "Deleterr", return_value=MagicMock(has_fatal_errors=MagicMock(return_value=False))), \
+            patch.object(deleterr, "acquire_instance_lock", return_value=True), \
+            patch.object(deleterr.logger, "init_logger"), patch("app.scheduler.DeleterrScheduler") as scheduler, \
+            patch.object(sys, "argv", ["deleterr"]):
+        deleterr.main()
+    return scheduler.called
+
+
+def _runs_on_startup(value):
+    from app.scheduler import DeleterrScheduler
+
+    scheduler = MagicMock(scheduler_config={"run_on_startup": value})
+    scheduler._run_deleterr.return_value = True
+    DeleterrScheduler.start(scheduler)
+    return scheduler._run_deleterr.called
+
+
+def _notifies_at_all(value):
+    config = MagicMock(settings={"notifications": {"enabled": value, "webhook": {"url": "https://example.com"}}})
+    return bool(NotificationManager(config).providers)
+
+
+def _lists_saved_items(value):
+    from app.deleterr import Deleterr
+
+    instance = Deleterr.__new__(Deleterr)
+    instance.config = MagicMock(settings={"notifications": {"leaving_soon": {"include_saved_items": value}}})
+    instance.notifications = MagicMock()
+    instance._send_leaving_soon_notification({"name": "Films", "radarr": "Radarr Test"}, [], "movie", saved_items=[MagicMock()])
+    return instance.notifications.send_leaving_soon.call_args.kwargs["saved_items"] is not None
+
+
+def _judges_by_collection(value):
+    cleaner = MagicMock(watched_collections={"Saga"})
+    cleaner.get_item_collections.return_value = {"Saga"}
+    return not MediaCleaner.check_collections(cleaner, value, {"title": "Old Western"}, MagicMock())
+
+
+def _updates_seerr(value):
+    cleaner = MagicMock()
+    library = {"exclude": {"seerr": {"update_status": value}}}
+    MediaCleaner._update_seerr_status(cleaner, library, {"title": "Old Western", "tmdbId": 1}, "movie")
+    return cleaner.seerr.mark_as_deleted.called
+
+
+def _protects_pending_requests(value):
+    from app.modules.seerr import REQUEST_STATUS_PENDING, Seerr
+
+    seerr = MagicMock()
+    seerr.get_all_requests.return_value = {1: {"status": REQUEST_STATUS_PENDING}}
+    return Seerr.is_requested(seerr, 1, value)
+
+
+def _checks_requesters(value):
+    from app.media_cleaner import check_excluded_seerr_requester_watch
+
+    seerr = MagicMock()
+    exclude = {"seerr": {"protect_unwatched_requesters": {"enabled": value, "user_mapping": {}}}}
+    check_excluded_seerr_requester_watch({"title": "Old Western", "tmdbId": 1}, MagicMock(), exclude, seerr, MagicMock(), 1)
+    return seerr.get_request_data.called
+
+
 CONSUMERS = {
     "libraries.allow_empty_watch_history": _guard_allows,
     "notifications.notify_on_dry_run": _notifies_on_dry_run,
@@ -568,11 +651,40 @@ CONSUMERS = {
     "notifications.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl", False)[1],
     "notifications.leaving_soon.email.use_tls": lambda v: _smtp_calls(v, "use_tls", True)[0],
     "notifications.leaving_soon.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl", True)[1],
+    "dry_run": _runs_for_real,
+    "scheduler.enabled": _starts_the_scheduler,
+    "scheduler.run_on_startup": _runs_on_startup,
+    "notifications.enabled": _notifies_at_all,
+    "notifications.leaving_soon.include_saved_items": _lists_saved_items,
+    "libraries.keep_collections_together": _groups_collections,
+    "libraries.apply_last_watch_threshold_to_collections": _judges_by_collection,
+    "libraries.exclude.seerr.update_status": _updates_seerr,
+    "libraries.exclude.seerr.include_pending": _protects_pending_requests,
+    "libraries.exclude.seerr.protect_unwatched_requesters.enabled": _checks_requesters,
+}
+
+# Every other bool in the schema, and why it is not read by truthiness alone.
+NOT_TRUTHINESS = {
+    "libraries.exclude.radarr.monitored": "compared with == against a boolean, a known break",
+    "libraries.exclude.sonarr.monitored": "compared with == against a boolean, a known break",
+    "ssl_verify": "read as a CA bundle path when it is text, a known break",
+    "libraries.add_list_exclusion_on_delete": "passed on to Radarr as written",
+    "libraries.leaving_soon.collection.promote_home": "passed on to Plex, which calls int() on it",
+    "libraries.leaving_soon.collection.promote_shared": "passed on to Plex, which calls int() on it",
+    "plex_library_scan_after_actions": "not read by the app",
+    "tautulli_library_scan_after_actions": "not read by the app",
 }
 
 
 def test_the_allowlist_is_exactly_the_fields_with_a_consumer_proof():
-    assert validate.WARN_ONLY == set(CONSUMERS)
+    assert set(validate.WARN_ONLY) == set(CONSUMERS)
+
+
+def test_every_bool_in_the_schema_is_either_proven_truthiness_only_or_says_why_not():
+    bools = {f for f, kind in LEAVES.items() if kind is bool}
+
+    assert bools == set(CONSUMERS) | set(NOT_TRUTHINESS)
+    assert not set(CONSUMERS) & set(NOT_TRUTHINESS)
 
 
 @pytest.mark.parametrize("field", sorted(CONSUMERS))
@@ -585,12 +697,42 @@ def test_an_allowlisted_field_is_read_by_its_consumer_exactly_as_the_warning_say
     if ".email." in field:
         section = settings.setdefault("notifications", {})
         (section.setdefault("leaving_soon", {}) if "leaving_soon" in field else section)["email"] = dict(SMTP)
+    if "seerr" in field:
+        settings["seerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
+    if "include_saved_items" in field:
+        settings.setdefault("notifications", {}).setdefault("leaving_soon", {})["webhook"] = {"url": "https://example.com"}
     set_at(settings, field.replace("libraries.", "libraries.0."), value)
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is True and result["errors"] == []
     message = warnings_for(result)[field.replace("libraries.", "libraries[0].")]
-    assert f"read as {str(truthy).lower()}" in message
+    effect = validate.WARN_ONLY[field][0 if truthy else 1]
+    assert f"it is read as {str(truthy).lower()}, so {effect}. Write true or false" in message
+
+
+def test_a_quoted_false_on_run_on_startup_says_deleterr_runs_on_every_restart(tmp_path, services):
+    settings = valid_settings()
+    settings["scheduler"] = {"run_on_startup": "false"}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True
+    assert warnings_for(result)["scheduler.run_on_startup"] == (
+        "'false' is not a boolean. Startup does not convert it: it is read as true, "
+        "so deleterr runs on every restart. Write true or false"
+    )
+
+
+def test_a_quoted_false_is_never_an_error_for_a_truthiness_field(tmp_path, services):
+    for field in CONSUMERS:
+        settings = valid_settings()
+        if "seerr" in field:
+            settings["seerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
+        set_at(settings, field.replace("libraries.", "libraries.0."), "false")
+        if ".email." in field:
+            section = settings.setdefault("notifications", {})
+            (section.setdefault("leaving_soon", {}) if "leaving_soon" in field else section)["email"] = dict(SMTP)
+        assert validate.check_schema(settings) == [], field
 
 
 def _leaf_fields(model=DeleterrConfig, path=()):
