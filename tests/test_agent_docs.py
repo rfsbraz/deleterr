@@ -157,3 +157,11 @@ def test_skill_step_five_keeps_dry_run_next_to_report_json():
     step = next(line for line in text.splitlines() if line.startswith("5."))
 
     assert "`--dry-run --report-json -`" in step
+
+
+def test_skill_step_two_says_inventory_needs_a_file_with_connections_already_configured():
+    text = SKILL.read_text(encoding="utf-8")
+    step = next(line for line in text.splitlines() if line.startswith("2."))
+
+    assert "already has" in step and "connection" in step
+    assert "file or environment" in step
