@@ -1,0 +1,64 @@
+---
+name: deleterr-config
+description: "Use when the user wants to write, change or check a Deleterr settings.yaml from a plain-language description of what to delete and what to keep. Not for running real deletions, changing Plex, Radarr or Sonarr, or setting up Docker."
+license: MIT
+compatibility: "Needs shell access to a Deleterr install that has --inventory, --validate and --report-json (Docker or Python), and read and write access to the user's settings.yaml."
+metadata:
+  author: Rodrigo Braz
+---
+
+# Write a Deleterr Config
+
+Deleterr deletes movies and shows from Radarr and Sonarr based on Plex watch history. Your job is to turn what the user says into a settings.yaml that has been checked, and to show them what it would delete before anything is deleted.
+
+## Hard rules
+
+- Keep `dry_run: true`. Do not change it, and do not suggest changing it, until the user says in their own words that they want real deletions. Then change only that line and tell them the next run deletes.
+- None of the commands below deletes anything. `--validate`, `--inventory` and `--dry-run --report-json` are read only. Never run Deleterr without `--dry-run` yourself, and never run `--free-up`.
+- Never invent a library, instance, tag, quality profile, Tautulli user or collection name. Take names from `--inventory` output only.
+- Never print, paste or store a token or API key. If the file has none, use `!env NAME` and tell the user which variables to set. Do not read or share `.env` files.
+- Keep the user's existing connection sections (`plex`, `tautulli`, `radarr`, `sonarr`) as they are.
+
+## Run the commands
+
+Use the form that matches the install:
+
+- Docker: `docker compose run --rm -T deleterr deleterr <flags>`
+- Python: `deleterr <flags>`, or `python -m app.deleterr <flags>` from the repository
+
+All take `--config <path>`; the default is `/config/settings.yaml`. Add `--json` where it exists and read stdout as one JSON document, since logs go to stderr.
+
+## Steps
+
+1. **Ask what they want.** One question at a time, only what you need: which libraries, what makes a title deletable (not watched for how long, added how long ago, only watched or only unwatched), what must never go (tags, labels, genres, franchises, recent releases, ongoing shows), how many per run, whether to warn viewers first (Leaving Soon), and whether a disk space trigger applies. Repeat the rules back in plain words and get a yes.
+2. **List what exists.** Run `--inventory --json`. If `errors` is not empty, stop and tell the user which service did not answer. Use the real library, instance, tag and profile names. Anything the config already uses that appears in `missing` is a mistake to fix with the user.
+3. **Draft the config.** Start with the first line `# yaml-language-server: $schema=https://rfsbraz.github.io/deleterr/settings.schema.json`. Map each rule to a setting with the [recipes](https://rfsbraz.github.io/deleterr/recipes/) and the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json). Use only keys the schema has. Back up the old file first (for example `settings.yaml.bak`) and tell the user.
+4. **Validate.** Run `--validate --json`. Fix every entry in `errors` by its `path`, then run it again until `ok` is true. A `connection` error is the user's setup, not your draft: report it.
+5. **Dry run.** Run `--dry-run --report-json report.json`, or `--report-json -` for stdout. Read it per library.
+6. **Show the list.** For each library give: titles in `would_delete` with size and the reason from `matched`; `next_up`; and what the exclusions kept, from `kept` entries with `kind: exclusion`, with the rule that did it. Write the reasons in plain words, not rule names. Say how many titles and how much space. Call out anything surprising, for example a library with `no_conditions`, which deletes every title that is not excluded.
+7. **Iterate.** If the user wants something kept or removed, change the rules, then validate and report again. Do not hand-edit the list: the rules decide.
+8. **Stop with `dry_run: true`.** Tell them the config is checked and that nothing was deleted. Remind them Radarr and Sonarr have a recycle bin setting that makes deletions recoverable. If they ask to go live, confirm once, set `dry_run: false`, and say when the next scheduled run is.
+
+## What the report fields mean
+
+- `would_delete`: titles this run would delete. With `leaving_soon` set, what is deleted is what was tagged earlier.
+- `next_up`: the preview, or the titles that would be tagged for Leaving Soon.
+- `kept`: titles the rules left alone. `kind: exclusion` is an `exclude.*` rule, `condition` is a threshold or watch rule.
+- `notes`: library level remarks, such as a skipped library because disk space is above `disk_size_threshold`.
+- `failed_libraries`: libraries that could not be processed. Tell the user, do not treat the report as complete.
+
+## Pitfalls
+
+- A title nobody ever watched has no watch history, so `last_watched_threshold` alone does not protect it. Add `added_at_threshold` for new additions.
+- `watch_status` cannot be combined with `apply_last_watch_threshold_to_collections`.
+- `keep_collections_together` is for Radarr libraries only.
+- A library without any watch or age condition qualifies every title that is not excluded. Confirm that is intended.
+- Tag names are matched without case, quality profile names exactly.
+
+## Resources
+
+- [Recipes](https://rfsbraz.github.io/deleterr/recipes/): plain-English conditions with their YAML
+- [Command line guide](https://rfsbraz.github.io/deleterr/cli/): the three commands and their JSON
+- [Configuration reference](https://rfsbraz.github.io/deleterr/CONFIGURATION/)
+- [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json)
+- [llms.txt](https://rfsbraz.github.io/deleterr/llms.txt)

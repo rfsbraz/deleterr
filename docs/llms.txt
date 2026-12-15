@@ -1,0 +1,30 @@
+# Deleterr
+
+> Deleterr deletes movies and TV shows from Radarr and Sonarr using Plex watch history from Tautulli, Tracearr or Plex. It is configured with one settings.yaml. These pages let an AI agent write that file from a plain-language description, check it, and show what a dry run would delete. Keep `dry_run: true` until the user explicitly asks for real deletions.
+
+## Start here
+
+- [Use with AI agents](https://rfsbraz.github.io/deleterr/agents/): the agent workflow and how to install the skill
+- [Agent skill](https://raw.githubusercontent.com/rfsbraz/deleterr/main/skills/deleterr-config/SKILL.md): step by step instructions for an agent
+- [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json): every setting, type and default
+- [Recipes](https://rfsbraz.github.io/deleterr/recipes/): plain-English conditions with their YAML
+
+## Commands
+
+- [Command line guide](https://rfsbraz.github.io/deleterr/cli/): `--inventory` lists real names, `--validate` checks the config by field path, `--dry-run --report-json` reports what would be deleted and why. All are read only and take `--json` or `-` for machine output.
+
+## Reference
+
+- [Configuration reference](https://rfsbraz.github.io/deleterr/CONFIGURATION/): all settings explained
+- [Getting started](https://rfsbraz.github.io/deleterr/getting-started/): Docker setup and first run
+- [Templates](https://rfsbraz.github.io/deleterr/templates/): complete example configurations
+- [Exclusions](https://rfsbraz.github.io/deleterr/features/exclusions/): protect titles from deletion
+- [Leaving Soon](https://rfsbraz.github.io/deleterr/features/leaving-soon/): warn viewers before deleting
+- [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/): delete a franchise as a unit
+- [Disk thresholds](https://rfsbraz.github.io/deleterr/features/disk-thresholds/): only delete when space is low
+- [Sorting and prioritization](https://rfsbraz.github.io/deleterr/features/sorting/): which titles go first
+
+## Optional
+
+- [Troubleshooting](https://rfsbraz.github.io/deleterr/troubleshooting/)
+- [Source code](https://github.com/rfsbraz/deleterr)

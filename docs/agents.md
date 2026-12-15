@@ -1,0 +1,50 @@
+# Use with AI Agents
+
+You can describe what you want deleted in plain words and let an AI agent write the `settings.yaml`. Deleterr gives the agent four things to work with, and the agent never needs to delete anything to use them.
+
+| Piece | What it gives the agent |
+| --- | --- |
+| [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) | Every setting, its type and its default. |
+| [`--inventory`](cli.md#list-what-exists) | The real library, instance, tag, quality profile and Tautulli user names. |
+| [`--validate`](cli.md#validate-a-config) | A pass or fail with the field path of every problem. |
+| [`--dry-run --report-json`](cli.md#dry-run-report) | What would be deleted, why, and what each exclusion kept. |
+| [Recipes](recipes.md) | Plain-English conditions with their YAML. |
+
+The site also publishes [llms.txt](llms.txt), an index an agent can read first.
+
+---
+
+## Install the skill
+
+The `deleterr-config` skill walks an agent through the whole loop: it lists what exists, drafts the config, validates it, runs the dry-run report, shows you the list and keeps `dry_run: true` until you say otherwise.
+
+Paste this into your agent:
+
+```text
+Install the deleterr-config skill from https://github.com/rfsbraz/deleterr/tree/main/skills/deleterr-config
+```
+
+Or install it yourself:
+
+| How | Command |
+| --- | --- |
+| Skills CLI (Node.js 22.20+) | `npx skills add rfsbraz/deleterr --skill deleterr-config` |
+| By hand | Copy the [`skills/deleterr-config`](https://github.com/rfsbraz/deleterr/tree/main/skills/deleterr-config) folder into your agent's skills folder |
+
+Then say what you want, for example: "Write my Deleterr config. Delete movies nobody has watched in a year, keep anything tagged keep, and never split a franchise."
+
+---
+
+## What the agent does
+
+1. Asks what to delete and what to keep, and repeats it back.
+2. Runs `deleterr --inventory --json` and uses only names that exist.
+3. Writes `settings.yaml` with the schema comment on the first line.
+4. Runs `deleterr --validate --json` and fixes errors by path until it passes.
+5. Runs `deleterr --dry-run --report-json report.json` and shows you the titles, the reason for each and what your exclusions kept.
+6. Changes the rules until you are happy, and stops. `dry_run` stays `true` until you explicitly ask for real deletions.
+
+!!! warning "You stay in charge of going live"
+    The commands the agent uses are read only. Review the dry-run list yourself before you set `dry_run: false`, and turn on the recycle bin in Radarr and Sonarr so deletions can be undone.
+
+Give the agent your connection details as `!env` variables where you can, see [Environment Variables](CONFIGURATION.md#environment-variables), so tokens and API keys do not end up in a chat.
