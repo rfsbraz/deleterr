@@ -69,7 +69,23 @@ def test_skill_keeps_dry_run_on_and_never_deletes():
     text = SKILL.read_text(encoding="utf-8")
 
     assert "Keep `dry_run: true`" in text
-    assert "never run `--free-up`" in text.lower() or "never run Deleterr without `--dry-run`" in text
+    assert "never run `--free-up`" in text.lower()
+
+
+def test_skill_does_not_call_dry_run_alone_safe():
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert "never run Deleterr without `--dry-run`" not in text
+    assert "`--dry-run` alone" in text and "not safe" in text
+    assert "dry_run: true" in text.split("## Hard rules")[1].split("## Run the commands")[0]
+
+
+def test_skill_says_going_live_needs_a_restart_and_run_on_startup_deletes():
+    text = SKILL.read_text(encoding="utf-8")
+    step = next(line for line in text.splitlines() if line.startswith("8."))
+
+    assert "restart" in step
+    assert "scheduler.run_on_startup" in step and "immediately" in step
 
 
 def test_skill_steps_run_in_the_documented_order():

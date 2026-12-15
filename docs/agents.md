@@ -45,6 +45,6 @@ Then say what you want, for example: "Write my Deleterr config. Delete movies no
 6. Changes the rules until you are happy, and stops. `dry_run` stays `true` until you explicitly ask for real deletions.
 
 !!! warning "You stay in charge of going live"
-    The commands the agent uses are read only. Review the dry-run list yourself before you set `dry_run: false`, and turn on the recycle bin in Radarr and Sonarr so deletions can be undone.
+    The commands the agent uses are read only. Review the dry-run list yourself before you set `dry_run: false`, and turn on the recycle bin in Radarr and Sonarr so deletions can be undone. The running daemon keeps the config it started with, so going live needs a restart, and with `scheduler.run_on_startup: true` that restart deletes straight away.
 
 Give the agent your connection details as `!env` variables where you can, see [Environment Variables](CONFIGURATION.md#environment-variables), so tokens and API keys do not end up in a chat.
