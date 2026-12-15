@@ -7,6 +7,7 @@ from tautulli import RawAPI
 from app import logger
 
 HISTORY_PAGE_SIZE = 300
+USERS_PAGE_SIZE = 200
 
 
 class TautulliApiError(Exception):
@@ -37,6 +38,20 @@ class Tautulli:
 
     def test_connection(self):
         self.api.status()
+
+    def get_users(self):
+        """Every Tautulli user as {username, friendly_name}."""
+        users, start = [], 0
+        while True:
+            page = self.api.get_users_table(start=start, length=USERS_PAGE_SIZE)
+            if not isinstance(page, dict) or "data" not in page:
+                raise TautulliApiError(
+                    f"Tautulli returned an invalid users response: expected a dict with a 'data' key, got {type(page).__name__}"
+                )
+            users += [{"username": u.get("username"), "friendly_name": u.get("friendly_name")} for u in page["data"]]
+            if len(page["data"]) < USERS_PAGE_SIZE:
+                return users
+            start += USERS_PAGE_SIZE
 
     def refresh_library(self, section_id):
         self.api.get_library_media_info(section_id=section_id, refresh=True)
