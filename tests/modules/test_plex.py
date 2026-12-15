@@ -409,3 +409,13 @@ class TestPlexMediaServerFindItem:
         result = plex.find_item(mock_library, title="Nonexistent")
 
         assert result is None
+
+
+def test_get_items_with_label_can_raise_instead_of_returning_an_empty_list():
+    library = MagicMock(title="Films")
+    library.search.side_effect = RuntimeError("plex is down")
+    server = PlexMediaServer.__new__(PlexMediaServer)
+
+    assert server.get_items_with_label(library, "leaving-soon") == []
+    with pytest.raises(RuntimeError):
+        server.get_items_with_label(library, "leaving-soon", raise_errors=True)

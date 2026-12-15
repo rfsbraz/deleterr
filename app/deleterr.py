@@ -182,7 +182,9 @@ class Deleterr:
         labels_config = leaving_soon_config.get("labels")
         if labels_config is not None:
             label_name = labels_config.get("name", "leaving-soon")
-            labeled_items = self.media_server.get_items_with_label(plex_library, label_name)
+            # A report must not show a failed label lookup as an empty death row.
+            options = {"raise_errors": True} if self.report is not None else {}
+            labeled_items = self.media_server.get_items_with_label(plex_library, label_name, **options)
             for item in labeled_items:
                 if item.ratingKey not in seen_keys:
                     items_to_delete.append(item)
