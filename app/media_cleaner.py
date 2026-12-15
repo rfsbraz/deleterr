@@ -421,6 +421,10 @@ def collection_info(media_data):
 
 
 class MediaCleaner:
+    # Set by a dry run report to learn why each title was kept or caught (see app/report.py)
+    report = None
+    _report_library = None
+
     def __init__(self, config, media_server=None):
         self.config = config
         self.media_server = media_server
@@ -640,6 +644,7 @@ class MediaCleaner:
                 - preview_candidates: list of shows that would be deleted next
         """
         if not library_meets_disk_space_threshold(library, sonarr_instance):
+            self._note_disk_threshold(library)
             return 0, [], []
 
         all_show_data = self.filter_shows(library, unfiltered_all_show_data)
@@ -797,6 +802,13 @@ class MediaCleaner:
         # Update Seerr status after successful deletion
         self._update_seerr_status(library, sonarr_show, "tv")
 
+    def _note_disk_threshold(self, library):
+        if self.report is not None:
+            self.report.note(
+                library.get("name"),
+                "disk_size_threshold: free space is above the threshold, so nothing is eligible this run",
+            )
+
     def process_library_movies(self, library, radarr_instance):
         """
         Process a Radarr library.
@@ -808,6 +820,7 @@ class MediaCleaner:
                 - preview_candidates: list of movies that would be deleted next
         """
         if not library_meets_disk_space_threshold(library, radarr_instance):
+            self._note_disk_threshold(library)
             return 0, [], []
 
         max_actions_per_run = _get_config_value(
@@ -1479,6 +1492,7 @@ class MediaCleaner:
     ):
         # One immutable snapshot serves collection protection, sorting and rules.
         activity_data = WatchActivityIndex(activity_data)
+        self._report_library = library_config.get("name")
 
         # get the time thresholds from the config
         last_watched_threshold = library_config.get("last_watched_threshold", None)
@@ -1649,6 +1663,13 @@ class MediaCleaner:
         logger.debug(
             f"{len(qualified) - len(ordered)} movies kept because another member of their collection does not qualify"
         )
+        if self.report is not None:
+            for media_data, item in qualified:
+                if str(item.ratingKey) in blocked:
+                    self._rejected(
+                        media_data, "keep_collections_together",
+                        "another title of its collection does not qualify",
+                    )
         groups = {}
         for media_data, key in ordered:
             if key in label_of:
@@ -1705,6 +1726,8 @@ class MediaCleaner:
         if not self.check_mdblist_items(media_data, mdblist_items):
             return False
 
+        if self.report is not None:
+            self._record_matched(library, activity_data, media_data, plex_media_item)
         return True
 
     def check_watched_status(
@@ -1721,13 +1744,13 @@ class MediaCleaner:
                 logger.debug(
                     f"{media_data['title']} watched {last_watched} days ago, skipping"
                 )
-                return False
+                return self._rejected(media_data, "last_watched_threshold", f"watched {last_watched} days ago")
             if library.get("watch_status") == "unwatched":
                 logger.debug(f"{media_data['title']} watched, skipping")
-                return False
+                return self._rejected(media_data, "watch_status", "watched, and the library only deletes unwatched titles")
         elif library.get("watch_status") == "watched":
             logger.debug(f"{media_data['title']} not watched, skipping")
-            return False
+            return self._rejected(media_data, "watch_status", "not watched, and the library only deletes watched titles")
 
         return True
 
@@ -1773,14 +1796,19 @@ class MediaCleaner:
                 logger.debug(
                     f"{media_data['title']} skipped: Plex collections unavailable"
                 )
-                return False
+                return self._rejected(
+                    media_data, "apply_last_watch_threshold_to_collections", "Plex collections unavailable"
+                )
             if already_watched := self.watched_collections.intersection(
                     self.get_item_collections(plex_media_item)
             ):
                 logger.debug(
                     f"{media_data['title']} has watched collections ({already_watched}), skipping"
                 )
-                return False
+                return self._rejected(
+                    media_data, "apply_last_watch_threshold_to_collections",
+                    f"a title of collection {', '.join(sorted(already_watched))} was watched recently",
+                )
 
         return True
 
@@ -1794,7 +1822,7 @@ class MediaCleaner:
                 logger.debug(
                     f"{media_data['title']} found in trakt watched list {trakt_movies[media_id]['list']}, skipping"
                 )
-                return False
+                return self._rejected(media_data, "exclude.trakt", f"on list {trakt_movies[media_id]['list']}")
 
         return True
 
@@ -1808,7 +1836,7 @@ class MediaCleaner:
             logger.debug(
                 f"{media_data['title']} found in mdblist list {mdblist_items[media_id]['list']}, skipping"
             )
-            return False
+            return self._rejected(media_data, "exclude.mdblist", f"on list {mdblist_items[media_id]['list']}")
 
         return True
 
@@ -1816,7 +1844,7 @@ class MediaCleaner:
         date_added = (datetime.now() - plex_media_item.addedAt).days
         if added_at_threshold and date_added < added_at_threshold:
             logger.debug(f"{media_data['title']} added {date_added} days ago, skipping")
-            return False
+            return self._rejected(media_data, "added_at_threshold", f"added {date_added} days ago")
 
         return True
 
@@ -1849,24 +1877,23 @@ class MediaCleaner:
     def check_exclusions(self, library, media_data, plex_media_item, radarr_instance=None, sonarr_instance=None, plex_library_key=None):
         exclude = library.get("exclude", {})
         exclusion_checks = [
-            lambda m, pmi, e: check_excluded_radarr_fields(m, pmi, e, radarr_instance),
-            lambda m, pmi, e: check_excluded_sonarr_fields(m, pmi, e, sonarr_instance),
-            lambda m, pmi, e: check_excluded_titles(m, pmi, e),
-            lambda m, pmi, e: check_excluded_genres(m, pmi, e),
-            lambda m, pmi, e: check_excluded_collections(m, pmi, e),
-            lambda m, pmi, e: check_excluded_labels(m, pmi, e),
-            lambda m, pmi, e: check_excluded_release_years(m, pmi, e),
-            lambda m, pmi, e: check_excluded_studios(m, pmi, e),
-            lambda m, pmi, e: check_excluded_producers(m, pmi, e),
-            lambda m, pmi, e: check_excluded_directors(m, pmi, e),
-            lambda m, pmi, e: check_excluded_writers(m, pmi, e),
-            lambda m, pmi, e: check_excluded_actors(m, pmi, e),
+            ("radarr", lambda m, pmi, e: check_excluded_radarr_fields(m, pmi, e, radarr_instance)),
+            ("sonarr", lambda m, pmi, e: check_excluded_sonarr_fields(m, pmi, e, sonarr_instance)),
+            ("titles", lambda m, pmi, e: check_excluded_titles(m, pmi, e)),
+            ("genres", lambda m, pmi, e: check_excluded_genres(m, pmi, e)),
+            ("collections", lambda m, pmi, e: check_excluded_collections(m, pmi, e)),
+            ("plex_labels", lambda m, pmi, e: check_excluded_labels(m, pmi, e)),
+            ("release_years", lambda m, pmi, e: check_excluded_release_years(m, pmi, e)),
+            ("studios", lambda m, pmi, e: check_excluded_studios(m, pmi, e)),
+            ("producers", lambda m, pmi, e: check_excluded_producers(m, pmi, e)),
+            ("directors", lambda m, pmi, e: check_excluded_directors(m, pmi, e)),
+            ("writers", lambda m, pmi, e: check_excluded_writers(m, pmi, e)),
+            ("actors", lambda m, pmi, e: check_excluded_actors(m, pmi, e)),
         ]
 
-        if not all(
-            check(media_data, plex_media_item, exclude) for check in exclusion_checks
-        ):
-            return False
+        for name, check in exclusion_checks:
+            if not check(media_data, plex_media_item, exclude):
+                return self._rejected(media_data, f"exclude.{name}")
 
         # Library listings return partial Plex items (e.g. only the first two
         # genres), so a tag exclusion can miss. If nothing matched on the
@@ -1874,29 +1901,79 @@ class MediaCleaner:
         if not self.check_plex_tag_exclusions_on_full_item(
             media_data, plex_media_item, exclude
         ):
-            return False
+            return self._rejected(
+                media_data, self._full_item_rule(media_data, plex_media_item, exclude),
+                "matched on the full Plex metadata",
+            )
 
         # JustWatch exclusion check (requires justwatch_instance)
         justwatch_instance = self.get_justwatch_instance(library)
         if not check_excluded_justwatch(
             media_data, plex_media_item, exclude, justwatch_instance
         ):
-            return False
+            return self._rejected(media_data, "exclude.justwatch")
 
         # Seerr exclusion check (requires seerr instance)
         if not check_excluded_seerr(
             media_data, plex_media_item, exclude, self.seerr
         ):
-            return False
+            return self._rejected(media_data, "exclude.seerr")
 
         # Seerr requester watch check (requires seerr + tautulli)
         if not check_excluded_seerr_requester_watch(
             media_data, plex_media_item, exclude, self.seerr,
             self.watch_provider, plex_library_key
         ):
-            return False
+            return self._rejected(media_data, "exclude.seerr", "protected unwatched requester")
 
         return True
+
+    def _full_item_rule(self, media_data, plex_media_item, exclude):
+        """The tag exclusion that matched once the full Plex metadata was loaded."""
+        if self.report is not None:
+            for key, check in zip(PLEX_TAG_EXCLUSION_KEYS, PLEX_TAG_EXCLUSION_CHECKS):
+                if not check(media_data, plex_media_item, exclude):
+                    return f"exclude.{key}"
+        return "exclude.plex_tags"
+
+    def _rejected(self, media_data, rule, detail=None):
+        """Record why a title was left alone, when a report is wanted. Always rejects."""
+        if self.report is not None:
+            self.report.kept(self._report_library, media_data, rule, detail)
+        return False
+
+    def _record_matched(self, library, activity_data, media_data, plex_media_item):
+        """Record the conditions that made a title a candidate, for the dry run report."""
+        conditions = []
+        threshold = library.get("last_watched_threshold")
+        watched = find_watched_data(plex_media_item, activity_data)
+        if threshold:
+            detail = (
+                f"last watched {(datetime.now() - watched['last_watched']).days} days ago"
+                if watched else "no watch history"
+            )
+            conditions.append({"rule": "last_watched_threshold", "value": threshold, "detail": detail})
+        if library.get("watch_status"):
+            conditions.append({
+                "rule": "watch_status", "value": library["watch_status"],
+                "detail": "watched" if watched else "not watched",
+            })
+        if library.get("added_at_threshold"):
+            conditions.append({
+                "rule": "added_at_threshold", "value": library["added_at_threshold"],
+                "detail": f"added {(datetime.now() - plex_media_item.addedAt).days} days ago",
+            })
+        if library.get("apply_last_watch_threshold_to_collections"):
+            conditions.append({
+                "rule": "apply_last_watch_threshold_to_collections", "value": True,
+                "detail": "no title of its collections was watched recently",
+            })
+        if not conditions:
+            conditions.append({
+                "rule": "no_conditions",
+                "detail": "the library has no watch or age conditions, so every title that is not excluded qualifies",
+            })
+        self.report.matched(self._report_library, media_data, conditions)
 
 
 # Exclusion keys matched against Plex tag lists, which partial items truncate

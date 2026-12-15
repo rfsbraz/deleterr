@@ -140,16 +140,26 @@ def check_connections(settings):
     return [path for path, _ in probes], issues
 
 
-def validate(path):
+def _check_statically(path):
     settings, issues = read_settings(path)
-    checked = []
     if settings is not None:
         issues += check_schema(settings)
         if not issues:
             issues += check_rules(settings)
-        if not issues:
-            checked, connection_issues = check_connections(settings)
-            issues += connection_issues
+    return settings, issues
+
+
+def static_issues(path):
+    """File, schema and rule problems. No service is contacted."""
+    return _check_statically(path)[1]
+
+
+def validate(path):
+    settings, issues = _check_statically(path)
+    checked = []
+    if settings is not None and not issues:
+        checked, connection_issues = check_connections(settings)
+        issues += connection_issues
     return {"ok": not issues, "config": path, "checked": checked, "errors": [asdict(i) for i in issues]}
 
 

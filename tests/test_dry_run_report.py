@@ -1,0 +1,348 @@
+"""deleterr --dry-run --report-json (#433). Plex, Radarr and Sonarr are faked, titles are made up."""
+
+import io
+import json
+import logging
+import re
+import sys
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from app import deleterr, logger as app_logger
+from app.deleterr import Deleterr
+from app.media_cleaner import MediaCleaner
+from app.report import DryRunReport
+
+NOW = datetime.now()
+
+# ratingKey: (title, genres, labels, added days ago, last watched days ago or None)
+FILMS = {
+    1: ("Old Western", [], [], 900, 400),
+    2: ("Recent Drama", [], [], 900, 10),
+    3: ("Scary Night", ["Horror"], [], 900, None),
+    4: ("Family Favourite", [], ["keep"], 900, None),
+    5: ("Pinned Film", [], [], 900, None),
+    6: ("Dusty Comedy", [], [], 900, None),
+    7: ("New Arrival", [], [], 1, None),
+    8: ("Another Old", [], [], 900, None),
+}
+
+LIBRARY = {
+    "name": "Films",
+    "radarr": "Radarr Test",
+    "action_mode": "delete",
+    "last_watched_threshold": 180,
+    "added_at_threshold": 30,
+    "max_actions_per_run": 1,
+    "preview_next": 2,
+    "exclude": {"genres": ["horror"], "plex_labels": ["keep"], "titles": ["Pinned Film"]},
+}
+
+
+def plex_item(key, title, genres, labels, added):
+    return MagicMock(
+        guid=f"plex://movie/{key}", guids=[], ratingKey=key, title=title, year=2001,
+        collections=[], genres=[MagicMock(tag=g) for g in genres], labels=[MagicMock(tag=l) for l in labels],
+        studio=None, addedAt=NOW - timedelta(days=added), isPartialObject=lambda: False,
+    )
+
+
+def build(library=LIBRARY, films=FILMS, dry_run=True):
+    """A Deleterr built the way main() builds it, with every service faked."""
+    config = MagicMock(settings={
+        "dry_run": dry_run,
+        "plex": {"url": "http://plex.invalid", "token": "t"},
+        "radarr": [{"name": "Radarr Test", "url": "http://radarr.invalid", "api_key": "k"}],
+        "sonarr": [],
+        "libraries": [library],
+    })
+    items = [plex_item(k, t, g, l, a) for k, (t, g, l, a, _) in films.items()]
+    plex_library = MagicMock(key=1, totalSize=len(items))
+    plex_library.all.return_value = items
+    radarr = MagicMock()
+    radarr.get_disk_space.return_value = []
+    radarr.get_movies.return_value = [
+        {"id": k, "title": t, "year": 2001, "alternateTitles": [], "movieFileId": 1,
+         "sizeOnDisk": 1000 * k, "path": f"/movies/{t}"}
+        for k, (t, *_rest) in films.items()
+    ]
+    with patch("app.media_cleaner.PlexServer"), patch("app.modules.plex_watch_provider.PlexServer"):
+        cleaner = MediaCleaner(config)
+    cleaner.get_plex_library = MagicMock(return_value=plex_library)
+    cleaner.watch_provider = MagicMock()
+    cleaner.watch_provider.get_activity.return_value = {
+        f"plex://movie/{k}": {"last_watched": NOW - timedelta(days=w), "title": films[k][0], "year": 2001}
+        for k, (*_rest, w) in films.items() if w is not None
+    }
+    return config, cleaner, radarr
+
+
+def run(report=None, setup=None, **build_kwargs):
+    config, cleaner, radarr = build(**build_kwargs)
+    if setup:
+        setup(cleaner)
+    kwargs = {"report": report} if report is not None else {}
+    with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+            patch("app.deleterr.PlexMediaServer"), patch("app.deleterr.StateManager"), \
+            patch("app.deleterr.NotificationManager") as notifications, \
+            patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+        instance = Deleterr(config, **kwargs)
+    return instance, radarr, notifications
+
+
+def titles(entries):
+    return [e["title"] for e in entries]
+
+
+def library_report(report, name="Films"):
+    return next(l for l in report.to_dict()["libraries"] if l["name"] == name)
+
+
+class TestReportContent:
+    def test_lists_what_would_be_deleted_and_what_is_next(self):
+        report = DryRunReport()
+
+        run(report)
+
+        films = library_report(report)
+        assert films["instance"] == "Radarr Test"
+        assert films["type"] == "movie"
+        assert titles(films["would_delete"]) == ["Old Western"]
+        assert titles(films["next_up"]) == ["Dusty Comedy", "Another Old"]
+        assert films["would_delete"][0]["size_bytes"] == 1000
+
+    def test_each_title_says_which_conditions_caught_it(self):
+        report = DryRunReport()
+
+        run(report)
+
+        films = library_report(report)
+        western = {m["rule"]: m for m in films["would_delete"][0]["matched"]}
+        assert western["last_watched_threshold"]["value"] == 180
+        assert western["last_watched_threshold"]["detail"] == "last watched 400 days ago"
+        assert western["added_at_threshold"]["detail"].startswith("added 900 days ago")
+        dusty = {m["rule"]: m for m in films["next_up"][0]["matched"]}
+        assert dusty["last_watched_threshold"]["detail"] == "no watch history"
+
+    def test_kept_titles_name_the_exclusion_or_condition(self):
+        report = DryRunReport()
+
+        run(report)
+
+        kept = {k["title"]: k for k in library_report(report)["kept"]}
+        assert kept["Scary Night"]["rule"] == "exclude.genres"
+        assert kept["Family Favourite"]["rule"] == "exclude.plex_labels"
+        assert kept["Pinned Film"]["rule"] == "exclude.titles"
+        assert {kept[t]["kind"] for t in ("Scary Night", "Family Favourite", "Pinned Film")} == {"exclusion"}
+        assert (kept["Recent Drama"]["rule"], kept["Recent Drama"]["kind"]) == ("last_watched_threshold", "condition")
+        assert kept["Recent Drama"]["detail"] == "watched 10 days ago"
+        assert kept["New Arrival"]["rule"] == "added_at_threshold"
+        assert set(kept) == {"Scary Night", "Family Favourite", "Pinned Film", "Recent Drama", "New Arrival"}
+
+    def test_a_library_without_conditions_says_everything_qualifies(self):
+        report = DryRunReport()
+        library = {"name": "Films", "radarr": "Radarr Test", "action_mode": "delete", "max_actions_per_run": 1}
+
+        run(report, library=library)
+
+        matched = library_report(report)["would_delete"][0]["matched"]
+        assert [m["rule"] for m in matched] == ["no_conditions"]
+
+    def test_disk_threshold_skip_is_noted(self):
+        report = DryRunReport()
+        library = dict(LIBRARY, disk_size_threshold=[{"path": "/data", "threshold": "1TB"}])
+        config, cleaner, radarr = build(library=library)
+        radarr.get_disk_space.return_value = [{"path": "/data", "freeSpace": 5 * 1024**4}]
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer"), \
+                patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            Deleterr(config, report=report)
+
+        films = library_report(report)
+        assert films["would_delete"] == [] and films["next_up"] == []
+        assert "disk_size_threshold" in films["notes"][0]
+
+    def test_to_dict_is_json_serialisable_and_marks_dry_run(self):
+        report = DryRunReport()
+        run(report)
+
+        document = json.loads(json.dumps(report.to_dict()))
+
+        assert document["dry_run"] is True
+        assert document["failed_libraries"] == []
+
+    def test_leaving_soon_library_lists_tags_as_next_up(self):
+        report = DryRunReport()
+        library = dict(LIBRARY, leaving_soon={"collection": {"name": "Leaving Soon"}})
+        config, cleaner, radarr = build(library=library)
+        deleted = [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 1000}]
+        preview = [{"id": 6, "title": "Dusty Comedy", "year": 2001, "sizeOnDisk": 6000}]
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer"), \
+                patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"), \
+                patch.object(Deleterr, "_process_death_row", return_value=(1000, deleted, preview, [], [], [])), \
+                patch.object(Deleterr, "_process_library_leaving_soon"):
+            Deleterr(config, report=report)
+
+        films = library_report(report)
+        assert films["leaving_soon"] is True
+        assert titles(films["would_delete"]) == ["Old Western"]
+        assert titles(films["next_up"]) == ["Dusty Comedy"]
+
+    def test_collection_kept_because_a_member_does_not_qualify(self):
+        report = DryRunReport()
+
+        def western_collection(cleaner):
+            items = cleaner.get_plex_library.return_value.all.return_value
+            collection = MagicMock(title="Western Collection")
+            collection.items.return_value = [i for i in items if i.ratingKey in (1, 2)]
+            cleaner.get_plex_library.return_value.collections.return_value = [collection]
+
+        run(report, setup=western_collection, library=dict(LIBRARY, keep_collections_together=True))
+
+        films = library_report(report)
+        assert titles(films["would_delete"]) == ["Dusty Comedy"]
+        kept = {k["title"]: k for k in films["kept"]}
+        assert (kept["Old Western"]["rule"], kept["Old Western"]["kind"]) == ("keep_collections_together", "condition")
+
+
+class TestNothingChanges:
+    def test_dry_run_deletes_and_notifies_nothing(self, assert_no_deletions):
+        instance, radarr, notifications = run(DryRunReport())
+
+        assert_no_deletions(radarr.del_movie)
+        notifications.return_value.send_run_summary.assert_not_called()
+
+    def test_report_does_not_change_the_dry_run_log(self):
+        without_report = capture_log(run)
+        with_report = capture_log(lambda: run(DryRunReport()))
+
+        assert with_report == without_report
+
+    def test_dry_run_log_is_exactly_what_main_prints(self):
+        assert capture_log(run) == GOLDEN_LOG
+
+
+def capture_log(scenario):
+    """Every message the deleterr logger emits during the scenario, with timings removed."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    app_logger.logger.addHandler(handler)
+    level = app_logger.logger.level
+    app_logger.logger.setLevel(logging.INFO)
+    try:
+        scenario()
+    finally:
+        app_logger.logger.removeHandler(handler)
+        app_logger.logger.setLevel(level)
+    text = re.sub(r"completed in [0-9hms. ]+", "completed in <t>", stream.getvalue())
+    return re.sub(r"Duration: [0-9hms. ]+", "Duration: <t>", text)
+
+
+# Captured by running the same scenario on main, before the report existed.
+GOLDEN_LOG = "\n".join([
+    "INFO Processing radarr instance: 'Radarr Test'",
+    "INFO [1/1] Processing library 'Films'",
+    "INFO Plex library loaded (8 items)",
+    "INFO [DRY-RUN] [0/1] Would have deleted movie 'Old Western' (1000 B)",
+    "INFO Found 8 items, 0 unmatched",
+    "INFO Library 'Films' completed in <t>",
+    "INFO [DRY-RUN] Would have freed 1000 B of space by deleting movies",
+    "INFO [DRY-RUN] Would be deleted (2 items, 13.67 KB):",
+    "INFO [DRY-RUN]   1. Dusty Comedy (5.86 KB)",
+    "INFO [DRY-RUN]   2. Another Old (7.81 KB)",
+    "INFO ============================================================",
+    "INFO RUN SUMMARY",
+    "INFO ============================================================",
+    "INFO [DRY-RUN MODE] No changes were made",
+    "INFO Duration: <t>",
+    "INFO Libraries processed: 1",
+    "INFO Total items deleted: 1",
+    "INFO Total space freed: 1000 B",
+    "INFO ============================================================",
+]) + "\n"
+
+
+class TestCommand:
+    """main() with --report-json. The run itself is faked, so these check the wiring."""
+
+    @pytest.fixture
+    def cli(self, monkeypatch, tmp_path):
+        config = MagicMock()
+        config.settings = {"dry_run": False}
+        created = {}
+
+        def fake_deleterr(cfg, report=None):
+            created["report"], created["dry_run"] = report, cfg.settings.get("dry_run")
+            if report is not None:
+                report.add_library(
+                    {"name": "Films", "radarr": "Radarr Test"}, "movie", "Radarr Test",
+                    [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 5}], [],
+                )
+            return MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[])
+
+        monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+        monkeypatch.setattr(deleterr, "Deleterr", MagicMock(side_effect=fake_deleterr))
+        monkeypatch.setattr(deleterr, "acquire_instance_lock", MagicMock(side_effect=AssertionError("no lock for a dry run")))
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr(deleterr.logger, "route_console_to_stderr", MagicMock())
+        monkeypatch.setattr("app.validate.static_issues", MagicMock(return_value=[]))
+
+        def invoke(*argv):
+            monkeypatch.setattr(sys, "argv", ["deleterr", *argv])
+            try:
+                deleterr.main()
+                return 0
+            except SystemExit as exit_info:
+                return exit_info.code
+
+        invoke.created, invoke.config, invoke.tmp = created, config, tmp_path
+        return invoke
+
+    def test_writes_the_report_to_a_file_and_forces_dry_run(self, cli):
+        target = cli.tmp / "report.json"
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        assert json.loads(target.read_text())["libraries"][0]["would_delete"][0]["title"] == "Old Western"
+        assert cli.created["dry_run"] is True
+        cli.config.validate.assert_called_once()
+
+    def test_a_dash_prints_the_report_on_stdout_and_logs_go_to_stderr(self, cli, capsys):
+        assert cli("--dry-run", "--report-json", "-") == 0
+
+        assert json.loads(capsys.readouterr().out)["libraries"][0]["name"] == "Films"
+        deleterr.logger.route_console_to_stderr.assert_called_once()
+
+    def test_a_file_target_keeps_console_logging(self, cli):
+        cli("--dry-run", "--report-json", str(cli.tmp / "r.json"))
+
+        deleterr.logger.route_console_to_stderr.assert_not_called()
+
+    def test_report_json_needs_dry_run(self, cli, capsys):
+        assert cli("--report-json", "-") == 2
+
+        assert "--dry-run" in capsys.readouterr().err
+        deleterr.Deleterr.assert_not_called()
+
+    def test_config_problems_stop_before_any_run(self, cli, monkeypatch, capsys):
+        from app.validate import Issue
+
+        monkeypatch.setattr("app.validate.static_issues", MagicMock(return_value=[Issue("schema", "plex.url", "Field required")]))
+
+        assert cli("--dry-run", "--report-json", "-") == 1
+
+        deleterr.Deleterr.assert_not_called()
+
+    def test_failed_libraries_make_the_exit_code_nonzero(self, cli, monkeypatch):
+        failing = MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[("Films", "boom")])
+        monkeypatch.setattr(deleterr, "Deleterr", MagicMock(return_value=failing))
+
+        assert cli("--dry-run", "--report-json", str(cli.tmp / "r.json")) == 1
+
+        assert json.loads((cli.tmp / "r.json").read_text())["failed_libraries"] == [{"name": "Films", "message": "boom"}]

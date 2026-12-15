@@ -91,8 +91,11 @@ def release_instance_lock():
 
 
 class Deleterr:
-    def __init__(self, config):
+    report = None  # a DryRunReport when a dry run report was asked for
+
+    def __init__(self, config, report=None):
         self.config = config
+        self.report = report
 
         # Initialize media server for leaving_soon feature
         ssl_verify = config.settings.get("ssl_verify", False)
@@ -103,6 +106,7 @@ class Deleterr:
         )
 
         self.media_cleaner = MediaCleaner(config, media_server=self.media_server)
+        self.media_cleaner.report = report
         self.state_manager = StateManager()
         self.notifications = NotificationManager(config)
         self.run_result = RunResult(
@@ -133,8 +137,9 @@ class Deleterr:
         self.run_result.end_time = datetime.now()
         self._log_run_summary()
 
-        # Send notification after all processing
-        self._send_notification()
+        # Send notification after all processing. A report run only reports.
+        if self.report is None:
+            self._send_notification()
 
     def _get_death_row_items(self, library, plex_library):
         """
@@ -914,6 +919,9 @@ class Deleterr:
                             DeletedItem.from_radarr(item, library_name, name)
                         )
 
+                    if self.report is not None:
+                        self.report.add_library(library, "movie", name, deleted, preview)
+
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
@@ -995,6 +1003,9 @@ class Deleterr:
                         self.run_result.add_deleted(
                             DeletedItem.from_sonarr(item, library_name, name)
                         )
+
+                    if self.report is not None:
+                        self.report.add_library(library, "show", name, deleted, preview)
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1506,6 +1517,16 @@ def build_parser(add_help=True):
         action="store_true",
         help="With --validate or --inventory, print the result as JSON on stdout (logs go to stderr)",
     )
+    parser.add_argument(
+        "--report-json",
+        dest="report_json",
+        default=None,
+        metavar="PATH",
+        help=(
+            "With --dry-run, run once without changing anything and write a JSON report of what would be "
+            "deleted, which rule caught each title and what an exclusion kept. Use '-' for stdout."
+        ),
+    )
     return parser
 
 
@@ -1528,13 +1549,14 @@ def main():
     logger.init_logger(
         console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
     )
-    if early.json and (early.validate or early.inventory):
+    if (early.json and (early.validate or early.inventory)) or early.report_json == "-":
         logger.route_console_to_stderr()
 
     logger.info(f"Running version {get_version()}")
     logger.info(f"Log level set to {log_level}")
 
-    args, unknown = build_parser().parse_known_args()
+    parser = build_parser()
+    args, unknown = parser.parse_known_args()
 
     # Read only: never loads a run, so it cannot delete anything.
     if args.validate:
@@ -1546,6 +1568,26 @@ def main():
         from app.inventory import run_inventory
 
         sys.exit(run_inventory(args.config, as_json=args.json))
+
+    # A dry run that reports. Never takes the instance lock or sends notifications, and never deletes.
+    if args.report_json:
+        if not args.dry_run:
+            parser.error("--report-json needs --dry-run, it only reports")
+        from app.report import DryRunReport
+        from app.validate import static_issues
+
+        if problems := static_issues(args.config):
+            for problem in problems:
+                logger.error(f"{problem.path}: {problem.message}")
+            sys.exit(1)
+        config = load_config(args.config)
+        config.validate()
+        config.settings["dry_run"] = True
+        report = DryRunReport()
+        run = Deleterr(config, report=report)
+        report.failures(run.library_failures)
+        report.write(args.report_json)
+        sys.exit(1 if run.library_failures else 0)
 
     config = load_config(args.config)
     config.validate()
