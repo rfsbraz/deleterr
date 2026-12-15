@@ -395,6 +395,7 @@ class Deleterr:
         from app.media_cleaner import library_meets_disk_space_threshold
 
         if not library_meets_disk_space_threshold(library, media_instance):
+            self.media_cleaner._note_disk_threshold(library)
             library_name = library.get("name", "Unknown")
             leaving_soon_config = library.get("leaving_soon")
             if leaving_soon_config:
@@ -872,6 +873,8 @@ class Deleterr:
         else:
             logger.error(message)
         self.libraries_failed += 1
+        if self.report is not None:
+            self.report.discard(library_name)
         if isinstance(error, ConfigurationError):
             self.configuration_failures = getattr(self, "configuration_failures", 0) + 1
         self.library_failures.append((library_name, message))
@@ -1530,6 +1533,11 @@ def build_parser(add_help=True):
     return parser
 
 
+def _fail_fast(msg):
+    logger.error(msg)
+    sys.exit(1)
+
+
 def main():
     """
     Deleterr application entry point. Parses arguments, configs and
@@ -1546,9 +1554,9 @@ def main():
     early, _ = build_parser(add_help=False).parse_known_args()
 
     log_level = os.environ.get("LOG_LEVEL", "info").upper()
-    logger.init_logger(
-        console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
-    )
+    # --validate and --inventory write nothing, so they also work with a read only /config.
+    log_dir = None if early.validate or early.inventory else "/config/logs"
+    logger.init_logger(console=True, log_dir=log_dir, verbose=log_level == "DEBUG")
     if (early.json and (early.validate or early.inventory)) or early.report_json == "-":
         logger.route_console_to_stderr()
 
@@ -1570,7 +1578,9 @@ def main():
         sys.exit(run_inventory(args.config, as_json=args.json))
 
     # A dry run that reports. Never takes the instance lock or sends notifications, and never deletes.
-    if args.report_json:
+    if args.report_json is not None:
+        if not args.report_json:
+            parser.error("--report-json needs a file path, or '-' for stdout")
         if not args.dry_run:
             parser.error("--report-json needs --dry-run, it only reports")
         from app.report import DryRunReport
@@ -1581,6 +1591,9 @@ def main():
                 logger.error(f"{problem.path}: {problem.message}")
             sys.exit(1)
         config = load_config(args.config)
+        # One shot: a permanent error exits with status 1 instead of waiting for a fix.
+        config.log_and_exit = _fail_fast
+        config.VALIDATION_MAX_WAIT_SECONDS = 0
         config.validate()
         config.settings["dry_run"] = True
         report = DryRunReport()

@@ -92,6 +92,16 @@ def run(report=None, setup=None, **build_kwargs):
     return instance, radarr, notifications
 
 
+def partial_dusty_comedy(on_reload):
+    """Dusty Comedy is a partial Plex item. reload() runs on_reload to fill it in, or fail."""
+    def setup(cleaner):
+        item = next(i for i in cleaner.get_plex_library.return_value.all.return_value if i.ratingKey == 6)
+        item.isPartialObject = lambda: True
+        item.reload = lambda: on_reload(item)
+
+    return setup
+
+
 def titles(entries):
     return [e["title"] for e in entries]
 
@@ -165,6 +175,65 @@ class TestReportContent:
         assert films["would_delete"] == [] and films["next_up"] == []
         assert "disk_size_threshold" in films["notes"][0]
 
+    def test_disk_threshold_skip_is_noted_for_leaving_soon_libraries_too(self):
+        report = DryRunReport()
+        library = dict(LIBRARY, leaving_soon={"collection": {"name": "Leaving Soon"}},
+                       disk_size_threshold=[{"path": "/data", "threshold": "1TB"}])
+        config, cleaner, radarr = build(library=library)
+        radarr.get_disk_space.return_value = [{"path": "/data", "freeSpace": 5 * 1024**4}]
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer"),                 patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"),                 patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"),                 patch.object(Deleterr, "_process_library_leaving_soon"):
+            Deleterr(config, report=report)
+
+        assert "disk_size_threshold" in library_report(report)["notes"][0]
+
+    def test_stopping_at_the_limits_is_noted(self):
+        report = DryRunReport()
+
+        run(report, library=dict(LIBRARY, preview_next=0))
+
+        assert any("stopped" in note for note in library_report(report)["notes"])
+
+    def test_a_tag_exclusion_that_matches_on_the_full_item_names_its_rule(self):
+        report = DryRunReport()
+
+        run(report, setup=partial_dusty_comedy(lambda item: setattr(item, "genres", [MagicMock(tag="Horror")])))
+
+        kept = {k["title"]: k for k in library_report(report)["kept"]}
+        assert kept["Dusty Comedy"]["rule"] == "exclude.genres"
+        assert kept["Dusty Comedy"]["detail"] == "matched on the full Plex metadata"
+
+    def test_a_failed_reload_is_not_reported_as_a_match(self):
+        report = DryRunReport()
+
+        def fail(item):
+            raise RuntimeError("plex is down")
+
+        run(report, setup=partial_dusty_comedy(fail))
+
+        kept = {k["title"]: k for k in library_report(report)["kept"]}
+        assert kept["Dusty Comedy"]["rule"] == "exclude.plex_tags"
+        assert "could not be loaded" in kept["Dusty Comedy"]["detail"]
+
+    def test_the_debug_log_is_the_same_with_a_full_item_match(self):
+        scenario = partial_dusty_comedy(lambda item: setattr(item, "genres", [MagicMock(tag="Horror")]))
+
+        without_report = capture_log(lambda: run(setup=scenario), at=logging.DEBUG)
+        with_report = capture_log(lambda: run(DryRunReport(), setup=scenario), at=logging.DEBUG)
+
+        assert with_report == without_report
+        assert "Dusty Comedy has excluded genre" in with_report
+
+    def test_a_failed_library_leaves_nothing_behind_for_the_next_run_of_that_name(self):
+        report = DryRunReport()
+        instance, _, _ = run(report)
+        report.kept("Films", {"id": 99, "title": "Ghost", "year": 2001}, "exclude.titles")
+
+        instance._handle_library_failure("Films", RuntimeError("boom"))
+        report.add_library({"name": "Films"}, "movie", "Radarr Test", [], [])
+
+        assert "Ghost" not in titles(report.to_dict()["libraries"][-1]["kept"])
+
     def test_to_dict_is_json_serialisable_and_marks_dry_run(self):
         report = DryRunReport()
         run(report)
@@ -227,14 +296,14 @@ class TestNothingChanges:
         assert capture_log(run) == GOLDEN_LOG
 
 
-def capture_log(scenario):
+def capture_log(scenario, at=logging.INFO):
     """Every message the deleterr logger emits during the scenario, with timings removed."""
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
     app_logger.logger.addHandler(handler)
     level = app_logger.logger.level
-    app_logger.logger.setLevel(logging.INFO)
+    app_logger.logger.setLevel(at)
     try:
         scenario()
     finally:
@@ -339,6 +408,20 @@ class TestCommand:
 
         deleterr.Deleterr.assert_not_called()
 
+    def test_an_empty_report_target_is_rejected(self, cli, capsys):
+        assert cli("--dry-run", "--report-json", "") == 2
+
+        assert "--report-json" in capsys.readouterr().err
+        deleterr.Deleterr.assert_not_called()
+
+    def test_a_permanent_config_error_exits_instead_of_waiting(self, cli):
+        cli("--dry-run", "--report-json", str(cli.tmp / "r.json"))
+
+        with pytest.raises(SystemExit) as exit_info:
+            cli.config.log_and_exit("Radarr returned 401")
+        assert exit_info.value.code == 1
+        assert cli.config.VALIDATION_MAX_WAIT_SECONDS == 0
+
     def test_failed_libraries_make_the_exit_code_nonzero(self, cli, monkeypatch):
         failing = MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[("Films", "boom")])
         monkeypatch.setattr(deleterr, "Deleterr", MagicMock(return_value=failing))
@@ -346,3 +429,18 @@ class TestCommand:
         assert cli("--dry-run", "--report-json", str(cli.tmp / "r.json")) == 1
 
         assert json.loads((cli.tmp / "r.json").read_text())["failed_libraries"] == [{"name": "Films", "message": "boom"}]
+
+
+def test_the_static_preflight_logs_nothing(tmp_path):
+    from app.validate import static_issues
+    import yaml
+
+    settings = {
+        "plex": {"url": "http://plex.invalid", "token": "t"},
+        "overseerr": {"url": "http://seerr.invalid", "api_key": "k"},
+        "libraries": [{"name": "Films", "radarr": "Radarr Test", "action_mode": "delete"}],
+    }
+    path = tmp_path / "settings.yaml"
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+
+    assert capture_log(lambda: static_issues(str(path)), at=logging.DEBUG) == ""

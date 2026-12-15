@@ -118,7 +118,7 @@ For every library the report has:
 | `would_delete` | Titles this run would delete, with their size and `matched`, the conditions that made them candidates. |
 | `next_up` | The preview: titles that would go next. With `leaving_soon` set, these are the titles that would be tagged. |
 | `kept` | Titles the rules left alone, with the `rule` that did it. `kind` is `exclusion` for `exclude.*` rules and `condition` for the others. |
-| `notes` | Library level remarks, for example that `disk_size_threshold` skipped the library. |
+| `notes` | Library level remarks, for example that `disk_size_threshold` skipped the library, or that evaluation stopped once the action and preview limits were filled. Titles after that point are not checked, so they are not in `kept`. |
 | `leaving_soon` | `true` when the library uses Leaving Soon. |
 
 ```json
