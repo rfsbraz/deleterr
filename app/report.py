@@ -119,5 +119,5 @@ class DryRunReport:
         if target == "-":
             sys.stdout.write(text)
         else:
-            with open(target, "w", encoding="utf-8") as out:
+            with open(Path(target).resolve(), "w", encoding="utf-8") as out:
                 out.write(text)
