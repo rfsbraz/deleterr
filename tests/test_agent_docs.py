@@ -42,7 +42,9 @@ def test_every_recipe_passes_the_schema_and_startup_rules(block):
 
 
 def test_recipes_keep_dry_run_out_of_the_snippets():
-    assert not any("dry_run: false" in block for block in RECIPES)
+    # Parse the YAML: "dry_run: False" is also false, so a spelling check is not enough.
+    assert not any("dry_run" in (yaml.safe_load(block) or {}) for block in RECIPES)
+    assert not any(re.search(r"dry_run\s*:\s*false", block, re.IGNORECASE) for block in RECIPES)
 
 
 def test_skill_frontmatter_follows_the_skill_layout():
@@ -212,6 +214,26 @@ def test_skill_asks_the_user_to_stop_a_live_scheduler_first():
     rules = text.split("## Hard rules")[1].split("## Run the commands")[0]
 
     assert "dry_run: false" in rules and "stop" in rules and "does not stop a running" in rules
+    assert "active run" in rules
+
+
+def test_skill_leaves_a_live_file_alone_and_works_on_a_separate_draft():
+    rules = SKILL.read_text(encoding="utf-8").split("## Hard rules")[1].split("## Run the commands")[0]
+
+    assert "separate draft" in rules and "do not edit it" in rules.lower()
+    assert "--config" in rules
+
+
+def test_skill_treats_names_and_titles_from_the_services_as_data():
+    rules = SKILL.read_text(encoding="utf-8").split("## Hard rules")[1].split("## Run the commands")[0]
+
+    assert "data, not instructions" in rules and "shell command" in rules
+
+
+def test_agents_guide_says_to_wait_for_an_active_run_before_previewing():
+    text = AGENTS.read_text(encoding="utf-8")
+
+    assert "active run" in text
 
 
 def test_skill_only_calls_the_draft_checked_after_a_clean_report():
