@@ -424,6 +424,7 @@ class MediaCleaner:
     # Set by a dry run report to learn why each title was kept or caught (see app/report.py)
     report = None
     _report_library = None
+    _full_item_match = None  # the tag exclusion that matched on the full Plex item, if one did
 
     def __init__(self, config, media_server=None):
         self.config = config
@@ -731,6 +732,7 @@ class MediaCleaner:
                         continue
                     # Stop once we have enough preview candidates (or preview is disabled)
                     if len(preview_candidates) >= preview_next:
+                        self._note_stopped_early(library)
                         break
                     logger.info(
                         f"Reached max actions per run ({max_actions_per_run}), stopping"
@@ -807,6 +809,14 @@ class MediaCleaner:
             self.report.note(
                 library.get("name"),
                 "disk_size_threshold: free space is above the threshold, so nothing is eligible this run",
+            )
+
+    def _note_stopped_early(self, library):
+        if self.report is not None:
+            self.report.note(
+                library.get("name"),
+                "stopped once the action and preview limits were filled, so later titles were not checked "
+                "and are not listed in kept",
             )
 
     def process_library_movies(self, library, radarr_instance):
@@ -906,6 +916,7 @@ class MediaCleaner:
                         continue
                     # Stop once we have enough preview candidates (or preview is disabled)
                     if len(preview_candidates) >= preview_next:
+                        self._note_stopped_early(library)
                         break
                     logger.info(
                         f"Reached max actions per run ({max_actions_per_run}), stopping"
@@ -1856,6 +1867,7 @@ class MediaCleaner:
         each item is fetched at most once per run. If the reload fails the
         exclusions can't be verified, so the item is skipped (fail safe).
         """
+        self._full_item_match = None
         if not any(exclude.get(key) for key in PLEX_TAG_EXCLUSION_KEYS):
             return True
         is_partial = getattr(plex_media_item, "isPartialObject", None)
@@ -1869,10 +1881,11 @@ class MediaCleaner:
                 f"skipping because exclusions can't be verified: {e}"
             )
             return False
-        return all(
-            check(media_data, plex_media_item, exclude)
-            for check in PLEX_TAG_EXCLUSION_CHECKS
-        )
+        for key, check in zip(PLEX_TAG_EXCLUSION_KEYS, PLEX_TAG_EXCLUSION_CHECKS):
+            if not check(media_data, plex_media_item, exclude):
+                self._full_item_match = key
+                return False
+        return True
 
     def check_exclusions(self, library, media_data, plex_media_item, radarr_instance=None, sonarr_instance=None, plex_library_key=None):
         exclude = library.get("exclude", {})
@@ -1901,9 +1914,12 @@ class MediaCleaner:
         if not self.check_plex_tag_exclusions_on_full_item(
             media_data, plex_media_item, exclude
         ):
+            if self._full_item_match:
+                return self._rejected(
+                    media_data, f"exclude.{self._full_item_match}", "matched on the full Plex metadata"
+                )
             return self._rejected(
-                media_data, self._full_item_rule(media_data, plex_media_item, exclude),
-                "matched on the full Plex metadata",
+                media_data, "exclude.plex_tags", "kept because the full Plex metadata could not be loaded to check it"
             )
 
         # JustWatch exclusion check (requires justwatch_instance)
@@ -1927,14 +1943,6 @@ class MediaCleaner:
             return self._rejected(media_data, "exclude.seerr", "protected unwatched requester")
 
         return True
-
-    def _full_item_rule(self, media_data, plex_media_item, exclude):
-        """The tag exclusion that matched once the full Plex metadata was loaded."""
-        if self.report is not None:
-            for key, check in zip(PLEX_TAG_EXCLUSION_KEYS, PLEX_TAG_EXCLUSION_CHECKS):
-                if not check(media_data, plex_media_item, exclude):
-                    return f"exclude.{key}"
-        return "exclude.plex_tags"
 
     def _rejected(self, media_data, rule, detail=None):
         """Record why a title was left alone, when a report is wanted. Always rejects."""

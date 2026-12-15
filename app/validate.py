@@ -7,6 +7,7 @@ changed. Errors come back by field path so a person or an agent can fix them.
 
 import copy
 import json
+import logging
 from dataclasses import asdict, dataclass
 
 import yaml
@@ -165,8 +166,12 @@ def _check_statically(path):
 
 
 def static_issues(path):
-    """File, schema and rule problems. No service is contacted."""
-    return _check_statically(path)[1]
+    """File, schema and rule problems. No service is contacted, and nothing is logged."""
+    logging.disable(logging.CRITICAL)
+    try:
+        return _check_statically(path)[1]
+    finally:
+        logging.disable(logging.NOTSET)
 
 
 def validate(path):

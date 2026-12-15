@@ -47,6 +47,11 @@ class DryRunReport:
     def note(self, library, text):
         self._notes.setdefault(library, []).append(text)
 
+    def discard(self, library):
+        """Drop what was recorded for a library run that failed."""
+        for buffer in (self._kept, self._matched, self._notes):
+            buffer.pop(library, None)
+
     def add_library(self, library, media_type, instance, deleted, preview):
         """Close a library: what it would delete now, and what comes next."""
         name = library.get("name", "Unknown")
