@@ -279,3 +279,8 @@ class TestNeverDeletes:
         self.run_main(monkeypatch, tmp_path, "--validate")
 
         deleterr.logger.route_console_to_stderr.assert_not_called()
+
+    def test_validate_does_not_write_a_log_file(self, monkeypatch, tmp_path, services):
+        self.run_main(monkeypatch, tmp_path, "--validate")
+
+        assert not deleterr.logger.init_logger.call_args.kwargs["log_dir"]
