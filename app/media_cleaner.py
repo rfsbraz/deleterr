@@ -1640,7 +1640,13 @@ class MediaCleaner:
         Units are yielded contiguously and tagged with COLLECTION_GROUP_KEY.
         """
         if self._collection_membership is COLLECTIONS_UNAVAILABLE:
-            return  # the warning was logged when loading failed
+            # The warning was logged when loading failed, and nothing is deleted. Say so in a report.
+            if self.report is not None:
+                for media_data, _ in qualified:
+                    self._rejected(
+                        media_data, "keep_collections_together", "Plex collections could not be loaded"
+                    )
+            return
         leaving_soon = ((library_config.get("leaving_soon") or {}).get("collection") or {}).get(
             "name", "Leaving Soon"
         )

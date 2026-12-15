@@ -28,10 +28,6 @@ def _dig(data, *keys):
     return data
 
 
-def _names_list(value):
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-
-
 def collect(path):
     result = {"config": path, "plex": None, "radarr": [], "sonarr": [], "tautulli": None,
               "referenced": [], "missing": [], "errors": []}
@@ -107,7 +103,8 @@ def _check_references(settings, result):
     plex_names = {l["name"] for l in result["plex"]["libraries"]} if result["plex"] else None
     arr = {key: {e["name"]: e for e in result[key]} for key in ARR}
     users = result["tautulli"]["users"] if result["tautulli"] else None
-    user_names = None if users is None else {n.lower() for u in users for n in (u["username"], u["friendly_name"]) if n}
+    # The cleaner passes the mapped value to Tautulli unchanged and Tautulli matches usernames, so compare exactly.
+    user_names = None if users is None else {u["username"] for u in users if u.get("username")}
 
     def reference(where, kind, name, exists):
         entry = {"path": where, "kind": kind, "name": name, "exists": exists}
@@ -124,9 +121,8 @@ def _check_references(settings, result):
 
         for key in ARR:
             instance = library.get(key)
-            if not isinstance(instance, str):
-                continue
-            reference(f"{base}.{key}", "arr_instance", instance, instance in arr[key])
+            if isinstance(instance, str):
+                reference(f"{base}.{key}", "arr_instance", instance, instance in arr[key])
             known = arr[key].get(instance) or {"tags": None, "quality_profiles": None}
             exclusions = _dig(library, "exclude", key)
             if not isinstance(exclusions, dict):
@@ -135,9 +131,12 @@ def _check_references(settings, result):
                 ("tags", f"{key}_tag", known["tags"], True),
                 ("quality_profiles", f"{key}_quality_profile", known["quality_profiles"], False),
             ):
-                values = _names_list(exclusions.get(field))
+                values = exclusions.get(field)
+                values = values if isinstance(values, list) else []
                 have_set = None if have is None else {h.lower() if fold else h for h in have}
                 for position, value in enumerate(values):
+                    if not isinstance(value, str):
+                        continue
                     probe = value.lower() if fold else value
                     reference(f"{base}.exclude.{key}.{field}[{position}]", kind, value,
                               None if have_set is None else probe in have_set)
@@ -152,7 +151,7 @@ def _check_references(settings, result):
                     reference(
                         f"{base}.exclude.{seerr_key}.protect_unwatched_requesters.user_mapping.{seerr_user}",
                         "tautulli_user", tautulli_user,
-                        None if user_names is None else tautulli_user.lower() in user_names,
+                        None if user_names is None else tautulli_user in user_names,
                     )
 
 

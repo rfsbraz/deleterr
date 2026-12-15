@@ -32,7 +32,7 @@ def settings_with_references():
                 "action_mode": "delete",
                 "exclude": {
                     "sonarr": {"tags": ["keep"], "quality_profiles": ["Standard"]},
-                    "seerr": {"protect_unwatched_requesters": {"user_mapping": {"mia_seerr": "Mia", "ben_seerr": "nobody"}}},
+                    "seerr": {"protect_unwatched_requesters": {"user_mapping": {"mia_seerr": "mia", "ben_seerr": "nobody"}}},
                 },
             },
         ],
@@ -265,7 +265,7 @@ def test_an_empty_user_list_means_mapped_users_are_missing(tmp_path, services, m
 
     result = inventory.collect(write_config(tmp_path, settings_with_references()))
 
-    assert ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.mia_seerr", "Mia") in missing(result)
+    assert ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.mia_seerr", "mia") in missing(result)
 
 
 def test_names_under_an_unknown_instance_are_listed_as_unchecked(tmp_path, services):
@@ -284,6 +284,40 @@ def test_legacy_overseerr_user_mapping_is_checked_with_its_original_path(tmp_pat
     result = inventory.collect(write_config(tmp_path, settings))
 
     assert ("libraries[1].exclude.overseerr.protect_unwatched_requesters.user_mapping.ben_seerr", "nobody") in missing(result)
+
+
+def test_mapped_users_must_match_the_tautulli_username_exactly(tmp_path, services):
+    # The cleaner hands the mapped value to Tautulli unchanged, and Tautulli matches usernames, not display names.
+    settings = settings_with_references()
+    settings["libraries"][1]["exclude"]["seerr"]["protect_unwatched_requesters"]["user_mapping"] = {
+        "a": "mia", "b": "Mia", "c": "MIA", "d": "ben",
+    }
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    prefix = "libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping."
+    assert {p[len(prefix):] for p, _ in missing(result) if p.startswith(prefix)} == {"b", "c"}
+
+
+def test_exclusions_without_an_instance_are_listed_as_unchecked(tmp_path, services):
+    settings = settings_with_references()
+    del settings["libraries"][0]["radarr"]
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    unchecked = {r["path"] for r in result["referenced"] if r["exists"] is None}
+    assert "libraries[0].exclude.radarr.tags[0]" in unchecked
+    assert "libraries[0].exclude.radarr.quality_profiles[1]" in unchecked
+
+
+def test_paths_keep_their_position_when_a_list_has_blank_entries(tmp_path, services):
+    settings = settings_with_references()
+    settings["libraries"][0]["exclude"]["radarr"]["tags"] = [None, "keep", "Favourite"]
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    paths = {r["path"]: r["exists"] for r in result["referenced"] if "radarr.tags" in r["path"]}
+    assert paths == {"libraries[0].exclude.radarr.tags[1]": True, "libraries[0].exclude.radarr.tags[2]": False}
 
 
 class TestReadOnly:

@@ -194,6 +194,29 @@ class TestReportContent:
 
         assert any("stopped" in note for note in library_report(report)["notes"])
 
+    def test_a_death_row_waiting_for_its_duration_says_so(self):
+        report = DryRunReport()
+        library = dict(LIBRARY, leaving_soon={"collection": {"name": "Leaving Soon"}})
+        config, cleaner, radarr = build(library=library)
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer"),                 patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"),                 patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"),                 patch.object(Deleterr, "_process_death_row", return_value=(0, [], None, [], [], [])),                 patch.object(Deleterr, "_process_library_leaving_soon"):
+            Deleterr(config, report=report)
+
+        assert "waiting for leaving_soon.duration" in library_report(report)["notes"][0]
+
+    def test_titles_are_kept_and_explained_when_plex_collections_fail_to_load(self):
+        report = DryRunReport()
+
+        def collections_fail(cleaner):
+            cleaner.get_plex_library.return_value.collections.side_effect = RuntimeError("plex is down")
+
+        run(report, setup=collections_fail, library=dict(LIBRARY, keep_collections_together=True))
+
+        films = library_report(report)
+        assert films["would_delete"] == []
+        assert {k["rule"] for k in films["kept"] if k["title"] == "Dusty Comedy"} == {"keep_collections_together"}
+        assert "could not be loaded" in next(k for k in films["kept"] if k["title"] == "Dusty Comedy")["detail"]
+
     def test_a_tag_exclusion_that_matches_on_the_full_item_names_its_rule(self):
         report = DryRunReport()
 
@@ -421,6 +444,37 @@ class TestCommand:
             cli.config.log_and_exit("Radarr returned 401")
         assert exit_info.value.code == 1
         assert cli.config.VALIDATION_MAX_WAIT_SECONDS == 0
+
+    def test_the_report_path_cannot_be_the_config_or_inside_its_folder(self, cli, capsys):
+        config_dir = cli.tmp / "config"
+        config_dir.mkdir()
+        config_file = config_dir / "settings.yaml"
+        config_file.write_text("plex: {}\n", encoding="utf-8")
+        link = cli.tmp / "link.json"
+        link.symlink_to(config_file)
+
+        for target in (config_file, config_dir / "report.json", link, config_dir / "logs" / ".." / "r.json"):
+            assert cli("--config", str(config_file), "--dry-run", "--report-json", str(target)) == 2
+            assert "config" in capsys.readouterr().err
+
+        assert config_file.read_text(encoding="utf-8") == "plex: {}\n"
+        deleterr.Deleterr.assert_not_called()
+
+    def test_an_unwritable_report_path_fails_before_the_scan(self, cli, capsys):
+        for target in (cli.tmp / "missing" / "r.json", cli.tmp):
+            assert cli("--dry-run", "--report-json", str(target)) == 2
+            assert "--report-json" in capsys.readouterr().err
+
+        deleterr.Deleterr.assert_not_called()
+        deleterr.load_config.assert_not_called()
+
+    def test_the_writable_check_leaves_no_file_behind(self, cli):
+        target = cli.tmp / "r.json"
+
+        cli("--dry-run", "--report-json", str(target))
+
+        assert target.exists()  # written by the report, not by the check
+        assert [p.name for p in cli.tmp.iterdir()] == ["r.json"]
 
     def test_failed_libraries_make_the_exit_code_nonzero(self, cli, monkeypatch):
         failing = MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[("Films", "boom")])

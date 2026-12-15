@@ -66,7 +66,7 @@ Lists what is on your setup and checks the names your `settings.yaml` uses. It i
 - **Plex libraries**: name and type.
 - **Radarr and Sonarr**: each instance with its tags and quality profiles.
 - **Tautulli users**: username and friendly name.
-- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. A name is `UNCHECKED` when the service that would answer could not be read.
+- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read.
 
 ```text
 Plex libraries:
@@ -107,7 +107,7 @@ deleterr --dry-run --report-json report.json --config settings.yaml
 deleterr --dry-run --report-json - --config settings.yaml
 ```
 
-Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. With Docker use `-`, since a file written inside the container goes away with it. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
+Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. With Docker use `-`, since a file written inside the container goes away with it. The path must be writable, and it is checked before the scan starts. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
 
 A report run never deletes or tags anything, does not take the instance lock and does not send notifications. The normal dry-run log output is unchanged, and the report is built only when you ask for it. It exits with `1` if a library failed or the config has problems, and with `0` otherwise.
 
