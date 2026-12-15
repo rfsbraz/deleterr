@@ -75,7 +75,8 @@ def test_skill_keeps_dry_run_on_and_never_deletes():
 def test_skill_does_not_call_dry_run_alone_safe():
     text = SKILL.read_text(encoding="utf-8")
 
-    assert "never run Deleterr without `--dry-run`" not in text
+    # Match without regard to case: the old text said "Never run Deleterr without `--dry-run`".
+    assert "run deleterr without `--dry-run`" not in text.lower()
     assert "`--dry-run` alone" in text and "not safe" in text
     assert "dry_run: true" in text.split("## Hard rules")[1].split("## Run the commands")[0]
 
@@ -149,3 +150,10 @@ def test_franchise_recipes_say_they_depend_on_a_shared_plex_collection():
     for heading in ("Never split a film series", "If anyone watched any film of a franchise"):
         section = text.split(heading, 1)[1].split("###", 1)[0].split("---", 1)[0]
         assert "same Plex collection" in section, heading
+
+
+def test_skill_step_five_keeps_dry_run_next_to_report_json():
+    text = SKILL.read_text(encoding="utf-8")
+    step = next(line for line in text.splitlines() if line.startswith("5."))
+
+    assert "`--dry-run --report-json -`" in step
