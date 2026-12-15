@@ -426,3 +426,37 @@ def test_an_instance_with_a_name_but_no_credentials_is_reported_not_missing(tmp_
     unchecked = {r["path"] for r in result["referenced"] if r["exists"] is None}
     assert "libraries[0].exclude.radarr.tags[0]" in unchecked
     assert services.calls.count(("radarr", "connect")) == 0
+
+
+@pytest.mark.parametrize("empty", [{}, "", 0, False])
+def test_an_empty_instance_section_of_the_wrong_type_is_a_warning_not_a_silent_empty_list(tmp_path, services, empty):
+    settings = settings_with_references()
+    settings["radarr"] = empty
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert result["warnings"] == [{"path": "radarr", "message": "radarr is empty, so no instances are configured"}]
+    assert not [e for e in result["errors"] if e["path"] == "radarr"]
+    assert result["radarr"] == []
+
+
+@pytest.mark.parametrize("quiet", ["missing", None, []])
+def test_an_absent_null_or_empty_list_instance_section_has_no_warning(tmp_path, services, quiet):
+    settings = settings_with_references()
+    if quiet == "missing":
+        del settings["radarr"]
+    else:
+        settings["radarr"] = quiet
+
+    assert inventory.collect(write_config(tmp_path, settings))["warnings"] == []
+
+
+def test_the_empty_section_warning_is_printed_and_keeps_the_exit_code(tmp_path, services, capsys):
+    settings = settings_with_references()
+    settings["sonarr"] = {}
+    path = write_config(tmp_path, settings)
+
+    assert inventory.run_inventory(path) == 0
+    assert "WARNING sonarr: sonarr is empty, so no instances are configured" in capsys.readouterr().out
+    assert inventory.run_inventory(path, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["warnings"][0]["path"] == "sonarr"
