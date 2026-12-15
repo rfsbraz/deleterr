@@ -38,15 +38,22 @@ def shows(count=3):
     return [{"title": f"Show{i}", "statistics": {"sizeOnDisk": 5}} for i in range(count)]
 
 
+def cleaner_that_rejects_with_false():
+    """Later code paths hand the rejection to a report helper. Pin it, so a title that is skipped is False."""
+    cleaner = MagicMock()
+    cleaner._rejected.return_value = False
+    return cleaner
+
+
 def watched(value):
     activity = {"plex://m/1": {"last_watched": datetime.now() - timedelta(days=10), "title": "T", "year": 2000}}
     item = MagicMock(guid="plex://m/1", ratingKey=1)
-    return MediaCleaner.check_watched_status(MagicMock(), {}, activity, {"title": "T"}, item, value)
+    return MediaCleaner.check_watched_status(cleaner_that_rejects_with_false(), {}, activity, {"title": "T"}, item, value)
 
 
 def added(value):
     item = MagicMock(addedAt=datetime.now() - timedelta(days=10))
-    return MediaCleaner.check_added_date(MagicMock(), {"title": "T"}, item, value)
+    return MediaCleaner.check_added_date(cleaner_that_rejects_with_false(), {"title": "T"}, item, value)
 
 
 def process_shows(settings=None, **kwargs):
