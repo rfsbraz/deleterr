@@ -123,7 +123,7 @@ def _check_references(settings, result):
             instance = library.get(key)
             if isinstance(instance, str):
                 reference(f"{base}.{key}", "arr_instance", instance, instance in arr[key])
-            known = arr[key].get(instance) or {"tags": None, "quality_profiles": None}
+            known = (arr[key].get(instance) if isinstance(instance, str) else None) or {"tags": None, "quality_profiles": None}
             exclusions = _dig(library, "exclude", key)
             if not isinstance(exclusions, dict):
                 continue
