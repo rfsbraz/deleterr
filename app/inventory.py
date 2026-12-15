@@ -100,7 +100,8 @@ def _check_references(settings, result):
     if not isinstance(libraries, list):
         return
 
-    plex_names = {l["name"] for l in result["plex"]["libraries"]} if result["plex"] else None
+    # Plex looks a library up ignoring case and surrounding spaces, and so does the cleaner.
+    plex_names = {l["name"].lower().strip() for l in result["plex"]["libraries"]} if result["plex"] else None
     arr = {key: {e["name"]: e for e in result[key]} for key in ARR}
     users = result["tautulli"]["users"] if result["tautulli"] else None
     # The cleaner passes the mapped value to Tautulli unchanged and Tautulli matches usernames, so compare exactly.
@@ -117,7 +118,7 @@ def _check_references(settings, result):
             continue
         base = f"libraries[{index}]"
         if isinstance(library.get("name"), str):
-            reference(f"{base}.name", "plex_library", library["name"], None if plex_names is None else library["name"] in plex_names)
+            reference(f"{base}.name", "plex_library", library["name"], None if plex_names is None else library["name"].lower().strip() in plex_names)
 
         for key in ARR:
             instance = library.get(key)

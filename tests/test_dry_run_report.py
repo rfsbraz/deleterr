@@ -532,3 +532,10 @@ def test_the_static_preflight_logs_nothing(tmp_path):
     path.write_text(yaml.safe_dump(settings), encoding="utf-8")
 
     assert capture_log(lambda: static_issues(str(path)), at=logging.DEBUG) == ""
+
+
+def test_doc_examples_do_not_write_the_report_next_to_the_config():
+    # target_problem refuses a path inside the config folder, so a bare report.json would fail.
+    for doc in ("docs/cli.md", "README.md"):
+        text = open(doc, encoding="utf-8").read()
+        assert "--report-json report.json" not in text, doc
