@@ -92,7 +92,10 @@ def build_fakes(config, kind):
     plex = MagicMock()
     by_title = {i.title: i for i in items}
     plex.find_item.side_effect = lambda library, title, *a, **k: by_title.get(title)
+    plex.get_library.return_value = plex_library
     plex.set_collection_items.return_value = (MagicMock(), None)
+    # The first title was tagged on a previous run, so it is on death row. The others are untagged.
+    plex.get_collection.return_value = MagicMock(items=MagicMock(return_value=items[:1]))
     cleaner.media_server = plex
     return cleaner, plex, radarr, sonarr
 
@@ -155,7 +158,7 @@ def test_no_flag_with_dry_run_false_still_deletes(monkeypatch, library_key):
     """Control: the harness sees deletes, so the passes above mean something."""
     arr_deletes, writes, config = run_cli(monkeypatch, library_key, False, [])
 
-    assert arr_deletes + len(writes) > 0
+    assert arr_deletes > 0
     assert config.settings["dry_run"] is False
 
 
