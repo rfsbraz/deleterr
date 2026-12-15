@@ -134,14 +134,14 @@ def test_unknown_key_is_reported_with_a_suggestion(tmp_path, services):
     assert "last_watched_threshold" in error["message"]
 
 
-def test_startup_rules_are_reported_with_the_library_path(tmp_path, services):
+def test_startup_rules_are_reported_with_the_path_of_the_field(tmp_path, services):
     settings = valid_settings()
     settings["libraries"][1]["sonarr"] = "Sonarr Missing"
     settings["libraries"][0]["leaving_soon"] = {"duration": "soon"}
 
     result = validate.validate(write_config(tmp_path, settings))
 
-    assert paths(result) == {"libraries[0]", "libraries[1]"}
+    assert paths(result) == {"libraries[0].leaving_soon.duration", "libraries[1].sonarr"}
     assert any("Sonarr Missing" in e["message"] for e in result["errors"])
 
 
@@ -231,7 +231,7 @@ def test_exclusion_rules_that_need_no_network_are_checked(tmp_path, services):
 
     result = validate.validate(write_config(tmp_path, settings))
 
-    assert paths(result) == {"libraries[1]"}
+    assert paths(result) == {"libraries[1].exclude.sonarr.status", "libraries[1].exclude.radarr"}
     assert services.calls == []
 
 
@@ -383,6 +383,7 @@ EVERY_PATH = {
     "sonarr.monitored": ["libraries.1.exclude.sonarr.monitored"],
     "ssl_verify": ["ssl_verify"],
     "action_delay": ["action_delay"],
+    "email.smtp_port": ["notifications.email.smtp_port", "notifications.leaving_soon.email.smtp_port"],
 }
 
 
@@ -415,6 +416,7 @@ BREAK_CASES = [
     ("sonarr.monitored", "text", "true", {}),
     ("ssl_verify", "text", "false", {}),
     ("action_delay", "text", "5", {}),
+    ("email.smtp_port", "text", "587 ", {}),
 ]
 BREAK_PARAMS = [(f, k, v, lib, path) for f, k, v, lib in BREAK_CASES for path in EVERY_PATH[f]]
 
@@ -425,7 +427,12 @@ def test_the_break_cases_cover_every_known_break():
 
 @pytest.mark.parametrize("field, kind, value, library, path", BREAK_PARAMS)
 def test_a_known_break_is_an_error_that_exits_1_and_says_what_goes_wrong(tmp_path, services, capsys, field, kind, value, library, path):
-    config = write_config(tmp_path, config_with(path, value, library))
+    settings = config_with(path, value, library)
+    if ".email." in path:
+        section = settings["notifications"]["leaving_soon"] if "leaving_soon" in path else settings["notifications"]
+        for key, setting in SMTP.items():
+            section["email"].setdefault(key, setting)
+    config = write_config(tmp_path, settings)
     shown = path.replace(".0.", "[0].").replace(".1.", "[1].")
 
     result = validate.validate(config)
@@ -806,7 +813,7 @@ def test_a_value_startup_rejects_is_still_an_error(tmp_path, services):
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is False
-    assert paths(result) == {"libraries[1]"}
+    assert paths(result) == {"libraries[1].exclude.seerr.min_request_age_days"}
 
 
 def test_a_value_that_cannot_be_converted_is_an_error_not_a_warning(tmp_path, services):
@@ -872,3 +879,107 @@ class TestNeverDeletes:
         self.run_main(monkeypatch, tmp_path, "--validate")
 
         assert not deleterr.logger.init_logger.call_args.kwargs["log_dir"]
+
+
+def _seerr(settings):
+    settings["seerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
+
+
+# What startup rejects, and the field it is about. Each case fails one rule.
+RULE_PATHS = [
+    ("unknown sonarr", lambda s: s["libraries"][1].update(sonarr="Sonarr Missing"), "libraries[1].sonarr"),
+    ("unknown radarr", lambda s: s["libraries"][0].update(radarr="Radarr Missing"), "libraries[0].radarr"),
+    ("duration", lambda s: s["libraries"][0].update(leaving_soon={"duration": "soon"}), "libraries[0].leaving_soon.duration"),
+    ("disk threshold", lambda s: s["libraries"][0].update(disk_size_threshold=[{"path": "/m", "threshold": "lots"}]), "libraries[0].disk_size_threshold"),
+    ("watch status with collections", lambda s: s["libraries"][0].update(watch_status="watched", apply_last_watch_threshold_to_collections=True),
+     "libraries[0].apply_last_watch_threshold_to_collections"),
+    ("setting for the other instance type", lambda s: s["libraries"][1].update(keep_collections_together=True), "libraries[1].keep_collections_together"),
+    ("radarr exclusions on a sonarr library", lambda s: s["libraries"][1].update(exclude={"radarr": {"paths": ["/x"]}}), "libraries[1].exclude.radarr"),
+    ("sonarr status", lambda s: s["libraries"][1].update(exclude={"sonarr": {"status": ["typo"]}}), "libraries[1].exclude.sonarr.status"),
+    ("justwatch country", lambda s: s["libraries"][0].update(exclude={"justwatch": {"available_on": ["Netflix"]}}), "libraries[0].exclude.justwatch.country"),
+    ("seerr is not configured", lambda s: s["libraries"][0].update(exclude={"seerr": {"users": ["a"]}}), "libraries[0].exclude.seerr"),
+    ("seerr grace period", lambda s: (_seerr(s), s["libraries"][0].update(exclude={"seerr": {"protect_unwatched_requesters": {"min_request_age_days": 9, "max_protection_days": 3}}})),
+     "libraries[0].exclude.seerr.protect_unwatched_requesters.min_request_age_days"),
+    ("webhook method", lambda s: s.update(notifications={"webhook": {"url": "http://hook.invalid", "method": "GET"}}), "notifications.webhook.method"),
+]
+
+
+@pytest.mark.parametrize("change, expected", [(c, e) for _, c, e in RULE_PATHS], ids=[n for n, _, _ in RULE_PATHS])
+def test_each_startup_rule_error_names_the_field_it_is_about(tmp_path, services, change, expected):
+    settings = valid_settings()
+    change(settings)
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert {e["stage"] for e in result["errors"]} == {"rules"}, result["errors"]
+    assert expected in paths(result)
+
+
+def test_a_duration_too_large_for_a_timedelta_is_a_rules_error_not_a_traceback(tmp_path, services, capsys):
+    from app.config import Config
+
+    library = {"name": "Films", "radarr": "Radarr Test", "leaving_soon": {"duration": "1000000000d"}}
+    with pytest.raises(OverflowError):  # startup itself crashes on it
+        Config({"libraries": [library]}).validate_leaving_soon(library)
+    settings = valid_settings()
+    settings["libraries"][0]["leaving_soon"] = {"duration": "1000000000d"}
+    config = write_config(tmp_path, settings)
+
+    result = validate.validate(config)
+
+    [error] = result["errors"]
+    assert (error["stage"], error["path"]) == ("rules", "libraries[0].leaving_soon.duration")
+    assert "1000000000d" in error["message"]
+    assert validate.run_validate(config, as_json=True) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+@pytest.mark.parametrize("scheduler, expected", [
+    ({"schedule": "invalid"}, "scheduler.schedule"),
+    ({"schedule": "0 3 * *"}, "scheduler.schedule"),
+    ({"schedule": "daily", "timezone": "Mars/Olympus"}, "scheduler.timezone"),
+])
+def test_a_schedule_or_timezone_that_startup_rejects_is_a_rules_error(tmp_path, services, scheduler, expected):
+    from types import SimpleNamespace
+
+    from app.scheduler import DeleterrScheduler
+
+    with pytest.raises(Exception):  # startup: _parse_schedule raises, and start() waits for a fix
+        DeleterrScheduler._parse_schedule(SimpleNamespace(scheduler_config=scheduler), scheduler["schedule"])
+    settings = valid_settings()
+    settings["scheduler"] = scheduler
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert {(e["stage"], e["path"]) for e in result["errors"]} == {("rules", expected)}
+
+
+@pytest.mark.parametrize("scheduler", [
+    {"schedule": "daily"}, {"schedule": "0 3 * * 0", "timezone": "Europe/Lisbon"}, {},
+    {"enabled": False, "schedule": "invalid"},
+])
+def test_a_schedule_startup_accepts_or_never_reads_gets_no_finding(tmp_path, services, scheduler):
+    settings = valid_settings()
+    settings["scheduler"] = scheduler
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True and result["warnings"] == []
+
+
+def test_an_empty_leaving_soon_is_off_so_a_float_count_is_not_a_slice_bound(tmp_path, services):
+    # The dispatcher tests the mapping for truthiness, so leaving_soon: {} runs the normal flow, where 2.0 works.
+    settings = config_with("libraries.0.preview_next", 2.0, {"leaving_soon": {}})
+
+    assert validate.check_schema(settings) == []
+    assert validate.validate(write_config(tmp_path, settings))["ok"] is True
+
+
+def test_a_padded_text_trakt_limit_is_a_warning_not_a_free_pass(tmp_path, services):
+    settings = config_with("libraries.0.exclude.trakt.max_items_per_list", "100 ")
+    settings["trakt"] = {"client_id": "id", "client_secret": "secret"}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True
+    assert "expected a whole number" in warnings_for(result)["libraries[0].exclude.trakt.max_items_per_list"]
