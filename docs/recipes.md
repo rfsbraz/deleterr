@@ -173,7 +173,7 @@ libraries:
       order: desc
 ```
 
-The cap is per library. With `keep_collections_together`, a collection larger than the cap that comes first is still deleted whole, so do not combine the two if you need a hard cap.
+The cap is per library. With `keep_collections_together`, a collection larger than the cap that comes first is still deleted whole, so do not combine the two if you need a hard cap. The cap applies to ordinary cleanup. A library that uses Leaving Soon sets its batch with `leaving_soon.batch_size`, then `preview_next`, and only then `max_actions_per_run`.
 
 ### "Give viewers two weeks to react before anything is deleted"
 
@@ -190,4 +190,4 @@ libraries:
         name: "Leaving Soon"
 ```
 
-Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. See [Leaving Soon](features/leaving-soon.md).
+Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. The batch is `max_actions_per_run` unless the library already sets `leaving_soon.batch_size` or `preview_next`, which win. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. See [Leaving Soon](features/leaving-soon.md).

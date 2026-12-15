@@ -363,3 +363,24 @@ def test_going_live_leaves_the_restart_to_the_user_and_asks_for_a_fresh_report()
         assert "fresh report" in text and "recreate" in text and "environment" in text
     assert "only then resume it" not in SKILL.read_text(encoding="utf-8")
     assert "then resume it." not in AGENTS.read_text(encoding="utf-8")
+
+
+def test_the_hard_rule_allows_the_help_preflight_and_says_it_needs_the_log_folder_too():
+    skill = SKILL.read_text(encoding="utf-8")
+    rule = next(line for line in skill.splitlines() if line.startswith("- None of the commands below deletes anything."))
+
+    assert "--help" in rule and "preflight" in rule
+    assert "even `--help`" in rule.lower() and "/config/logs" in rule
+
+
+def test_a_failed_seerr_lookup_is_checked_on_stderr_too():
+    for text in (skill_step(5), AGENTS.read_text(encoding="utf-8")):
+        assert "Failed to fetch requests from Seerr" in text
+
+
+def test_the_cap_and_two_week_recipes_say_which_setting_sets_a_leaving_soon_batch():
+    cap = RECIPES_TEXT.split("five titles")[1].split("###")[0]
+    two_weeks = RECIPES_TEXT.split("two weeks to react")[1]
+
+    assert "ordinary cleanup" in cap and "batch_size" in cap
+    assert "batch_size" in two_weeks and "preview_next" in two_weeks
