@@ -322,6 +322,17 @@ def _rule_path(base, name, message):
     return base or name.removeprefix("validate_")
 
 
+# Startup calls .get on these without a null check, so an explicit "section:" with nothing under it crashes it.
+NULL_SECTIONS = ("scheduler", "notifications", "trakt", "mdblist", "seerr")
+
+
+def _null_section_issues(settings):
+    return [
+        Issue("rules", key, f"{key} is empty, and startup fails on an empty section. Remove it or add its settings")
+        for key in NULL_SECTIONS if key in settings and settings[key] is None
+    ]
+
+
 def _scheduler_issues(settings):
     """A schedule or timezone that startup rejects. It uses the scheduler's own parser, without building a scheduler."""
     section = settings.get("scheduler")
@@ -368,7 +379,7 @@ def check_rules(settings):
             issues.append(Issue("rules", _rule_path(path, name, ""), f"Invalid leaving_soon duration {duration!r}: too large ({err})"))
         except (KeyError, TypeError, AttributeError) as err:
             issues.append(Issue("rules", path, f"{name} could not read the config: {err!r}"))
-    return issues + _scheduler_issues(settings)
+    return issues + _null_section_issues(settings) + _scheduler_issues(settings)
 
 
 def _secrets(settings):
