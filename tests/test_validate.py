@@ -983,3 +983,35 @@ def test_a_padded_text_trakt_limit_is_a_warning_not_a_free_pass(tmp_path, servic
 
     assert result["ok"] is True
     assert "expected a whole number" in warnings_for(result)["libraries[0].exclude.trakt.max_items_per_list"]
+
+
+NULL_SECTIONS = ("scheduler", "notifications", "trakt", "mdblist", "seerr")
+
+
+def _startup_with_an_empty(section):
+    """What startup does with an explicit null section. Each consumer calls .get on it."""
+    base = {"plex": {"url": "http://plex.invalid:32400", "token": "t"}, "libraries": []}
+    settings = {**base, section: None}
+    if section == "scheduler":
+        config = MagicMock(settings=settings)
+        with patch.object(deleterr, "load_config", return_value=config), patch.object(deleterr, "acquire_instance_lock", return_value=True), \
+                patch.object(deleterr.logger, "init_logger"), patch.object(sys, "argv", ["deleterr"]):
+            deleterr.main()
+    elif section == "notifications":
+        NotificationManager(MagicMock(settings=settings))
+    else:
+        with patch("app.media_cleaner.PlexServer"), patch("app.modules.plex_watch_provider.PlexServer"):
+            MediaCleaner(MagicMock(settings=settings))
+
+
+@pytest.mark.parametrize("section", NULL_SECTIONS)
+def test_an_empty_section_crashes_startup_and_is_a_rules_error_in_validate(tmp_path, services, section):
+    with pytest.raises(AttributeError):
+        _startup_with_an_empty(section)
+    settings = valid_settings()
+    settings[section] = None
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert {(e["stage"], e["path"]) for e in result["errors"]} == {("rules", section)}
+    assert services.calls == []
