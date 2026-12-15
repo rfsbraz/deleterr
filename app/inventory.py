@@ -63,16 +63,27 @@ def collect(path):
         result["errors"].append({"path": "plex", "message": "plex.url and plex.token are needed to list libraries"})
 
     tautulli = settings.get("tautulli")
-    if isinstance(tautulli, dict) and tautulli.get("url") and tautulli.get("api_key"):
-        users = read("tautulli", lambda: Tautulli(tautulli["url"], tautulli["api_key"], ssl_verify=ssl_verify).get_users())
-        if users is not None:
-            result["tautulli"] = {"users": users}
+    if tautulli:
+        if isinstance(tautulli, dict) and tautulli.get("url") and tautulli.get("api_key"):
+            users = read("tautulli", lambda: Tautulli(tautulli["url"], tautulli["api_key"], ssl_verify=ssl_verify).get_users())
+            if users is not None:
+                result["tautulli"] = {"users": users}
+        else:
+            result["errors"].append({"path": "tautulli", "message": "tautulli.url and tautulli.api_key are needed to list users"})
 
     for key in ARR:
-        for index, item in enumerate(settings.get(key) or []):
+        items = settings.get(key) or []
+        if not isinstance(items, list):
+            result["errors"].append({"path": key, "message": f"{key} must be a list of instances"})
+            continue
+        for index, item in enumerate(items):
             where = f"{key}[{index}]"
-            entry = {"name": item.get("name"), "tags": None, "quality_profiles": None}
-            fetched = read(where, lambda item=item, key=key: _arr_lists(_client(key)(item["name"], item["url"], item["api_key"])))
+            fields = [item.get(f) if isinstance(item, dict) else None for f in ("name", "url", "api_key")]
+            if not all(isinstance(f, str) and f for f in fields):
+                result["errors"].append({"path": where, "message": f"{where} needs a name, url and api_key"})
+                continue
+            entry = {"name": item["name"], "tags": None, "quality_profiles": None}
+            fetched = read(where, lambda fields=fields, key=key: _arr_lists(_client(key)(*fields)))
             if fetched:
                 entry["tags"], entry["quality_profiles"] = fetched
             result[key].append(entry)
@@ -95,8 +106,8 @@ def _check_references(settings, result):
 
     plex_names = {l["name"] for l in result["plex"]["libraries"]} if result["plex"] else None
     arr = {key: {e["name"]: e for e in result[key]} for key in ARR}
-    users = result["tautulli"] and result["tautulli"]["users"]
-    user_names = {n.lower() for u in users for n in (u["username"], u["friendly_name"]) if n} if users else None
+    users = result["tautulli"]["users"] if result["tautulli"] else None
+    user_names = None if users is None else {n.lower() for u in users for n in (u["username"], u["friendly_name"]) if n}
 
     def reference(where, kind, name, exists):
         entry = {"path": where, "kind": kind, "name": name, "exists": exists}
@@ -116,9 +127,9 @@ def _check_references(settings, result):
             if not isinstance(instance, str):
                 continue
             reference(f"{base}.{key}", "arr_instance", instance, instance in arr[key])
-            known = arr[key].get(instance)
+            known = arr[key].get(instance) or {"tags": None, "quality_profiles": None}
             exclusions = _dig(library, "exclude", key)
-            if not known or not isinstance(exclusions, dict):
+            if not isinstance(exclusions, dict):
                 continue
             for field, kind, have, fold in (
                 ("tags", f"{key}_tag", known["tags"], True),
@@ -131,12 +142,15 @@ def _check_references(settings, result):
                     reference(f"{base}.exclude.{key}.{field}[{position}]", kind, value,
                               None if have_set is None else probe in have_set)
 
-        mapping = _dig(library, "exclude", "seerr", "protect_unwatched_requesters", "user_mapping")
+        # Startup renames the old 'overseerr' key to 'seerr', and 'seerr' wins when both are set.
+        exclude = library.get("exclude")
+        seerr_key = "seerr" if not isinstance(exclude, dict) or "seerr" in exclude else "overseerr"
+        mapping = _dig(library, "exclude", seerr_key, "protect_unwatched_requesters", "user_mapping")
         if isinstance(mapping, dict):
             for seerr_user, tautulli_user in mapping.items():
                 if isinstance(tautulli_user, str):
                     reference(
-                        f"{base}.exclude.seerr.protect_unwatched_requesters.user_mapping.{seerr_user}",
+                        f"{base}.exclude.{seerr_key}.protect_unwatched_requesters.user_mapping.{seerr_user}",
                         "tautulli_user", tautulli_user,
                         None if user_names is None else tautulli_user.lower() in user_names,
                     )

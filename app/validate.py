@@ -54,6 +54,9 @@ LIBRARY_RULES = (
     "validate_leaving_soon",
 )
 
+# These also look up tags and profiles on the instances. With no instances to loop over, only the offline checks run.
+EXCLUSION_RULES = ("validate_radarr_exclusions", "validate_sonarr_exclusions")
+
 
 def read_settings(path):
     """Return (settings, issues). Never hangs or exits, unlike load_config."""
@@ -64,6 +67,8 @@ def read_settings(path):
         return None, [Issue("file", path, "Configuration file not found")]
     except yaml.YAMLError as err:
         return None, [Issue("file", path, f"YAML parsing error: {err}")]
+    except OSError as err:
+        return None, [Issue("file", path, f"Cannot read the configuration file: {err.strerror or type(err).__name__}")]
     except ValueError as err:
         return None, [Issue("file", path, str(err))]
     if not isinstance(settings, dict):
@@ -78,7 +83,15 @@ def _loc(parts):
     return path
 
 
+def _normalized(settings):
+    """A copy with the legacy overseerr keys renamed, as startup does before checking keys."""
+    checker = _RuleChecker(copy.deepcopy(settings))
+    checker._normalize_seerr_config()
+    return checker.settings
+
+
 def check_schema(settings):
+    settings = _normalized(settings)
     issues = []
     try:
         DeleterrConfig.model_validate(settings)
@@ -91,14 +104,16 @@ def check_schema(settings):
 def check_rules(settings):
     checker = _RuleChecker(copy.deepcopy(settings))
     checker._normalize_seerr_config()
-    calls = [("", name, ()) for name in GLOBAL_RULES]
+    offline = _RuleChecker({**checker.settings, "radarr": [], "sonarr": []})
+    calls = [("", checker, name, ()) for name in GLOBAL_RULES]
     for index, library in enumerate(checker.settings.get("libraries", [])):
-        calls += [(f"libraries[{index}]", name, (library,)) for name in LIBRARY_RULES]
+        calls += [(f"libraries[{index}]", checker, name, (library,)) for name in LIBRARY_RULES]
+        calls += [(f"libraries[{index}]", offline, name, (library,)) for name in EXCLUSION_RULES]
 
     issues = []
-    for path, name, args in calls:
+    for path, target, name, args in calls:
         try:
-            getattr(checker, name)(*args)
+            getattr(target, name)(*args)
         except _RuleFailure as err:
             issues.append(Issue("rules", path or name.removeprefix("validate_"), str(err)))
         except (KeyError, TypeError, AttributeError) as err:

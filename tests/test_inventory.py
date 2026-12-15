@@ -239,6 +239,53 @@ def test_text_output_marks_missing_names(tmp_path, services, capsys):
     assert "OK libraries[0].name" in out
 
 
+def test_incomplete_tautulli_section_is_reported(tmp_path, services):
+    settings = settings_with_references()
+    settings["tautulli"] = {"url": "http://tautulli.invalid:8181"}
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert "tautulli" in [e["path"] for e in result["errors"]]
+
+
+def test_malformed_arr_entries_are_errors_and_the_rest_is_still_listed(tmp_path, services):
+    settings = settings_with_references()
+    settings["radarr"] = [None]
+    settings["sonarr"] = {"name": "Sonarr Test"}
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert {"radarr[0]", "sonarr"} <= {e["path"] for e in result["errors"]}
+    assert result["plex"]["libraries"]
+    assert result["tautulli"]["users"]
+
+
+def test_an_empty_user_list_means_mapped_users_are_missing(tmp_path, services, monkeypatch):
+    monkeypatch.setattr(inventory, "Tautulli", FakeService("tautulli", [], []))
+
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    assert ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.mia_seerr", "Mia") in missing(result)
+
+
+def test_names_under_an_unknown_instance_are_listed_as_unchecked(tmp_path, services):
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    unchecked = {r["path"] for r in result["referenced"] if r["exists"] is None}
+    assert "libraries[1].exclude.sonarr.tags[0]" in unchecked
+    assert "libraries[1].exclude.sonarr.quality_profiles[0]" in unchecked
+
+
+def test_legacy_overseerr_user_mapping_is_checked_with_its_original_path(tmp_path, services):
+    settings = settings_with_references()
+    exclude = settings["libraries"][1]["exclude"]
+    exclude["overseerr"] = exclude.pop("seerr")
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert ("libraries[1].exclude.overseerr.protect_unwatched_requesters.user_mapping.ben_seerr", "nobody") in missing(result)
+
+
 class TestReadOnly:
     """--inventory only reads. The fakes fail on any other call, and no run object is built."""
 
@@ -261,6 +308,11 @@ class TestReadOnly:
 
     def test_inventory_with_free_up_still_only_reads(self, monkeypatch, tmp_path, services):
         assert self.run_main(monkeypatch, tmp_path, "--inventory", "--free-up", "1TB", "--run-once") == 0
+
+    def test_inventory_does_not_write_a_log_file(self, monkeypatch, tmp_path, services):
+        self.run_main(monkeypatch, tmp_path, "--inventory")
+
+        assert not deleterr.logger.init_logger.call_args.kwargs["log_dir"]
 
     def test_json_routes_logs_to_stderr(self, monkeypatch, tmp_path, services):
         self.run_main(monkeypatch, tmp_path, "--inventory", "--json")
