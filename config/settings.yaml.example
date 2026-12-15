@@ -80,6 +80,7 @@ trakt:
 # If true, Deleterr will only log what it would do but not perform the actions
 # Check this file before a run with: deleterr --validate
 # List the real library, tag and profile names to use with: deleterr --inventory
+# See what would be deleted, and why, as JSON: deleterr --dry-run --report-json report.json
 dry_run: true
 
 # SSL certificate verification (default: false)

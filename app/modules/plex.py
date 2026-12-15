@@ -241,12 +241,13 @@ class PlexMediaServer(BaseMediaServer):
         except Exception as e:
             logger.debug(f"Could not remove label '{label}' from '{item.title}': {e}")
 
-    def get_items_with_label(self, library: Any, label: str) -> list:
+    def get_items_with_label(self, library: Any, label: str, raise_errors: bool = False) -> list:
         """Get all items in library with given label.
 
         Args:
             library: The Plex library section.
             label: The label to search for.
+            raise_errors: Raise a failed search instead of logging it and returning an empty list.
 
         Returns:
             List of Plex media items with the label.
@@ -258,6 +259,8 @@ class PlexMediaServer(BaseMediaServer):
                 f"Error searching for items with label '{label}' in library '{library.title}': {e}. "
                 "Labeled items may not be processed correctly."
             )
+            if raise_errors:
+                raise
             return []
 
     def find_item(

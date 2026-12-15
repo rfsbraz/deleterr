@@ -7,6 +7,7 @@ changed. Errors come back by field path so a person or an agent can fix them.
 
 import copy
 import json
+import logging
 import re
 from dataclasses import asdict, dataclass
 from typing import Callable
@@ -425,9 +426,9 @@ def check_connections(settings):
     return [path for path, _ in probes], issues
 
 
-def validate(path):
+def _check_statically(path):
     settings, issues = read_settings(path)
-    checked, warnings = [], []
+    warnings = []
     if settings is not None:
         issues += check_schema(settings)
         warnings = schema_warnings(settings) if not issues else []
@@ -435,9 +436,24 @@ def validate(path):
             issues += check_rules(settings)
         # A secret can sit in the wrong field, or be a key, and a rule message quotes the value it rejected.
         _redact_issues(issues + warnings, settings)
-        if not issues:
-            checked, connection_issues = check_connections(settings)
-            issues += connection_issues
+    return settings, issues, warnings
+
+
+def static_issues(path):
+    """File, schema and rule problems. No service is contacted, and nothing is logged."""
+    logging.disable(logging.CRITICAL)
+    try:
+        return _check_statically(path)[1]
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def validate(path):
+    settings, issues, warnings = _check_statically(path)
+    checked = []
+    if settings is not None and not issues:
+        checked, connection_issues = check_connections(settings)
+        issues += connection_issues
     return {
         "ok": not issues, "config": path, "checked": checked,
         "errors": [asdict(i) for i in issues], "warnings": [asdict(w) for w in warnings],

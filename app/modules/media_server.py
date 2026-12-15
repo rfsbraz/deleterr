@@ -83,12 +83,13 @@ class BaseMediaServer(ABC):
         pass
 
     @abstractmethod
-    def get_items_with_label(self, library: Any, label: str) -> list:
+    def get_items_with_label(self, library: Any, label: str, raise_errors: bool = False) -> list:
         """Get all items in library with given label.
 
         Args:
             library: The library object.
             label: The label to search for.
+            raise_errors: Raise a failed search instead of logging it and returning an empty list.
 
         Returns:
             List of media items with the label.

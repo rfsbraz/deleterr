@@ -91,8 +91,11 @@ def release_instance_lock():
 
 
 class Deleterr:
-    def __init__(self, config):
+    report = None  # a DryRunReport when a dry run report was asked for
+
+    def __init__(self, config, report=None):
         self.config = config
+        self.report = report
 
         # Initialize media server for leaving_soon feature
         ssl_verify = config.settings.get("ssl_verify", False)
@@ -103,6 +106,7 @@ class Deleterr:
         )
 
         self.media_cleaner = MediaCleaner(config, media_server=self.media_server)
+        self.media_cleaner.report = report
         self.state_manager = StateManager()
         self.notifications = NotificationManager(config)
         self.run_result = RunResult(
@@ -133,8 +137,9 @@ class Deleterr:
         self.run_result.end_time = datetime.now()
         self._log_run_summary()
 
-        # Send notification after all processing
-        self._send_notification()
+        # Send notification after all processing. A report run only reports.
+        if self.report is None:
+            self._send_notification()
 
     def _get_death_row_items(self, library, plex_library):
         """
@@ -170,12 +175,16 @@ class Deleterr:
                         f"Failed to read items from collection '{collection_name}' in library '{library.get('name')}': {e}. "
                         "Items in this collection will NOT be deleted on this run."
                     )
+                    if self.report is not None:
+                        raise  # a report must not show an unreadable collection as an empty death row
 
         # Get items with label (presence of config = enabled)
         labels_config = leaving_soon_config.get("labels")
         if labels_config is not None:
             label_name = labels_config.get("name", "leaving-soon")
-            labeled_items = self.media_server.get_items_with_label(plex_library, label_name)
+            # A report must not show a failed label lookup as an empty death row.
+            options = {"raise_errors": True} if self.report is not None else {}
+            labeled_items = self.media_server.get_items_with_label(plex_library, label_name, **options)
             for item in labeled_items:
                 if item.ratingKey not in seen_keys:
                     items_to_delete.append(item)
@@ -390,6 +399,7 @@ class Deleterr:
         from app.media_cleaner import library_meets_disk_space_threshold
 
         if not library_meets_disk_space_threshold(library, media_instance):
+            self.media_cleaner._note_disk_threshold(library)
             library_name = library.get("name", "Unknown")
             leaving_soon_config = library.get("leaving_soon")
             if leaving_soon_config:
@@ -417,6 +427,8 @@ class Deleterr:
             plex_library = self.media_server.get_library(library_name)
         except Exception as e:
             logger.error(f"Failed to get Plex library '{library_name}': {e}")
+            if self.report is not None:
+                raise  # a report must not show an unreadable library as an empty scan
             return 0, [], [], [], [], []
 
         # Get death row items (items tagged on previous run)
@@ -872,6 +884,8 @@ class Deleterr:
         else:
             logger.error(message)
         self.libraries_failed += 1
+        if self.report is not None:
+            self.report.discard(library_name)
         if isinstance(error, ConfigurationError):
             self.configuration_failures = getattr(self, "configuration_failures", 0) + 1
         self.library_failures.append((library_name, message))
@@ -931,6 +945,9 @@ class Deleterr:
                     elif not leaving_soon_config:
                         # Normal flow: preview items will be deleted on next run
                         all_preview.extend(preview)
+
+                    if self.report is not None:
+                        self.report.add_library(library, "movie", name, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1013,6 +1030,9 @@ class Deleterr:
                     elif not leaving_soon_config:
                         # Normal flow: preview items will be deleted on next run
                         all_preview.extend(preview)
+
+                    if self.report is not None:
+                        self.report.add_library(library, "show", name, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1514,7 +1534,22 @@ def build_parser(add_help=True):
         action="store_true",
         help="With --validate or --inventory, print the result as JSON on stdout (logs go to stderr)",
     )
+    parser.add_argument(
+        "--report-json",
+        dest="report_json",
+        default=None,
+        metavar="PATH",
+        help=(
+            "With --dry-run, run once without changing anything and write a JSON report of what would be "
+            "deleted, which rule caught each title and what an exclusion kept. Use '-' for stdout."
+        ),
+    )
     return parser
+
+
+def _fail_fast(msg):
+    logger.error(msg)
+    sys.exit(1)
 
 
 def main():
@@ -1536,13 +1571,14 @@ def main():
     # --validate and --inventory write nothing, so they also work with a read only /config.
     log_dir = None if early.validate or early.inventory else "/config/logs"
     logger.init_logger(console=True, log_dir=log_dir, verbose=log_level == "DEBUG")
-    if early.json and (early.validate or early.inventory):
+    if (early.json and (early.validate or early.inventory)) or early.report_json == "-":
         logger.route_console_to_stderr()
 
     logger.info(f"Running version {get_version()}")
     logger.info(f"Log level set to {log_level}")
 
-    args, unknown = build_parser().parse_known_args()
+    parser = build_parser()
+    args, unknown = parser.parse_known_args()
 
     # Read only: never loads a run, so it cannot delete anything.
     if args.validate:
@@ -1554,6 +1590,34 @@ def main():
         from app.inventory import run_inventory
 
         sys.exit(run_inventory(args.config, as_json=args.json))
+
+    # A dry run that reports. Never takes the instance lock or sends notifications, and never deletes.
+    if args.report_json is not None:
+        if not args.report_json:
+            parser.error("--report-json needs a file path, or '-' for stdout")
+        if not args.dry_run:
+            parser.error("--report-json needs --dry-run, it only reports")
+        from app.report import DryRunReport, target_problem
+        from app.validate import static_issues
+
+        if problem := target_problem(args.report_json, args.config):
+            parser.error(problem)
+
+        if problems := static_issues(args.config):
+            for problem in problems:
+                logger.error(f"{problem.path}: {problem.message}")
+            sys.exit(1)
+        config = load_config(args.config)
+        # One shot: a permanent error exits with status 1 instead of waiting for a fix.
+        config.log_and_exit = _fail_fast
+        config.VALIDATION_MAX_WAIT_SECONDS = 0
+        config.validate()
+        config.settings["dry_run"] = True
+        report = DryRunReport()
+        run = Deleterr(config, report=report)
+        report.failures(run.library_failures)
+        report.write(args.report_json)
+        sys.exit(1 if run.library_failures else 0)
 
     config = load_config(args.config)
     config.validate()
