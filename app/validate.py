@@ -102,7 +102,7 @@ def check_schema(settings):
     settings = _normalized(settings)
     issues = []
     try:
-        DeleterrConfig.model_validate(settings)
+        DeleterrConfig.model_validate(settings, strict=True)
     except ValidationError as err:
         issues += [
             Issue("schema", _loc(e["loc"]) or "(root)", e["msg"])
