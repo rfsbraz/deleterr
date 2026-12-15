@@ -70,11 +70,11 @@ def test_free_up_still_runs_the_on_demand_cleaner(cli):
     cli.fakes["Deleterr"].assert_not_called()
 
 
-def test_dry_run_alone_is_still_ignored(cli):
+def test_dry_run_alone_forces_dry_run_in_a_normal_run(cli):
     cli("--dry-run")
 
     cli.fakes["Deleterr"].assert_called_once()
-    assert "dry_run" not in cli.fakes["config"].settings
+    assert cli.fakes["config"].settings["dry_run"] is True
 
 
 def test_json_flag_alone_changes_nothing(cli):
