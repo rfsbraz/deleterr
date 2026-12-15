@@ -1,0 +1,168 @@
+# encoding: utf-8
+"""deleterr --validate: check a config file and the services it points at.
+
+Read only. It never builds a Deleterr run, so nothing can be deleted, tagged or
+changed. Errors come back by field path so a person or an agent can fix them.
+"""
+
+import copy
+import json
+from dataclasses import asdict, dataclass
+
+import yaml
+from pydantic import ValidationError
+
+from app import logger
+from app.config import VALIDATION_REQUEST_TIMEOUT_SECONDS, Config, load_yaml
+from app.modules.plex import PlexMediaServer
+from app.modules.radarr import DRadarr
+from app.modules.sonarr import DSonarr
+from app.modules.tautulli import Tautulli
+from app.schema import DeleterrConfig, find_unknown_keys
+
+
+@dataclass
+class Issue:
+    stage: str  # file, schema, rules or connection
+    path: str
+    message: str
+
+
+class _RuleFailure(Exception):
+    pass
+
+
+class _RuleChecker(Config):
+    """The startup rules, raising instead of waiting forever on the first failure."""
+
+    def log_and_exit(self, msg):
+        raise _RuleFailure(msg)
+
+
+GLOBAL_RULES = ("validate_notifications",)
+
+# The per-library rules that need no network. Tag and profile names are checked by --inventory.
+LIBRARY_RULES = (
+    "validate_library_connections",
+    "validate_disk_size_threshold",
+    "validate_action_mode",
+    "validate_watch_status",
+    "validate_sort_configuration",
+    "validate_settings_for_instance",
+    "validate_justwatch_exclusions",
+    "validate_seerr_exclusions",
+    "validate_leaving_soon",
+)
+
+
+def read_settings(path):
+    """Return (settings, issues). Never hangs or exits, unlike load_config."""
+    try:
+        with open(path, "r", encoding="utf8") as stream:
+            settings = load_yaml(stream).settings
+    except FileNotFoundError:
+        return None, [Issue("file", path, "Configuration file not found")]
+    except yaml.YAMLError as err:
+        return None, [Issue("file", path, f"YAML parsing error: {err}")]
+    except ValueError as err:
+        return None, [Issue("file", path, str(err))]
+    if not isinstance(settings, dict):
+        return None, [Issue("file", path, "The file must contain a mapping of settings at the top level")]
+    return settings, []
+
+
+def _loc(parts):
+    path = ""
+    for part in parts:
+        path += f"[{part}]" if isinstance(part, int) else (f".{part}" if path else str(part))
+    return path
+
+
+def check_schema(settings):
+    issues = []
+    try:
+        DeleterrConfig.model_validate(settings)
+    except ValidationError as err:
+        issues += [Issue("schema", _loc(e["loc"]) or "(root)", e["msg"]) for e in err.errors()]
+    issues += [Issue("schema", key.path, key.message()) for key in find_unknown_keys(settings)]
+    return issues
+
+
+def check_rules(settings):
+    checker = _RuleChecker(copy.deepcopy(settings))
+    checker._normalize_seerr_config()
+    calls = [("", name, ()) for name in GLOBAL_RULES]
+    for index, library in enumerate(checker.settings.get("libraries", [])):
+        calls += [(f"libraries[{index}]", name, (library,)) for name in LIBRARY_RULES]
+
+    issues = []
+    for path, name, args in calls:
+        try:
+            getattr(checker, name)(*args)
+        except _RuleFailure as err:
+            issues.append(Issue("rules", path or name.removeprefix("validate_"), str(err)))
+        except (KeyError, TypeError, AttributeError) as err:
+            issues.append(Issue("rules", path, f"{name} could not read the config: {err!r}"))
+    return issues
+
+
+def _secrets(settings):
+    return list(logger.configured_secrets(settings))
+
+
+def _probe(path, secrets, check):
+    try:
+        check()
+    except Exception as err:
+        return Issue("connection", path, logger.redact_secrets(f"{type(err).__name__}: {err}", secrets))
+    return None
+
+
+def check_connections(settings):
+    """Return (checked paths, issues). Only reads from each service."""
+    secrets = _secrets(settings)
+    ssl_verify = settings.get("ssl_verify", False)
+    probes = [("plex", lambda: PlexMediaServer(
+        settings["plex"]["url"], settings["plex"]["token"],
+        ssl_verify=ssl_verify, timeout=VALIDATION_REQUEST_TIMEOUT_SECONDS,
+    ))]
+    if settings.get("tautulli"):
+        tautulli = settings["tautulli"]
+        probes.append(("tautulli", lambda: Tautulli(tautulli["url"], tautulli["api_key"], ssl_verify=ssl_verify).test_connection()))
+    for key, client in (("radarr", DRadarr), ("sonarr", DSonarr)):
+        for index, item in enumerate(settings.get(key) or []):
+            probes.append((
+                f"{key}[{index}]",
+                lambda client=client, item=item: client(item["name"], item["url"], item["api_key"]).instance.get_health(),
+            ))
+
+    issues = [issue for path, check in probes if (issue := _probe(path, secrets, check))]
+    return [path for path, _ in probes], issues
+
+
+def validate(path):
+    settings, issues = read_settings(path)
+    checked = []
+    if settings is not None:
+        issues += check_schema(settings)
+        if not issues:
+            issues += check_rules(settings)
+        if not issues:
+            checked, connection_issues = check_connections(settings)
+            issues += connection_issues
+    return {"ok": not issues, "config": path, "checked": checked, "errors": [asdict(i) for i in issues]}
+
+
+def run_validate(path, as_json=False):
+    """Print the result and return the exit code: 0 when the config is valid, 1 otherwise."""
+    result = validate(path)
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        for error in result["errors"]:
+            print(f"ERROR [{error['stage']}] {error['path']}: {error['message']}")
+        for name in result["checked"]:
+            if not any(e["path"] == name for e in result["errors"]):
+                print(f"OK {name} is reachable")
+        print("Configuration is valid" if result["ok"] else f"{len(result['errors'])} problem(s) found")
+    return 0 if result["ok"] else 1

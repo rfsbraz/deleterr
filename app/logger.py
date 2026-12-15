@@ -124,6 +124,16 @@ def init_logger(console=False, log_dir=False, verbose=False):
         setup_console_logger()
 
 
+def route_console_to_stderr():
+    """Send all console logging to stderr, so stdout carries only a command's output."""
+    for handler in list(logger.handlers):
+        stream = getattr(handler, "stream", None)
+        if stream is sys.stdout:
+            logger.removeHandler(handler)
+        elif stream is sys.stderr:
+            handler.setLevel(logging.DEBUG)
+
+
 def remove_old_handlers():
     # Close and remove old handlers. This is required to reinit the loggers
     # at runtime

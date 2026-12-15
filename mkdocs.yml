@@ -69,4 +69,5 @@ nav:
     - Seerr / Overseerr: integrations/overseerr.md
     - Tracearr: integrations/tracearr.md
   - Operations:
+    - Command Line: cli.md
     - Troubleshooting: troubleshooting.md

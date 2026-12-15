@@ -1,0 +1,231 @@
+"""deleterr --validate (#431). Plex, Tautulli, Radarr and Sonarr are all faked."""
+
+import json
+import sys
+from unittest.mock import MagicMock
+
+import pytest
+import yaml
+
+from app import deleterr, validate
+
+PLEX_TOKEN = "plex-token-fiction"
+RADARR_KEY = "radarr-key-fiction"
+
+
+def valid_settings():
+    return {
+        "plex": {"url": "http://plex.invalid:32400", "token": PLEX_TOKEN},
+        "tautulli": {"url": "http://tautulli.invalid:8181", "api_key": "tautulli-key-fiction"},
+        "radarr": [{"name": "Radarr Test", "url": "http://radarr.invalid:7878", "api_key": RADARR_KEY}],
+        "sonarr": [{"name": "Sonarr Test", "url": "http://sonarr.invalid:8989", "api_key": "sonarr-key-fiction"}],
+        "libraries": [
+            {
+                "name": "Films",
+                "radarr": "Radarr Test",
+                "action_mode": "delete",
+                "last_watched_threshold": 365,
+                "added_at_threshold": 90,
+            },
+            {"name": "Series", "sonarr": "Sonarr Test", "action_mode": "delete", "last_watched_threshold": 200},
+        ],
+    }
+
+
+def write_config(tmp_path, settings):
+    path = tmp_path / "settings.yaml"
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    return str(path)
+
+
+class FakeService:
+    """Stands in for one service. Only read-only calls are allowed, anything else fails the test."""
+
+    READ_ONLY = {"get_health", "test_connection"}
+
+    def __init__(self, kind, calls, error=None):
+        self.kind, self.calls, self.error = kind, calls, error
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((self.kind, "connect"))
+        if self.error and self.kind == "plex":
+            raise self.error
+        return self
+
+    @property
+    def instance(self):
+        return self
+
+    def __getattr__(self, name):
+        if name not in self.READ_ONLY:
+            raise AssertionError(f"{self.kind}.{name} is not a read only call")
+
+        def call():
+            self.calls.append((self.kind, name))
+            if self.error:
+                raise self.error
+
+        return call
+
+
+@pytest.fixture
+def services(monkeypatch):
+    calls = []
+
+    def install(**errors):
+        for attr, kind in (("PlexMediaServer", "plex"), ("Tautulli", "tautulli"), ("DRadarr", "radarr"), ("DSonarr", "sonarr")):
+            monkeypatch.setattr(validate, attr, FakeService(kind, calls, errors.get(kind)))
+
+    install()
+    install.calls = calls
+    return install
+
+
+def paths(result):
+    return {e["path"] for e in result["errors"]}
+
+
+def test_valid_config_passes_and_checks_every_service(tmp_path, services):
+    result = validate.validate(write_config(tmp_path, valid_settings()))
+
+    assert result["ok"] is True
+    assert result["errors"] == []
+    assert result["checked"] == ["plex", "tautulli", "radarr[0]", "sonarr[0]"]
+
+
+def test_schema_errors_are_reported_by_field_path(tmp_path, services):
+    settings = valid_settings()
+    del settings["plex"]["url"]
+    settings["libraries"][1]["last_watched_threshold"] = "a year"
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    assert {"plex.url", "libraries[1].last_watched_threshold"} <= paths(result)
+    assert {e["stage"] for e in result["errors"]} == {"schema"}
+
+
+def test_services_are_not_contacted_when_the_config_is_invalid(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0]["last_watched_threshold"] = "a year"
+
+    validate.validate(write_config(tmp_path, settings))
+
+    assert services.calls == []
+
+
+def test_unknown_key_is_reported_with_a_suggestion(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0]["last_watched_treshold"] = 100
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    [error] = result["errors"]
+    assert error["path"] == "libraries[0].last_watched_treshold"
+    assert "last_watched_threshold" in error["message"]
+
+
+def test_startup_rules_are_reported_with_the_library_path(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][1]["sonarr"] = "Sonarr Missing"
+    settings["libraries"][0]["leaving_soon"] = {"duration": "soon"}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert paths(result) == {"libraries[0]", "libraries[1]"}
+    assert any("Sonarr Missing" in e["message"] for e in result["errors"])
+
+
+@pytest.mark.parametrize(
+    "failing, path",
+    [("plex", "plex"), ("tautulli", "tautulli"), ("radarr", "radarr[0]"), ("sonarr", "sonarr[0]")],
+)
+def test_unreachable_service_is_reported_by_path(tmp_path, services, failing, path):
+    services(**{failing: ConnectionError("connection refused")})
+
+    result = validate.validate(write_config(tmp_path, valid_settings()))
+
+    assert result["ok"] is False
+    [error] = result["errors"]
+    assert (error["stage"], error["path"]) == ("connection", path)
+    assert "connection refused" in error["message"]
+
+
+def test_connection_errors_never_contain_secrets(tmp_path, services):
+    services(plex=ConnectionError(f"GET http://plex.invalid:32400/?X-Plex-Token={PLEX_TOKEN} failed, key {RADARR_KEY}"))
+
+    result = validate.validate(write_config(tmp_path, valid_settings()))
+
+    assert PLEX_TOKEN not in json.dumps(result)
+    assert RADARR_KEY not in json.dumps(result)
+
+
+def test_file_problems_are_errors_not_hangs(tmp_path, monkeypatch):
+    monkeypatch.delenv("DELETERR_TEST_MISSING", raising=False)
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("plex: [unclosed", encoding="utf-8")
+    missing_env = tmp_path / "env.yaml"
+    missing_env.write_text("plex:\n  token: !env DELETERR_TEST_MISSING\n", encoding="utf-8")
+    not_a_mapping = tmp_path / "list.yaml"
+    not_a_mapping.write_text("- one\n", encoding="utf-8")
+
+    for path in (str(tmp_path / "nope.yaml"), str(bad_yaml), str(missing_env), str(not_a_mapping)):
+        result = validate.validate(path)
+        assert result["ok"] is False
+        assert result["errors"][0]["stage"] == "file"
+
+
+def test_json_output_is_one_document_and_exit_code_follows_result(tmp_path, services, capsys):
+    good = write_config(tmp_path, valid_settings())
+
+    assert validate.run_validate(good, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+    services(radarr=ConnectionError("down"))
+    assert validate.run_validate(good, as_json=True) == 1
+    assert json.loads(capsys.readouterr().out)["errors"][0]["path"] == "radarr[0]"
+
+
+def test_text_output_lists_path_and_message(tmp_path, services, capsys):
+    services(sonarr=ConnectionError("down"))
+
+    assert validate.run_validate(write_config(tmp_path, valid_settings())) == 1
+
+    out = capsys.readouterr().out
+    assert "ERROR [connection] sonarr[0]: ConnectionError: down" in out
+    assert "OK plex is reachable" in out
+
+
+class TestNeverDeletes:
+    """--validate only reads. The fakes fail on any other call, and no run object is ever built."""
+
+    def run_main(self, monkeypatch, tmp_path, *flags):
+        monkeypatch.setattr(sys, "argv", ["deleterr", "--config", write_config(tmp_path, valid_settings()), *flags])
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr(deleterr.logger, "route_console_to_stderr", MagicMock())
+        for name in ("Deleterr", "DeleterrScheduler", "acquire_instance_lock", "load_config"):
+            monkeypatch.setattr(deleterr, name, MagicMock(side_effect=AssertionError(f"{name} must not run")), raising=False)
+        monkeypatch.setattr("app.on_demand.OnDemandCleaner", MagicMock(side_effect=AssertionError("free-up must not run")))
+        with pytest.raises(SystemExit) as exit_info:
+            deleterr.main()
+        return exit_info.value.code
+
+    def test_validate_makes_only_read_only_calls(self, monkeypatch, tmp_path, services):
+        assert self.run_main(monkeypatch, tmp_path, "--validate") == 0
+
+        names = {name for _, name in services.calls}
+        assert names <= {"connect", "get_health", "test_connection"}
+        assert not any(word in name for _, name in services.calls for word in ("del", "upd", "add", "set"))
+
+    def test_validate_with_dry_run_off_and_free_up_still_only_validates(self, monkeypatch, tmp_path, services):
+        assert self.run_main(monkeypatch, tmp_path, "--validate", "--free-up", "1TB", "--run-once") == 0
+
+    def test_validate_json_routes_logs_to_stderr(self, monkeypatch, tmp_path, services):
+        self.run_main(monkeypatch, tmp_path, "--validate", "--json")
+
+        deleterr.logger.route_console_to_stderr.assert_called_once()
+
+    def test_validate_without_json_keeps_console_logging(self, monkeypatch, tmp_path, services):
+        self.run_main(monkeypatch, tmp_path, "--validate")
+
+        deleterr.logger.route_console_to_stderr.assert_not_called()

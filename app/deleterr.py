@@ -1439,28 +1439,10 @@ def get_version():
         return "unknown"
 
 
-def main():
-    """
-    Deleterr application entry point. Parses arguments, configs and
-    initializes the application.
-
-    Supports two modes:
-    1. Scheduler mode (default): Runs as a long-lived daemon with built-in scheduling.
-    2. Single run: Runs once and exits. For external schedulers (Ofelia, cron),
-       set `scheduler.enabled: false` or use the --run-once flag.
-    """
-
-    locale.setlocale(locale.LC_ALL, "")
-
-    log_level = os.environ.get("LOG_LEVEL", "info").upper()
-    logger.init_logger(
-        console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
+def build_parser(add_help=True):
+    parser = argparse.ArgumentParser(
+        description="Deleterr - Automated media cleanup for Plex", add_help=add_help
     )
-
-    logger.info(f"Running version {get_version()}")
-    logger.info(f"Log level set to {log_level}")
-
-    parser = argparse.ArgumentParser(description="Deleterr - Automated media cleanup for Plex")
     parser.add_argument(
         "--config",
         "--c",
@@ -1503,8 +1485,54 @@ def main():
         action="store_true",
         help="With --free-up, preview what would be deleted without deleting anything",
     )
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help=(
+            "Check the config file against the schema, then check that Plex, Tautulli, "
+            "Radarr and Sonarr answer, and exit. Read only. Exits 1 when something is wrong."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="With --validate, print the result as JSON on stdout (logs go to stderr)",
+    )
+    return parser
 
-    args, unknown = parser.parse_known_args()
+
+def main():
+    """
+    Deleterr application entry point. Parses arguments, configs and
+    initializes the application.
+
+    Supports two modes:
+    1. Scheduler mode (default): Runs as a long-lived daemon with built-in scheduling.
+    2. Single run: Runs once and exits. For external schedulers (Ofelia, cron),
+       set `scheduler.enabled: false` or use the --run-once flag.
+    """
+
+    locale.setlocale(locale.LC_ALL, "")
+
+    early, _ = build_parser(add_help=False).parse_known_args()
+
+    log_level = os.environ.get("LOG_LEVEL", "info").upper()
+    logger.init_logger(
+        console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
+    )
+    if early.json and early.validate:
+        logger.route_console_to_stderr()
+
+    logger.info(f"Running version {get_version()}")
+    logger.info(f"Log level set to {log_level}")
+
+    args, unknown = build_parser().parse_known_args()
+
+    # Read only: never loads a run, so it cannot delete anything.
+    if args.validate:
+        from app.validate import run_validate
+
+        sys.exit(run_validate(args.config, as_json=args.json))
 
     config = load_config(args.config)
     config.validate()
