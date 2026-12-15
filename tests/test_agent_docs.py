@@ -384,3 +384,13 @@ def test_the_cap_and_two_week_recipes_say_which_setting_sets_a_leaving_soon_batc
 
     assert "ordinary cleanup" in cap and "batch_size" in cap
     assert "batch_size" in two_weeks and "preview_next" in two_weeks
+
+
+def test_the_draft_starts_from_the_existing_file_and_keeps_every_safeguard():
+    step = skill_step(3)
+
+    assert "existing settings.yaml" in step and "full private draft" in step
+    assert "exclude" in step and "Seerr" in step and "thresholds" in step
+    assert "only what the user asked" in step
+    guide = next(line for line in AGENTS.read_text(encoding="utf-8").splitlines() if line.startswith("3."))
+    assert "existing" in guide and "exclusion" in guide and "did not ask" in guide
