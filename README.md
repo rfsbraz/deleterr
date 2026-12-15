@@ -252,6 +252,16 @@ libraries:
 
 It also applies to `--free-up`, which deletes a whole collection or skips it. See [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/) for batch sizes, Leaving Soon and `--free-up` behaviour.
 
+## Let Your AI Agent Write the Config
+
+Describe what you want deleted in plain words and let your agent write the `settings.yaml`. The `deleterr-config` [agent skill](skills/deleterr-config/SKILL.md) lists your real libraries, tags and profiles with `--inventory`, drafts the config, checks it with `--validate`, runs a dry-run report and shows you the list. It keeps `dry_run: true` until you say otherwise.
+
+```text
+Install the deleterr-config skill from https://github.com/rfsbraz/deleterr/tree/main/skills/deleterr-config
+```
+
+Other installs, the [recipes](https://rfsbraz.github.io/deleterr/recipes) and the rest are in the [agent guide](https://rfsbraz.github.io/deleterr/agents).
+
 ## Configuration
 
 Deleterr is configured via a YAML file. An example configuration file, `settings.example.yaml`, is provided. Copy this file to `settings.yaml` and adjust the settings as needed.

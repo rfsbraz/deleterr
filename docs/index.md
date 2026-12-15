@@ -14,6 +14,8 @@ Deleterr identifies and deletes media files based on user-specified criteria. Se
 - [Getting Started](getting-started.md) - Docker setup and first run
 - [Configuration Reference](CONFIGURATION.md) - All settings explained
 - [Templates](templates.md) - Copy-paste ready configurations
+- [Recipes](recipes.md) - Plain-English conditions with their YAML
+- [Use with AI Agents](agents.md) - Let your agent write and check the config
 - [Exclusions](features/exclusions.md) - Protect content from deletion
 - [Integrations](integrations/trakt.md) - Trakt, MDBList, JustWatch, Seerr
 

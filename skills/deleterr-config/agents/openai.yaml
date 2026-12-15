@@ -1,0 +1,4 @@
+interface:
+  display_name: "Write a Deleterr Config"
+  short_description: "Turn plain-language deletion rules into a checked settings.yaml"
+  default_prompt: "Use $deleterr-config to write my Deleterr settings.yaml from what I describe, validate it, and show me what a dry run would delete."

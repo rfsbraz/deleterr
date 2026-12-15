@@ -54,6 +54,8 @@ nav:
     - Installation: getting-started.md
     - Configuration Reference: CONFIGURATION.md
   - Templates: templates.md
+  - Recipes: recipes.md
+  - Use with AI Agents: agents.md
   - Features:
     - Leaving Soon: features/leaving-soon.md
     - Notifications: features/notifications.md

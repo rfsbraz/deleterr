@@ -109,16 +109,16 @@ deleterr --dry-run --report-json /tmp/report.json --config settings.yaml
 deleterr --dry-run --report-json - --config settings.yaml
 ```
 
-Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. The path must be writable, and it is checked before the scan starts. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
+Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. With Docker use `-`, since a file written inside the container goes away with it. The path must be writable, and it is checked before the scan starts. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
 
-A report run never deletes or tags anything, does not take the instance lock and does not send notifications. The normal dry-run log output is unchanged, and the report is built only when you ask for it. It exits with `1` if a library failed or the config has problems, and with `0` otherwise.
+A report run never deletes or tags anything, does not take the instance lock and does not send notifications. It still writes its usual log files to `/config/logs`, even when the JSON goes to stdout, so that folder must be writable. `--validate` and `--inventory` write no log files and work with a read only `/config`. The normal dry-run log output is unchanged, and the report is built only when you ask for it. It exits with `1` if a library failed or the config has problems, and with `0` otherwise.
 
 For every library the report has:
 
 | Field | Meaning |
 | --- | --- |
 | `would_delete` | Titles this run would delete, with their size and `matched`, the conditions that made them candidates. |
-| `next_up` | The preview: titles that would go next. With `leaving_soon` set, these are the titles that would be tagged. |
+| `next_up` | The preview: titles that would go next. With `leaving_soon` set, it holds the titles already tagged and waiting plus the ones that would be newly tagged. |
 | `kept` | Titles the rules left alone, with the `rule` that did it. `kind` is `exclusion` for `exclude.*` rules and `condition` for the others. |
 | `notes` | Library level remarks, for example that `disk_size_threshold` skipped the library, or that evaluation stopped once the action and preview limits were filled. Titles after that point are not checked, so they are not in `kept`. |
 | `leaving_soon` | `true` when the library uses Leaving Soon. |
