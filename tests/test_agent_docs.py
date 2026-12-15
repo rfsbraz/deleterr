@@ -165,3 +165,87 @@ def test_skill_step_two_says_inventory_needs_a_file_with_connections_already_con
 
     assert "already has" in step and "connection" in step
     assert "file or environment" in step
+
+
+# Copilot review round on #440. Each test pins one thing the docs and the skill must say.
+AGENTS = DOCS / "agents.md"
+
+
+def skill_step(number):
+    return next(line for line in SKILL.read_text(encoding="utf-8").splitlines() if line.startswith(f"{number}."))
+
+
+def test_skill_and_agents_check_the_flags_exist_before_running_anything():
+    # Older builds ignore a flag they do not know and start a normal cleanup.
+    for text in (SKILL.read_text(encoding="utf-8"), AGENTS.read_text(encoding="utf-8")):
+        assert "--help" in text and "normal cleanup" in text
+        assert all(flag in text for flag in ("--inventory", "--validate", "--report-json"))
+
+
+def test_skill_tells_docker_users_that_config_is_a_container_path():
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert "path inside the container" in text and "./config:/config" in text
+
+
+def test_skill_bootstrap_file_has_dry_run_true():
+    step = skill_step(2)
+
+    assert "dry_run: true" in step and "only those sections" in step
+
+
+def test_skill_reruns_inventory_on_the_draft_and_after_each_edit():
+    assert "--inventory --json" in skill_step(4)
+    assert "inventory" in skill_step(7)
+
+
+def test_skill_does_not_leave_a_backup_beside_a_file_with_credentials():
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert "settings.yaml.bak" not in text
+    step = skill_step(3)
+    assert "back up" in step and "outside" in step and "Docker build context" in step
+
+
+def test_skill_asks_the_user_to_stop_a_live_scheduler_first():
+    text = SKILL.read_text(encoding="utf-8")
+    rules = text.split("## Hard rules")[1].split("## Run the commands")[0]
+
+    assert "dry_run: false" in rules and "stop" in rules and "does not stop a running" in rules
+
+
+def test_skill_only_calls_the_draft_checked_after_a_clean_report():
+    step = skill_step(5)
+
+    assert "exit code" in step and "failed_libraries" in step
+
+
+def test_skill_shows_the_notes_so_an_empty_list_is_not_read_as_a_full_scan():
+    step = skill_step(6)
+
+    assert "notes" in step and "skipped" in step
+
+
+def test_going_live_guidance_separates_the_built_in_scheduler_from_an_external_one():
+    for text in (skill_step(8), AGENTS.read_text(encoding="utf-8")):
+        assert "external scheduler" in text and ("Ofelia" in text or "cron" in text)
+
+
+def test_the_report_writes_log_files_so_the_log_folder_must_be_writable():
+    skill = SKILL.read_text(encoding="utf-8")
+    for text in (skill, AGENTS.read_text(encoding="utf-8"), (DOCS / "cli.md").read_text(encoding="utf-8")):
+        assert "/config/logs" in text and "writable" in text
+
+
+def test_llms_txt_gives_the_full_command_forms():
+    text = (DOCS / "llms.txt").read_text(encoding="utf-8")
+
+    for form in ("deleterr --inventory --json", "deleterr --validate --json", "deleterr --dry-run --report-json -"):
+        assert form in text
+    assert "--json" in text and "only" in text
+
+
+def test_recipes_say_not_to_add_a_second_libraries_key():
+    intro = (DOCS / "recipes.md").read_text(encoding="utf-8").split("---")[0]
+
+    assert "second `libraries:`" in intro

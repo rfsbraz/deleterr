@@ -1,6 +1,6 @@
 # Recipes
 
-Plain-English conditions paired with the YAML that does them. Each block is a piece of a `settings.yaml`: merge it into your file next to the connection sections (`plex`, `tautulli`, `radarr`, `sonarr`). The blocks are checked against the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and the startup rules by the test suite.
+Plain-English conditions paired with the YAML that does them. Each block is a piece of a `settings.yaml`: merge it into your file next to the connection sections (`plex`, `tautulli`, `radarr`, `sonarr`). Do not add a second `libraries:` key, since Deleterr loads only the last one. Copy the rule fields into the matching library entry, or append a new entry to your existing `libraries:` list. The blocks are checked against the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and the startup rules by the test suite.
 
 Replace `Radarr`, `Sonarr` and the library names with yours. `deleterr --inventory` lists the real ones, see the [command line guide](cli.md). Keep `dry_run: true` until a [dry-run report](cli.md#dry-run-report) shows what you expect.
 
