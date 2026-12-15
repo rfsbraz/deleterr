@@ -2,10 +2,10 @@
 
 Besides running cleanups, Deleterr has read only commands for checking a setup. They are meant for people and for AI agents that write a `settings.yaml` for you.
 
-All of them take `--config` (default `/config/settings.yaml`). In Docker, run them in a throwaway container:
+All of them take `--config` (default `/config/settings.yaml`). In Docker, run them in a throwaway container. The image's default command is `deleterr`, so name it after the service. Add `-T` when you want to read `--json` output:
 
 ```bash
-docker compose run --rm deleterr --validate
+docker compose run --rm -T deleterr deleterr --validate
 ```
 
 ---
