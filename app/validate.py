@@ -7,6 +7,7 @@ changed. Errors come back by field path so a person or an agent can fix them.
 
 import copy
 import json
+import re
 from dataclasses import asdict, dataclass
 from typing import Callable
 
@@ -143,7 +144,7 @@ class Break:
 
 def _leaving_soon(library):
     leaving_soon = library.get("leaving_soon")
-    return leaving_soon if isinstance(leaving_soon, dict) else None
+    return leaving_soon if isinstance(leaving_soon, dict) and leaving_soon else None
 
 
 def _batch_size_set(library):
@@ -155,6 +156,10 @@ def _sliced(library, *earlier):
     return _leaving_soon(library) is not None and not library.get("keep_collections_together") and not any(
         (_batch_size_set(library) if name == "batch_size" else library.get(name) is not None) for name in earlier
     )
+
+
+def _plain_digits(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
 SLICE = "it is used as a slice bound, which raises a TypeError"
@@ -180,6 +185,8 @@ KNOWN_BREAKS = (
     Break("ssl_verify", "text", "requests reads it as a CA bundle path, so every https call fails with an invalid path",
           lambda lib, v: bool(v)),
     Break("action_delay", "text", "the run raises a TypeError when it waits between actions"),
+    Break("email.smtp_port", "text", "smtplib cannot resolve the padded text as a port, so no email is sent",
+          lambda lib, v: not _plain_digits(v)),
 )
 
 # Fields whose consumer only tests the value for truthiness, so "false" acts as true and 0 as false.
@@ -265,7 +272,7 @@ def _findings(settings):
         path, where = _field(e["loc"]), _loc(e["loc"])
         if broken := _known_break(settings, e):
             errors.append(Issue("schema", where, _not_the_type(e, f"{broken.effect}. Write it as {EXPECTED.get(e['type'], 'the right type')} without quotes")))
-        elif _kind(e["input"]) == "text" and any(_ends_with(path, f) for f in TEXT_IS_FINE):
+        elif _plain_digits(e["input"]) and any(_ends_with(path, f) for f in TEXT_IS_FINE):
             continue
         elif path in WARN_ONLY:
             warnings.append(Issue("schema", where, _read_as(e, path)))
@@ -285,6 +292,62 @@ def schema_warnings(settings):
     return _findings(settings)[1]
 
 
+# The field each startup rule is about, by a phrase in its message. {q} is the quoted setting the message names.
+RULE_FIELDS = {
+    "validate_notifications": [("min_deletions_to_notify", "notifications.min_deletions_to_notify"), ("webhook method", "notifications.webhook.method")],
+    "validate_library_connections": [("Sonarr '", "sonarr"), ("Radarr '", "radarr")],
+    "validate_disk_size_threshold": [("", "disk_size_threshold")],
+    "validate_action_mode": [("Invalid action_mode", "action_mode"), ("can only be set", "{q}")],
+    "validate_watch_status": [("Invalid watch_status", "watch_status"), ("", "apply_last_watch_threshold_to_collections")],
+    "validate_sort_configuration": [("sort field", "sort.field"), ("sort order", "sort.order")],
+    "validate_settings_for_instance": [("", "{q}")],
+    "validate_justwatch_exclusions": [("mutually exclusive", "exclude.justwatch"), ("'country'", "exclude.justwatch.country"), ("must be a list", "exclude.justwatch.{q}")],
+    "validate_seerr_exclusions": [
+        ("require a global", "exclude.seerr"), ("Invalid Seerr exclusion mode", "exclude.seerr.mode"),
+        ("Invalid Seerr request_status", "exclude.seerr.request_status"), ("must be", "exclude.seerr.{q}"),
+    ],
+    "validate_leaving_soon": [("", "leaving_soon.duration")],
+    "validate_radarr_exclusions": [("", "exclude.radarr")],
+    "validate_sonarr_exclusions": [("Invalid Sonarr status", "exclude.sonarr.status"), ("", "exclude.sonarr")],
+}
+
+
+def _rule_path(base, name, message):
+    """The path of the field a rule is about, or the library when the message does not say."""
+    for phrase, field in RULE_FIELDS.get(name, ()):
+        if phrase in message:
+            quoted = re.search(r"'([^']+)'(?= (?:must|can only))", message)
+            field = field.replace("{q}", quoted.group(1) if quoted else "")
+            return f"{base}.{field}" if base else field
+    return base or name.removeprefix("validate_")
+
+
+def _scheduler_issues(settings):
+    """A schedule or timezone that startup rejects. It uses the scheduler's own parser, without building a scheduler."""
+    section = settings.get("scheduler")
+    if not isinstance(section, dict) or not section.get("enabled", True):
+        return []
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app import scheduler
+
+    def parse(timezone):
+        config = {**section, "timezone": timezone}
+        with patch.object(scheduler.logger, "info"):
+            scheduler.DeleterrScheduler._parse_schedule(SimpleNamespace(scheduler_config=config), section.get("schedule", "weekly"))
+
+    try:
+        parse("UTC")
+    except Exception as err:
+        return [Issue("rules", "scheduler.schedule", f"Invalid schedule {section.get('schedule')!r}: {err}")]
+    try:
+        parse(section.get("timezone", "UTC"))
+    except Exception as err:
+        return [Issue("rules", "scheduler.timezone", f"Invalid timezone {section.get('timezone')!r}: {err}")]
+    return []
+
+
 def check_rules(settings):
     checker = _RuleChecker(copy.deepcopy(settings))
     checker._normalize_seerr_config()
@@ -299,10 +362,13 @@ def check_rules(settings):
         try:
             getattr(target, name)(*args)
         except _RuleFailure as err:
-            issues.append(Issue("rules", path or name.removeprefix("validate_"), str(err)))
+            issues.append(Issue("rules", _rule_path(path, name, str(err)), str(err)))
+        except OverflowError as err:
+            duration = (args[0].get("leaving_soon") or {}).get("duration") if args else None
+            issues.append(Issue("rules", _rule_path(path, name, ""), f"Invalid leaving_soon duration {duration!r}: too large ({err})"))
         except (KeyError, TypeError, AttributeError) as err:
             issues.append(Issue("rules", path, f"{name} could not read the config: {err!r}"))
-    return issues
+    return issues + _scheduler_issues(settings)
 
 
 def _secrets(settings):
