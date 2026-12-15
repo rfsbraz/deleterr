@@ -93,6 +93,8 @@ libraries:
     keep_collections_together: true
 ```
 
+Plex has no franchise data, so this works on Plex collections. It only protects a franchise when all of its films are in the same Plex collection. A film that is in no collection, or in a different one, is treated on its own.
+
 See [Keep Collections Together](features/collections.md).
 
 ### "If anyone watched any film of a franchise lately, keep the whole franchise"
@@ -105,6 +107,8 @@ libraries:
     last_watched_threshold: 180
     apply_last_watch_threshold_to_collections: true
 ```
+
+Plex has no franchise data, so this works on Plex collections. It only covers a franchise when all of its films are in the same Plex collection. A film outside that collection is judged on its own.
 
 This cannot be combined with `watch_status`.
 

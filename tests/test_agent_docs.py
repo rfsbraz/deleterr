@@ -141,3 +141,11 @@ def test_skill_report_command_writes_to_stdout_only():
 
     assert "--report-json -" in text
     assert "report.json" not in text
+
+
+def test_franchise_recipes_say_they_depend_on_a_shared_plex_collection():
+    text = (DOCS / "recipes.md").read_text(encoding="utf-8")
+
+    for heading in ("Never split a film series", "If anyone watched any film of a franchise"):
+        section = text.split(heading, 1)[1].split("###", 1)[0].split("---", 1)[0]
+        assert "same Plex collection" in section, heading
