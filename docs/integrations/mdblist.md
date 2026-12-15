@@ -87,6 +87,24 @@ libraries:
           - "https://mdblist.com/lists/garycrawfordgc/top-rated-tv"
 ```
 
+## With Leaving Soon
+
+`exclude.mdblist` applies to [Leaving Soon](../features/leaving-soon.md) the same way as to normal deletion. A title on a list is never tagged, previewed or deleted.
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    last_watched_threshold: 90
+    exclude:
+      mdblist:
+        lists:
+          - "https://mdblist.com/lists/linaspuransen/top-250-movies"
+    leaving_soon:
+      collection:
+        name: "Leaving Soon"
+```
+
 ## Tips
 
 - MDBList is a good alternative to Trakt if you already use MDBList lists to manage your Radarr/Sonarr imports.
