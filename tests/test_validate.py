@@ -270,6 +270,33 @@ def test_a_secret_reused_in_another_field_is_never_echoed(tmp_path, services):
     assert PLEX_TOKEN not in json.dumps(result)
 
 
+def test_a_secret_used_as_a_top_level_key_is_redacted_in_the_path(tmp_path, services, capsys):
+    settings = valid_settings()
+    settings[PLEX_TOKEN] = 1
+    path = write_config(tmp_path, settings)
+
+    result = validate.validate(path)
+
+    assert result["ok"] is False
+    assert PLEX_TOKEN not in json.dumps(result)
+    assert validate.run_validate(path) == 1
+    assert PLEX_TOKEN not in capsys.readouterr().out
+
+
+def test_a_secret_the_duration_parser_lowercases_is_still_redacted(tmp_path, services):
+    # The parser echoes the value lowercased, so an exact match on the secret misses it.
+    secret = "Mixed-Case-Token-FICTION"
+    settings = valid_settings()
+    settings["plex"]["token"] = secret
+    settings["libraries"][0]["leaving_soon"] = {"duration": secret}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    assert any("Invalid duration" in e["message"] for e in result["errors"])
+    assert secret.lower() not in json.dumps(result).lower()
+
+
 def test_preview_next_zero_is_accepted_with_leaving_soon_like_startup_does(tmp_path, services):
     settings = valid_settings()
     settings["libraries"][0].update({"preview_next": 0, "leaving_soon": {"collection": {"name": "Leaving Soon"}}})
