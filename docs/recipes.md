@@ -1,6 +1,6 @@
 # Recipes
 
-Plain-English conditions paired with the YAML that does them. Each block is a piece of a `settings.yaml`: merge it into your file next to the connection sections (`plex`, `tautulli`, `radarr`, `sonarr`). Do not add a second `libraries:` key, since Deleterr loads only the last one. Copy the rule fields into the matching library entry, or append a new entry to your existing `libraries:` list. The blocks are checked against the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and the startup rules by the test suite.
+Plain-English conditions paired with the YAML that does them. Each block is a piece of a `settings.yaml`: merge it into your file next to the connection sections (`plex`, `tautulli`, `tracearr`, `radarr`, `sonarr`). Do not add a second `libraries:` key, since Deleterr loads only the last one. Copy the rule fields into the matching library entry, or append a new entry to your existing `libraries:` list. If the library already has an `exclude:` block, add the recipe's fields to it instead of replacing it, merging the nested fields and lists, and keep your existing thresholds unless the recipe is meant to change them. The blocks are checked against the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and the startup rules by the test suite.
 
 Replace `Radarr`, `Sonarr` and the library names with yours. `deleterr --inventory` lists the real ones, see the [command line guide](cli.md). Run `deleterr --help` first and use it only if it lists `--inventory`: an older build ignores the flag and starts a normal cleanup. Keep `dry_run: true` until a [dry-run report](cli.md#dry-run-report) shows what you expect.
 
@@ -144,7 +144,7 @@ libraries:
 
 ## Pace and safety
 
-### "Only start deleting when the disk has less than 500 GB free"
+### "Only start deleting when the disk has 500 GB or less free"
 
 ```yaml
 libraries:
@@ -157,7 +157,7 @@ libraries:
         threshold: "500GB"
 ```
 
-The path is a root folder as Radarr or Sonarr reports it.
+The path is a root folder as Radarr or Sonarr reports it. `GB` here is 1024 based, so `500GB` is 500 GiB (about 537 decimal GB), and cleanup also starts when free space equals the threshold.
 
 ### "Delete at most five titles per run, biggest first"
 
@@ -172,6 +172,8 @@ libraries:
       field: size
       order: desc
 ```
+
+The cap is per library. With `keep_collections_together`, a collection larger than the cap that comes first is still deleted whole, so do not combine the two if you need a hard cap.
 
 ### "Give viewers two weeks to react before anything is deleted"
 
@@ -188,4 +190,4 @@ libraries:
         name: "Leaving Soon"
 ```
 
-See [Leaving Soon](features/leaving-soon.md).
+Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. See [Leaving Soon](features/leaving-soon.md).

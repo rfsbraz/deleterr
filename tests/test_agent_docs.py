@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from app.deleterr import build_parser
-from app.validate import check_rules, check_schema
+from app.validate import check_rules, check_schema, schema_warnings
 
 ROOT = Path(__file__).parent.parent
 DOCS = ROOT / "docs"
@@ -311,3 +311,55 @@ def test_the_draft_mount_is_a_v_flag_and_env_variables_are_passed_into_the_conta
     for text in (SKILL.read_text(encoding="utf-8"), AGENTS.read_text(encoding="utf-8")):
         assert "-v /path/to/draft:/draft" in text
         assert "!env" in text and "-e NAME" in text and "container" in text
+
+
+RECIPES_TEXT = (DOCS / "recipes.md").read_text(encoding="utf-8")
+
+
+def test_recipes_also_have_no_warnings():
+    for block in RECIPES:
+        settings = {**CONNECTIONS, **yaml.safe_load(block)}
+        assert schema_warnings(settings) == [], block
+
+
+def test_recipes_say_to_merge_an_exclude_block_and_not_replace_it():
+    intro = RECIPES_TEXT.split("---")[0]
+
+    assert "already has an " in intro and "exclude:" in intro and "instead of replacing" in intro
+    assert "tracearr" in intro
+
+
+def test_the_disk_recipe_states_the_real_unit_and_the_inclusive_threshold():
+    assert "500 GiB" in RECIPES_TEXT and "equals the threshold" in RECIPES_TEXT
+
+
+def test_the_cap_recipe_says_the_cap_is_per_library_and_collections_can_exceed_it():
+    assert "per library" in RECIPES_TEXT and "keep_collections_together" in RECIPES_TEXT.split("five titles")[1].split("###")[0]
+
+
+def test_the_two_week_recipe_says_it_adds_a_collection_and_deletes_up_to_an_hour_early():
+    text = RECIPES_TEXT.split("two weeks to react")[1]
+
+    assert "collection in Plex" in text and "an hour early" in text and "sends no message" in text
+
+
+def test_the_skill_keeps_the_tracearr_connection_too():
+    assert SKILL.read_text(encoding="utf-8").count("tracearr") >= 2
+
+
+def test_a_failed_lookup_that_keeps_a_title_is_checked_on_stderr_before_calling_the_draft_checked():
+    for text in (skill_step(5), AGENTS.read_text(encoding="utf-8")):
+        assert "stderr" in text and "JustWatch" in text
+
+
+def test_next_up_is_described_as_waiting_titles_plus_newly_tagged_ones():
+    for text in (SKILL.read_text(encoding="utf-8"), (DOCS / "cli.md").read_text(encoding="utf-8")):
+        assert "already tagged" in text
+
+
+def test_going_live_leaves_the_restart_to_the_user_and_asks_for_a_fresh_report():
+    for text in (skill_step(8), AGENTS.read_text(encoding="utf-8")):
+        assert "resume it themselves" in text or "restart or resume it" in text
+        assert "fresh report" in text and "recreate" in text and "environment" in text
+    assert "only then resume it" not in SKILL.read_text(encoding="utf-8")
+    assert "then resume it." not in AGENTS.read_text(encoding="utf-8")
