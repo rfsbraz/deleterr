@@ -1501,13 +1501,20 @@ def main():
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="With --free-up, preview what would be deleted without deleting anything",
+        help=(
+            "Force a dry run, whatever dry_run says in the config: nothing is deleted and nothing "
+            "is written to Plex, in single runs, the scheduler and --free-up"
+        ),
     )
 
     args, unknown = parser.parse_known_args()
 
     config = load_config(args.config)
     config.validate()
+
+    # The flag wins over the config in every mode, so apply it once, before any mode runs.
+    if args.dry_run:
+        config.settings["dry_run"] = True
 
     # If providers flag is set, gather JustWatch providers and exit
     if args.jw_providers:
@@ -1538,9 +1545,6 @@ def main():
                 args.free_up,
             )
             sys.exit(1)
-
-        if args.dry_run:
-            config.settings["dry_run"] = True
 
         # This is an explicit emergency action. If the scheduler daemon holds the
         # instance lock, proceed anyway rather than blocking - the user asked for
