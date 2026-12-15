@@ -1494,9 +1494,17 @@ def build_parser(add_help=True):
         ),
     )
     parser.add_argument(
+        "--inventory",
+        action="store_true",
+        help=(
+            "List the Plex libraries, Radarr and Sonarr tags and quality profiles and Tautulli users, "
+            "flag names in the config that do not exist, and exit. Read only."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
-        help="With --validate, print the result as JSON on stdout (logs go to stderr)",
+        help="With --validate or --inventory, print the result as JSON on stdout (logs go to stderr)",
     )
     return parser
 
@@ -1520,7 +1528,7 @@ def main():
     logger.init_logger(
         console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
     )
-    if early.json and early.validate:
+    if early.json and (early.validate or early.inventory):
         logger.route_console_to_stderr()
 
     logger.info(f"Running version {get_version()}")
@@ -1533,6 +1541,11 @@ def main():
         from app.validate import run_validate
 
         sys.exit(run_validate(args.config, as_json=args.json))
+
+    if args.inventory:
+        from app.inventory import run_inventory
+
+        sys.exit(run_inventory(args.config, as_json=args.json))
 
     config = load_config(args.config)
     config.validate()

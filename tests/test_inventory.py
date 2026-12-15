@@ -1,0 +1,295 @@
+"""deleterr --inventory (#432). Plex, Tautulli, Radarr and Sonarr are all faked."""
+
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+import yaml
+
+from app import deleterr, inventory
+
+PLEX_TOKEN = "plex-token-fiction"
+
+
+def settings_with_references():
+    return {
+        "plex": {"url": "http://plex.invalid:32400", "token": PLEX_TOKEN},
+        "tautulli": {"url": "http://tautulli.invalid:8181", "api_key": "tautulli-key-fiction"},
+        "radarr": [{"name": "Radarr Test", "url": "http://radarr.invalid:7878", "api_key": "radarr-key-fiction"}],
+        "sonarr": [{"name": "Sonarr Test", "url": "http://sonarr.invalid:8989", "api_key": "sonarr-key-fiction"}],
+        "libraries": [
+            {
+                "name": "Films",
+                "radarr": "Radarr Test",
+                "action_mode": "delete",
+                "exclude": {"radarr": {"tags": ["Keep", "Favourite"], "quality_profiles": ["Ultra HD", "Nope HD"]}},
+            },
+            {
+                "name": "Cartoons",
+                "sonarr": "Sonarr Missing",
+                "action_mode": "delete",
+                "exclude": {
+                    "sonarr": {"tags": ["keep"], "quality_profiles": ["Standard"]},
+                    "seerr": {"protect_unwatched_requesters": {"user_mapping": {"mia_seerr": "Mia", "ben_seerr": "nobody"}}},
+                },
+            },
+        ],
+    }
+
+
+def write_config(tmp_path, settings):
+    path = tmp_path / "settings.yaml"
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    return str(path)
+
+
+class FakeService:
+    """One fake service with fixed data. Only read-only calls are allowed."""
+
+    READ_ONLY = {"get_tags", "get_quality_profiles", "get_users", "library"}
+
+    def __init__(self, kind, calls, data, error=None):
+        self.kind, self.calls, self.data, self.error = kind, calls, data, error
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((self.kind, "connect"))
+        return self
+
+    @property
+    def server(self):
+        return self
+
+    @property
+    def library(self):
+        self.calls.append((self.kind, "library"))
+        if self.error:
+            raise self.error
+        return SimpleNamespace(sections=lambda: self.data)
+
+    def __getattr__(self, name):
+        if name not in self.READ_ONLY:
+            raise AssertionError(f"{self.kind}.{name} is not a read only call")
+
+        def call(*args, **kwargs):
+            self.calls.append((self.kind, name))
+            if self.error:
+                raise self.error
+            return self.data
+
+        return call
+
+
+@pytest.fixture
+def services(monkeypatch):
+    calls = []
+    data = {
+        "plex": [SimpleNamespace(title="Films", type="movie"), SimpleNamespace(title="Shows", type="show")],
+        "radarr_tags": [{"id": 1, "label": "keep"}, {"id": 2, "label": "4k"}],
+        "radarr_profiles": [{"id": 1, "name": "Ultra HD"}, {"id": 2, "name": "HD-1080p"}],
+        "sonarr_tags": [{"id": 1, "label": "keep"}],
+        "sonarr_profiles": [{"id": 1, "name": "Standard"}],
+        "users": [
+            {"username": "mia", "friendly_name": "Mia"},
+            {"username": "ben", "friendly_name": "Ben"},
+        ],
+    }
+
+    class Arr(FakeService):
+        def __init__(self, kind, tags, profiles, error=None):
+            super().__init__(kind, calls, None, error)
+            self.tags, self.profiles = tags, profiles
+
+        def get_tags(self):
+            self.calls.append((self.kind, "get_tags"))
+            if self.error:
+                raise self.error
+            return self.tags
+
+        def get_quality_profiles(self):
+            self.calls.append((self.kind, "get_quality_profiles"))
+            return self.profiles
+
+    def install(**errors):
+        monkeypatch.setattr(inventory, "PlexMediaServer", FakeService("plex", calls, data["plex"], errors.get("plex")))
+        monkeypatch.setattr(inventory, "Tautulli", FakeService("tautulli", calls, data["users"], errors.get("tautulli")))
+        monkeypatch.setattr(inventory, "DRadarr", Arr("radarr", data["radarr_tags"], data["radarr_profiles"], errors.get("radarr")))
+        monkeypatch.setattr(inventory, "DSonarr", Arr("sonarr", data["sonarr_tags"], data["sonarr_profiles"], errors.get("sonarr")))
+
+    install()
+    install.calls = calls
+    return install
+
+
+def missing(result):
+    return {(m["path"], m["name"]) for m in result["missing"]}
+
+
+def test_lists_what_exists(tmp_path, services):
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    assert result["plex"]["libraries"] == [{"name": "Films", "type": "movie"}, {"name": "Shows", "type": "show"}]
+    assert result["radarr"] == [{"name": "Radarr Test", "tags": ["keep", "4k"], "quality_profiles": ["Ultra HD", "HD-1080p"]}]
+    assert result["sonarr"] == [{"name": "Sonarr Test", "tags": ["keep"], "quality_profiles": ["Standard"]}]
+    assert result["tautulli"]["users"] == [
+        {"username": "mia", "friendly_name": "Mia"},
+        {"username": "ben", "friendly_name": "Ben"},
+    ]
+    assert result["errors"] == []
+
+
+def test_flags_referenced_names_that_do_not_exist(tmp_path, services):
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    assert missing(result) == {
+        ("libraries[0].exclude.radarr.tags[1]", "Favourite"),
+        ("libraries[0].exclude.radarr.quality_profiles[1]", "Nope HD"),
+        ("libraries[1].name", "Cartoons"),
+        ("libraries[1].sonarr", "Sonarr Missing"),
+        ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.ben_seerr", "nobody"),
+    }
+
+
+def test_existing_names_are_listed_as_found_with_their_kind(tmp_path, services):
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    found = {(r["path"], r["kind"]) for r in result["referenced"] if r["exists"]}
+    assert ("libraries[0].name", "plex_library") in found
+    assert ("libraries[0].exclude.radarr.tags[0]", "radarr_tag") in found
+    assert ("libraries[0].exclude.radarr.quality_profiles[0]", "radarr_quality_profile") in found
+    assert ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.mia_seerr", "tautulli_user") in found
+
+
+def test_tag_match_ignores_case_like_the_cleaner_does(tmp_path, services):
+    settings = settings_with_references()
+    settings["libraries"][0]["exclude"]["radarr"] = {"tags": ["KEEP"]}
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert missing(result) == {
+        ("libraries[1].name", "Cartoons"),
+        ("libraries[1].sonarr", "Sonarr Missing"),
+        ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.ben_seerr", "nobody"),
+    }
+
+
+def test_unreadable_service_is_an_error_and_its_names_are_not_flagged(tmp_path, services):
+    services(radarr=ConnectionError("down"))
+
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    assert [(e["path"]) for e in result["errors"]] == ["radarr[0]"]
+    assert result["radarr"] == [{"name": "Radarr Test", "tags": None, "quality_profiles": None}]
+    assert not any(path.startswith("libraries[0].exclude.radarr") for path, _ in missing(result))
+
+
+def test_works_with_only_the_connection_sections(tmp_path, services):
+    settings = settings_with_references()
+    del settings["libraries"], settings["tautulli"]
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert result["referenced"] == []
+    assert result["tautulli"] is None
+    assert result["plex"]["libraries"]
+
+
+def test_missing_plex_section_is_reported(tmp_path, services):
+    settings = settings_with_references()
+    del settings["plex"]
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert result["plex"] is None
+    assert result["errors"][0]["path"] == "plex"
+
+
+def test_secrets_are_removed_from_errors(tmp_path, services):
+    services(plex=ConnectionError(f"GET /?X-Plex-Token={PLEX_TOKEN} failed"))
+
+    result = inventory.collect(write_config(tmp_path, settings_with_references()))
+
+    assert PLEX_TOKEN not in json.dumps(result)
+
+
+def test_file_problem_is_an_error(tmp_path, services):
+    result = inventory.collect(str(tmp_path / "nope.yaml"))
+
+    assert result["errors"][0]["path"].endswith("nope.yaml")
+
+
+def test_json_output_and_exit_code(tmp_path, services, capsys):
+    path = write_config(tmp_path, settings_with_references())
+
+    assert inventory.run_inventory(path, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["plex"]["libraries"][0]["name"] == "Films"
+
+    services(sonarr=ConnectionError("down"))
+    assert inventory.run_inventory(path, as_json=True) == 1
+    assert json.loads(capsys.readouterr().out)["errors"][0]["path"] == "sonarr[0]"
+
+
+def test_text_output_marks_missing_names(tmp_path, services, capsys):
+    inventory.run_inventory(write_config(tmp_path, settings_with_references()))
+
+    out = capsys.readouterr().out
+    assert "Films (movie)" in out
+    assert "MISSING libraries[1].sonarr: arr_instance 'Sonarr Missing'" in out
+    assert "OK libraries[0].name" in out
+
+
+class TestReadOnly:
+    """--inventory only reads. The fakes fail on any other call, and no run object is built."""
+
+    def run_main(self, monkeypatch, tmp_path, *flags):
+        monkeypatch.setattr(sys, "argv", ["deleterr", "--config", write_config(tmp_path, settings_with_references()), *flags])
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr(deleterr.logger, "route_console_to_stderr", MagicMock())
+        for name in ("Deleterr", "DeleterrScheduler", "acquire_instance_lock", "load_config"):
+            monkeypatch.setattr(deleterr, name, MagicMock(side_effect=AssertionError(f"{name} must not run")), raising=False)
+        monkeypatch.setattr("app.on_demand.OnDemandCleaner", MagicMock(side_effect=AssertionError("free-up must not run")))
+        with pytest.raises(SystemExit) as exit_info:
+            deleterr.main()
+        return exit_info.value.code
+
+    def test_inventory_makes_only_read_only_calls(self, monkeypatch, tmp_path, services):
+        assert self.run_main(monkeypatch, tmp_path, "--inventory") == 0
+
+        names = {name for _, name in services.calls}
+        assert names <= {"connect", "library", "get_tags", "get_quality_profiles", "get_users"}
+
+    def test_inventory_with_free_up_still_only_reads(self, monkeypatch, tmp_path, services):
+        assert self.run_main(monkeypatch, tmp_path, "--inventory", "--free-up", "1TB", "--run-once") == 0
+
+    def test_json_routes_logs_to_stderr(self, monkeypatch, tmp_path, services):
+        self.run_main(monkeypatch, tmp_path, "--inventory", "--json")
+
+        deleterr.logger.route_console_to_stderr.assert_called_once()
+
+
+def test_tautulli_get_users_pages_through_the_users_table():
+    from app.modules.tautulli import USERS_PAGE_SIZE, Tautulli
+
+    full = [{"username": f"user{i}", "friendly_name": f"User {i}", "user_id": i} for i in range(USERS_PAGE_SIZE)]
+    last = [{"username": "last", "friendly_name": None, "user_id": 999}]
+    tautulli = Tautulli.__new__(Tautulli)
+    tautulli.api = MagicMock()
+    tautulli.api.get_users_table.side_effect = [{"data": full}, {"data": last}]
+
+    users = tautulli.get_users()
+
+    assert len(users) == USERS_PAGE_SIZE + 1
+    assert users[-1] == {"username": "last", "friendly_name": None}
+    assert [c.kwargs["start"] for c in tautulli.api.get_users_table.call_args_list] == [0, USERS_PAGE_SIZE]
+
+
+def test_tautulli_get_users_rejects_an_unexpected_response():
+    from app.modules.tautulli import Tautulli, TautulliApiError
+
+    tautulli = Tautulli.__new__(Tautulli)
+    tautulli.api = MagicMock()
+    tautulli.api.get_users_table.return_value = ["not", "a", "dict"]
+
+    with pytest.raises(TautulliApiError):
+        tautulli.get_users()
