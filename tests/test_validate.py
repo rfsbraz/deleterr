@@ -1,5 +1,6 @@
 """deleterr --validate (#431). Plex, Tautulli, Radarr and Sonarr are all faked."""
 
+import copy
 import glob
 import json
 import sys
@@ -359,51 +360,6 @@ def test_a_secret_inside_a_warning_is_redacted(tmp_path, services, capsys, monke
     assert PLEX_TOKEN.lower() not in capsys.readouterr().out.lower()
 
 
-@pytest.mark.parametrize(
-    "where, key",
-    [
-        ("library", "last_watched_threshold"),
-        ("library", "added_at_threshold"),
-        ("library", "max_actions_per_run"),
-        ("library", "preview_next"),
-        ("global", "action_delay"),
-    ],
-)
-def test_a_number_written_as_text_is_an_error_because_the_run_would_crash(tmp_path, services, where, key):
-    settings = valid_settings()
-    target = settings["libraries"][0] if where == "library" else settings
-    target[key] = "5"
-
-    result = validate.validate(write_config(tmp_path, settings))
-
-    path = f"libraries[0].{key}" if where == "library" else key
-    assert result["ok"] is False and result["warnings"] == []
-    [error] = [e for e in result["errors"] if e["path"] == path]
-    assert "would crash" in error["message"] and "'5'" in error["message"]
-
-
-def test_ssl_verify_written_as_text_is_an_error_because_every_https_call_fails(tmp_path, services):
-    settings = valid_settings()
-    settings["ssl_verify"] = "false"
-
-    result = validate.validate(write_config(tmp_path, settings))
-
-    assert result["ok"] is False
-    [error] = result["errors"]
-    assert error["path"] == "ssl_verify"
-    assert "CA bundle" in error["message"] and "false" in error["message"]
-
-
-def test_a_falsy_ssl_verify_that_is_not_a_bool_is_an_error_too(tmp_path, services):
-    # ssl_verify is not on the allowlist, so any value that is not a bool is an error.
-    settings = valid_settings()
-    settings["ssl_verify"] = 0
-
-    result = validate.validate(write_config(tmp_path, settings))
-
-    assert result["ok"] is False and paths(result) == {"ssl_verify"}
-
-
 def set_at(settings, path, value):
     """Set a dotted path. 'libraries.0.exclude.radarr.monitored' addresses a list item by position."""
     *parents, last = path.split(".")
@@ -413,40 +369,160 @@ def set_at(settings, path, value):
     target[last] = value
 
 
-# What QA reproduced on 14d2b498, plus a float where a count is used as a slice bound.
-REPRODUCTIONS = [
-    ("libraries.0.exclude.radarr.monitored", "false", "nothing is protected"),
-    ("libraries.0.exclude.radarr.monitored", "true", "nothing is protected"),
-    ("libraries.1.exclude.sonarr.monitored", "false", "nothing is protected"),
-    ("libraries.1.exclude.sonarr.monitored", "true", "nothing is protected"),
-    ("libraries.0.leaving_soon.batch_size", "5", "would crash"),
-    ("libraries.0.leaving_soon.batch_size", 5.0, "would crash"),
-    ("libraries.0.preview_next", 5.0, "would crash"),
-    ("libraries.0.max_actions_per_run", 5.0, "would crash"),
-    ("libraries.0.exclude.release_years", "5", "would crash"),
-    ("libraries.0.exclude.mdblist.max_items_per_list", "5", "skipped on every run"),
-    ("notifications.webhook.timeout", "30", "never sent"),
-]
+LEAVING_SOON = {"collection": {"name": "Leaving Soon"}}
+EVERY_PATH = {
+    "last_watched_threshold": ["libraries.0.last_watched_threshold"],
+    "added_at_threshold": ["libraries.0.added_at_threshold"],
+    "max_actions_per_run": ["libraries.0.max_actions_per_run"],
+    "preview_next": ["libraries.0.preview_next"],
+    "batch_size": ["libraries.0.leaving_soon.batch_size"],
+    "release_years": ["libraries.0.exclude.release_years"],
+    "mdblist.max_items_per_list": ["libraries.0.exclude.mdblist.max_items_per_list"],
+    "webhook.timeout": ["notifications.webhook.timeout", "notifications.leaving_soon.webhook.timeout"],
+    "radarr.monitored": ["libraries.0.exclude.radarr.monitored"],
+    "sonarr.monitored": ["libraries.1.exclude.sonarr.monitored"],
+    "ssl_verify": ["ssl_verify"],
+    "action_delay": ["action_delay"],
+}
 
 
-@pytest.mark.parametrize("path, value, effect", REPRODUCTIONS)
-def test_a_wrong_type_that_breaks_its_consumer_is_an_error_that_exits_1(tmp_path, services, capsys, path, value, effect):
+def config_with(path, value, library=None):
     settings = valid_settings()
-    settings["notifications"] = {"webhook": {"url": "http://hook.invalid"}}
-    set_at(settings, "libraries.0.leaving_soon", {"collection": {"name": "Leaving Soon"}}) if "leaving_soon" in path else None
+    settings["notifications"] = {"webhook": {"url": "http://hook.invalid"}, "leaving_soon": {"webhook": {"url": "http://hook.invalid"}}}
+    if library:
+        settings["libraries"][0].update(copy.deepcopy(library))
     set_at(settings, path, value)
-    config = write_config(tmp_path, settings)
+    return settings
+
+
+# One case per KNOWN_BREAKS entry: the value, and the library settings under which the consumer breaks.
+BREAK_CASES = [
+    ("last_watched_threshold", "text", "30", {}),
+    ("added_at_threshold", "text", "30", {}),
+    ("max_actions_per_run", "text", "5", {}),
+    ("max_actions_per_run", "float", 5.0, {"leaving_soon": LEAVING_SOON}),
+    ("preview_next", "text", "5", {}),
+    ("preview_next", "float", 5.0, {"leaving_soon": LEAVING_SOON}),
+    ("batch_size", "text", "5", {"leaving_soon": LEAVING_SOON}),
+    ("batch_size", "float", 5.0, {"leaving_soon": LEAVING_SOON}),
+    ("release_years", "text", "5", {}),
+    ("mdblist.max_items_per_list", "text", "5", {}),
+    ("mdblist.max_items_per_list", "float", 5.0, {}),
+    ("webhook.timeout", "text", "30", {}),
+    ("radarr.monitored", "text", "false", {}),
+    ("radarr.monitored", "text", "true", {}),
+    ("sonarr.monitored", "text", "false", {}),
+    ("sonarr.monitored", "text", "true", {}),
+    ("ssl_verify", "text", "false", {}),
+    ("action_delay", "text", "5", {}),
+]
+BREAK_PARAMS = [(f, k, v, lib, path) for f, k, v, lib in BREAK_CASES for path in EVERY_PATH[f]]
+
+
+def test_the_break_cases_cover_every_known_break():
+    assert {(b.field, b.kind) for b in validate.KNOWN_BREAKS} == {(f, k) for f, k, *_ in BREAK_CASES}
+
+
+@pytest.mark.parametrize("field, kind, value, library, path", BREAK_PARAMS)
+def test_a_known_break_is_an_error_that_exits_1_and_says_what_goes_wrong(tmp_path, services, capsys, field, kind, value, library, path):
+    config = write_config(tmp_path, config_with(path, value, library))
+    shown = path.replace(".0.", "[0].").replace(".1.", "[1].")
 
     result = validate.validate(config)
 
     assert result["ok"] is False and result["warnings"] == []
-    [error] = [e for e in result["errors"] if e["path"] == path.replace(".0.", "[0].").replace(".1.", "[1].")]
-    assert effect in error["message"] and "read as" not in error["message"]
+    [error] = [e for e in result["errors"] if e["path"] == shown]
+    effect = next(b.effect for b in validate.KNOWN_BREAKS if (b.field, b.kind) == (field, kind))
+    assert effect in error["message"] and repr(value) in error["message"]
+    assert "to be safe" not in error["message"] and "read as" not in error["message"]
     assert validate.run_validate(config) == 1
     assert services.calls == []
 
 
-# Fields on the allowlist, each with the real consumer. A truthy value must act as true, a falsy one as false.
+# What QA reported as false errors, and the same values for neighbouring fields. All of them run fine.
+FINE = [
+    ("libraries.0.last_watched_threshold", 30.0, {}),
+    ("libraries.0.added_at_threshold", 30.0, {}),
+    ("libraries.0.last_watched_threshold", True, {}),
+    ("libraries.0.exclude.release_years", 5.0, {}),
+    ("action_delay", 5.0, {}),
+    ("notifications.webhook.timeout", 30.0, {}),
+    ("notifications.leaving_soon.webhook.timeout", 30.0, {}),
+    ("libraries.0.max_actions_per_run", 5.0, {}),
+    ("libraries.0.preview_next", 5.0, {}),
+    ("libraries.0.max_actions_per_run", 5.0, {"leaving_soon": LEAVING_SOON, "preview_next": 2}),
+    ("libraries.0.preview_next", 5.0, {"leaving_soon": {**LEAVING_SOON, "batch_size": 2}}),
+    ("libraries.0.leaving_soon.batch_size", 5.0, {"leaving_soon": LEAVING_SOON, "keep_collections_together": True}),
+    ("notifications.email.smtp_port", "587", {}),
+    ("notifications.leaving_soon.email.smtp_port", "587", {}),
+    ("libraries.0.exclude.trakt.max_items_per_list", "100", {}),
+    ("scheduler.enabled", 1, {}),
+    ("scheduler.enabled", 0, {}),
+    ("libraries.0.keep_collections_together", 1, {}),
+    ("libraries.0.keep_collections_together", 0, {}),
+    ("notifications.leaving_soon.email.use_tls", 1, {}),
+    ("notifications.leaving_soon.email.use_ssl", "false", {}),
+    ("libraries.0.exclude.radarr.monitored", 1, {}),
+    ("ssl_verify", 1, {}),
+]
+
+
+@pytest.mark.parametrize("path, value, library", FINE, ids=lambda x: str(x)[:40])
+def test_values_that_work_do_not_make_validate_fail(tmp_path, services, path, value, library):
+    settings = config_with(path, value, library)
+    if path.startswith("notifications.email") or path.startswith("notifications.leaving_soon.email"):
+        section = settings["notifications"]["leaving_soon"] if "leaving_soon" in path else settings["notifications"]
+        section.setdefault("email", {}).update(SMTP)
+    if "trakt" in path:
+        settings["trakt"] = {"client_id": "id", "client_secret": "secret"}
+    path_on_disk = write_config(tmp_path, settings)
+
+    result = validate.validate(path_on_disk)
+
+    assert result["ok"] is True, result["errors"]
+    assert all("crash" not in w["message"] and "break" not in w["message"] for w in result["warnings"])
+    assert validate.run_validate(path_on_disk) == 0
+
+
+def test_a_wrong_type_that_is_not_proven_either_way_is_a_warning_that_never_says_it_crashes(tmp_path, services, capsys):
+    settings = valid_settings()
+    settings["libraries"][0]["last_watched_threshold"] = 30.0
+    path = write_config(tmp_path, settings)
+
+    result = validate.validate(path)
+
+    message = warnings_for(result)["libraries[0].last_watched_threshold"]
+    assert message == "expected a whole number, got 30.0; write it as a whole number to be safe"
+    assert validate.run_validate(path) == 0
+    assert "crash" not in capsys.readouterr().out
+
+
+def test_a_numeric_text_smtp_port_and_trakt_limit_get_no_finding_at_all(tmp_path, services):
+    settings = config_with("notifications.email.smtp_port", "587")
+    settings["notifications"]["email"].update(SMTP)
+    set_at(settings, "libraries.0.exclude.trakt.max_items_per_list", "100")
+    settings["trakt"] = {"client_id": "id", "client_secret": "secret"}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True and result["warnings"] == []
+
+
+@pytest.mark.parametrize("path, value", [
+    ("libraries.0.exclude.seerr.min_request_age_days", "30"),
+    ("notifications.min_deletions_to_notify", "3"),
+])
+def test_a_value_startup_itself_rejects_is_an_error_from_the_startup_rules(tmp_path, services, path, value):
+    settings = config_with(path, value)
+    settings["seerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    assert {e["stage"] for e in result["errors"]} == {"rules"}
+
+
+# Fields whose consumer only tests the value for truthiness. The warning says how startup reads the value.
 def _guard_allows(value):
     library = {"name": "Films", "allow_empty_watch_history": value}
     cleaner = MagicMock()
@@ -471,11 +547,16 @@ def _notifies_on_preview_only(value):
     return NotificationManager(config).should_notify(result)
 
 
-def _smtp_calls(value, key):
-    base = {"smtp_server": "smtp.example.com", "smtp_port": 587, "from_address": "a@example.com", "to_addresses": ["b@example.com"]}
-    base.update({"use_tls": False, "use_ssl": False}, **{key: value})
+SMTP = {"smtp_server": "smtp.example.com", "smtp_port": 587, "from_address": "a@example.com", "to_addresses": ["b@example.com"]}
+
+
+def _smtp_calls(value, key, leaving_soon):
+    email = {**SMTP, "use_tls": False, "use_ssl": False, key: value}
+    section = {"leaving_soon": {"email": email}} if leaving_soon else {"email": email}
+    manager = NotificationManager(MagicMock(settings={"notifications": {"enabled": True, **section}}))
+    provider = manager.leaving_soon_providers[0] if leaving_soon else manager.providers[0]
     with patch("app.modules.notifications.providers.email.smtplib.SMTP") as plain,             patch("app.modules.notifications.providers.email.smtplib.SMTP_SSL") as secure:
-        EmailProvider(base)._create_smtp_connection()
+        provider._create_smtp_connection()
     return plain.return_value.starttls.called, secure.called
 
 
@@ -483,10 +564,11 @@ CONSUMERS = {
     "libraries.allow_empty_watch_history": _guard_allows,
     "notifications.notify_on_dry_run": _notifies_on_dry_run,
     "notifications.include_preview": _notifies_on_preview_only,
-    "notifications.email.use_tls": lambda v: _smtp_calls(v, "use_tls")[0],
-    "notifications.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl")[1],
+    "notifications.email.use_tls": lambda v: _smtp_calls(v, "use_tls", False)[0],
+    "notifications.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl", False)[1],
+    "notifications.leaving_soon.email.use_tls": lambda v: _smtp_calls(v, "use_tls", True)[0],
+    "notifications.leaving_soon.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl", True)[1],
 }
-SMTP = {"smtp_server": "smtp.example.com", "from_address": "a@example.com", "to_addresses": ["b@example.com"]}
 
 
 def test_the_allowlist_is_exactly_the_fields_with_a_consumer_proof():
@@ -500,8 +582,9 @@ def test_an_allowlisted_field_is_read_by_its_consumer_exactly_as_the_warning_say
     assert bool(CONSUMERS[field](value)) is truthy
 
     settings = valid_settings()
-    if field.startswith("notifications.email"):
-        settings["notifications"] = {"email": dict(SMTP)}
+    if ".email." in field:
+        section = settings.setdefault("notifications", {})
+        (section.setdefault("leaving_soon", {}) if "leaving_soon" in field else section)["email"] = dict(SMTP)
     set_at(settings, field.replace("libraries.", "libraries.0."), value)
     result = validate.validate(write_config(tmp_path, settings))
 
@@ -510,39 +593,41 @@ def test_an_allowlisted_field_is_read_by_its_consumer_exactly_as_the_warning_say
     assert f"read as {str(truthy).lower()}" in message
 
 
-def _leaf_fields(model=DeleterrConfig, path=(), seen=None):
-    """Every bool and int setting in the schema, as dotted paths."""
-    seen = set() if seen is None else seen
+def _leaf_fields(model=DeleterrConfig, path=()):
+    """Every bool and int setting in the schema, at every path it appears."""
     for name, info in model.model_fields.items():
         for kind in typing.get_args(info.annotation) or (info.annotation,):
             for inner in typing.get_args(kind) or (kind,):
-                if isinstance(inner, type) and issubclass(inner, BaseModel) and inner not in seen:
-                    seen.add(inner)
-                    yield from _leaf_fields(inner, path + (name,), seen)
+                if isinstance(inner, type) and issubclass(inner, BaseModel):
+                    yield from _leaf_fields(inner, path + (name,))
                 elif inner in (bool, int):
                     yield ".".join(path + (name,)), inner
 
 
 LEAVES = dict(_leaf_fields())
+RULE_REJECTED = ("seerr.min_request_age_days", "min_deletions_to_notify")
 
 
-def test_every_bool_and_number_setting_in_the_schema_was_decided():
+def test_every_bool_and_number_setting_in_the_schema_was_swept():
     assert set(CONSUMERS) <= set(LEAVES) and len(LEAVES) >= 38
 
 
-@pytest.mark.parametrize("field", sorted(set(LEAVES) - set(CONSUMERS)))
-def test_every_field_off_the_allowlist_is_an_error_when_it_has_the_wrong_type(field):
-    right, wrong = (True, "true") if LEAVES[field] is bool else (5, "5")
-    settings = valid_settings()
-    settings["libraries"][0]["leaving_soon"] = {"collection": {"name": "Leaving Soon"}}
-    path = field.replace("libraries.", "libraries.0.", 1)
+def _sweepable(field):
+    """Not a known break, and not rejected by startup itself."""
+    names = {b.field for b in validate.KNOWN_BREAKS}
+    return not any(field.endswith(f) for f in RULE_REJECTED) and not any(field == f or field.endswith("." + f) for f in names)
 
-    set_at(settings, path, right)
-    assert validate.check_schema(settings) == [], field
-    set_at(settings, path, wrong)
 
-    assert validate.check_schema(settings), field
-    assert validate.schema_warnings(settings) == [], field
+@pytest.mark.parametrize("field", sorted(f for f in LEAVES if _sweepable(f)))
+def test_a_field_that_is_not_a_known_break_never_makes_validate_exit_1_for_a_wrong_type(field):
+    values = ["true", 1, 0] if LEAVES[field] is bool else [True, 5.0]
+    for value in values:
+        settings = valid_settings()
+        settings["libraries"][0]["leaving_soon"] = dict(LEAVING_SOON)
+        path = field.replace("libraries.", "libraries.0.", 1)
+        set_at(settings, path, value)
+
+        assert validate.check_schema(settings) == [], (field, value)
 
 
 def test_a_lax_error_is_never_dropped_because_of_a_strict_only_finding(tmp_path, services):
@@ -578,7 +663,7 @@ def test_a_value_startup_rejects_is_still_an_error(tmp_path, services):
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is False
-    assert paths(result) == {"libraries[1].exclude.seerr.min_request_age_days"}
+    assert paths(result) == {"libraries[1]"}
 
 
 def test_a_value_that_cannot_be_converted_is_an_error_not_a_warning(tmp_path, services):

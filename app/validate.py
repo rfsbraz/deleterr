@@ -8,6 +8,7 @@ changed. Errors come back by field path so a person or an agent can fix them.
 import copy
 import json
 from dataclasses import asdict, dataclass
+from typing import Callable
 
 import yaml
 from pydantic import ValidationError
@@ -124,36 +125,77 @@ def _read_as(error):
     )
 
 
-# Startup never converts a wrong type: it uses the value as written. A wrong-typed value is an error
-# unless its field is listed here. These consumers only test the value for truthiness, so "false"
-# acts as true and 0 as false. tests/test_validate.py proves each one against its real consumer.
+# Startup never converts a wrong type, it uses the value as written. What that does depends on the consumer,
+# so a wrong-typed value is only an error when it is known to break (KNOWN_BREAKS), or when startup itself
+# rejects it (the rules stage). Otherwise it is a warning, or no finding when the consumer is proven to cope.
+# tests/test_validate_consumers.py and tests/test_validate.py prove every entry below against its real consumer.
+
+
+@dataclass(frozen=True)
+class Break:
+    field: str  # the setting, by the end of its path: "batch_size" or "webhook.timeout"
+    kind: str  # text (a string) or float
+    effect: str
+    applies: Callable = lambda library, value: True  # whether the consumer is reached with this library
+
+
+def _leaving_soon(library):
+    leaving_soon = library.get("leaving_soon")
+    return leaving_soon if isinstance(leaving_soon, dict) else None
+
+
+def _batch_size_set(library):
+    return (_leaving_soon(library) or {}).get("batch_size") is not None
+
+
+def _sliced(library, *earlier):
+    """The Leaving Soon batch is cut with new_candidates[:limit]. keep_collections_together groups it without a slice."""
+    return _leaving_soon(library) is not None and not library.get("keep_collections_together") and not any(
+        (_batch_size_set(library) if name == "batch_size" else library.get(name) is not None) for name in earlier
+    )
+
+
+SLICE = "it is used as a slice bound, which raises a TypeError"
+KNOWN_BREAKS = (
+    Break("last_watched_threshold", "text", "the run raises a TypeError when it compares it with days, on the first watched title"),
+    Break("added_at_threshold", "text", "the run raises a TypeError when it compares it with days, on the first title it checks"),
+    Break("max_actions_per_run", "text", "the run raises a TypeError when it counts actions",
+          lambda lib, v: not (_leaving_soon(lib) and (_batch_size_set(lib) or lib.get("preview_next") is not None))),
+    Break("max_actions_per_run", "float", f"with Leaving Soon and no batch_size or preview_next, {SLICE}",
+          lambda lib, v: _sliced(lib, "batch_size", "preview_next")),
+    Break("preview_next", "text", "the run raises a TypeError when it compares it with a count",
+          lambda lib, v: not (_leaving_soon(lib) and _batch_size_set(lib))),
+    Break("preview_next", "float", f"with Leaving Soon and no batch_size, {SLICE}",
+          lambda lib, v: _sliced(lib, "batch_size")),
+    Break("batch_size", "text", "the run raises a TypeError when it cuts the Leaving Soon batch"),
+    Break("batch_size", "float", SLICE, lambda lib, v: not lib.get("keep_collections_together")),
+    Break("release_years", "text", "the run raises a TypeError when it subtracts it from the current year"),
+    Break("mdblist.max_items_per_list", "text", "the list fetch fails with an MdblistError, so the library is skipped on every run"),
+    Break("mdblist.max_items_per_list", "float", f"in the list fetch {SLICE}"),
+    Break("webhook.timeout", "text", "requests raises a ValueError, so the notification is never sent"),
+    Break("radarr.monitored", "text", "the exclusion compares it with == against a boolean, so text never matches and nothing is protected"),
+    Break("sonarr.monitored", "text", "the exclusion compares it with == against a boolean, so text never matches and nothing is protected"),
+    Break("ssl_verify", "text", "requests reads it as a CA bundle path, so every https call fails with an invalid path",
+          lambda lib, v: bool(v)),
+    Break("action_delay", "text", "the run raises a TypeError when it waits between actions"),
+)
+
+# Fields whose consumer only tests the value for truthiness, so "false" acts as true and 0 as false.
+# The warning says how startup reads the value. Each has a proof in tests/test_validate.py.
 WARN_ONLY = {
     "libraries.allow_empty_watch_history",
     "notifications.notify_on_dry_run",
     "notifications.include_preview",
     "notifications.email.use_tls",
     "notifications.email.use_ssl",
+    "notifications.leaving_soon.email.use_tls",
+    "notifications.leaving_soon.email.use_ssl",
 }
 
-# What goes wrong with a wrong-typed value in the fields that are not on the allowlist.
-CRASHES = "the run would crash"
-EFFECTS = {
-    "ssl_verify": "every https call fails with an invalid CA bundle path",
-    "action_delay": f"{CRASHES}: it raises a TypeError when it waits between actions",
-    "libraries.last_watched_threshold": f"{CRASHES}: it raises a TypeError on the first watched title",
-    "libraries.added_at_threshold": f"{CRASHES}: it raises a TypeError on the first title it checks",
-    "libraries.max_actions_per_run": f"{CRASHES}: it raises a TypeError on the first title it counts",
-    "libraries.preview_next": f"{CRASHES}: it raises a TypeError, or fails as a slice bound, when the preview is cut",
-    "libraries.leaving_soon.batch_size": f"{CRASHES}: it raises a TypeError, or fails as a slice bound, when the batch is cut",
-    "libraries.exclude.release_years": f"{CRASHES}: it raises a TypeError when the release year is compared",
-    "libraries.exclude.mdblist.max_items_per_list": "it raises a MdblistError, so the library is skipped on every run",
-    "notifications.webhook.timeout": "it raises a ValueError, so the notification is never sent",
-    "libraries.exclude.seerr.min_request_age_days": "startup refuses it",
-    "notifications.min_deletions_to_notify": "startup refuses it",
-    "libraries.exclude.radarr.monitored": "the exclusion compares it with == against a boolean, so it never matches and nothing is protected",
-    "libraries.exclude.sonarr.monitored": "the exclusion compares it with == against a boolean, so it never matches and nothing is protected",
-}
-UNKNOWN_EFFECT = "the value is used as written, and the setting may not do what you meant"
+# Numbers the consumer passes on to a library that takes text just as well, such as a port or a query parameter.
+TEXT_IS_FINE = ("email.smtp_port", "trakt.max_items_per_list")
+
+EXPECTED = {"bool_type": "true or false", "int_type": "a whole number"}
 
 
 def _field(loc):
@@ -161,21 +203,41 @@ def _field(loc):
     return ".".join(str(part) for part in loc if not isinstance(part, int))
 
 
-def _error_message(error):
-    if "input" not in error:
-        return error["msg"]
-    effect = EFFECTS.get(_field(error["loc"]), UNKNOWN_EFFECT)
-    return (
-        f"{error['input']!r} is not the type the schema expects ({error['msg'].rstrip('.').lower()}). "
-        f"Startup does not convert it, so {effect}. Write it as a plain value, without quotes"
-    )
+def _ends_with(path, field):
+    return path == field or path.endswith("." + field)
+
+
+def _kind(value):
+    if isinstance(value, str):
+        return "text"
+    return "float" if isinstance(value, float) else None
+
+
+def _library(settings, loc):
+    if len(loc) > 1 and loc[0] == "libraries" and isinstance(loc[1], int):
+        library = (settings.get("libraries") or [None] * (loc[1] + 1))[loc[1]]
+        return library if isinstance(library, dict) else {}
+    return {}
+
+
+def _known_break(settings, error):
+    path, value = _field(error["loc"]), error.get("input")
+    return next((
+        b for b in KNOWN_BREAKS
+        if _ends_with(path, b.field) and b.kind == _kind(value) and b.applies(_library(settings, error["loc"]), value)
+    ), None)
+
+
+def _not_the_type(error, effect):
+    return f"expected {EXPECTED.get(error['type'], 'the type the schema expects')}, got {error['input']!r}; {effect}"
 
 
 def _findings(settings):
     """Split the schema findings into (errors, warnings).
 
-    Every lax error is an error. A strict-only finding, a wrong type the lax schema would convert,
-    is an error too, unless its field is in WARN_ONLY. Warnings only exist when nothing else is wrong.
+    Every lax error is an error. A strict-only finding, a wrong type the lax schema would convert, is an error
+    only when it is a KNOWN_BREAK. It is no finding when the consumer is proven to cope, and a warning otherwise.
+    Warnings only exist when nothing else is wrong.
     """
     settings = _normalized(settings)
     lax = _errors(settings, strict=False)
@@ -184,12 +246,20 @@ def _findings(settings):
     warnings = []
     lax_locs = {tuple(e["loc"]) for e in lax}
     for e in _errors(settings, strict=True):
-        if tuple(e["loc"]) in lax_locs:
+        if tuple(e["loc"]) in lax_locs or "input" not in e or not e["loc"]:
+            if tuple(e["loc"]) not in lax_locs:
+                errors.append(Issue("schema", _loc(e["loc"]) or "(root)", e["msg"]))
             continue
-        if _field(e["loc"]) in WARN_ONLY and "input" in e:
-            warnings.append(Issue("schema", _loc(e["loc"]), _read_as(e)))
+        path, where = _field(e["loc"]), _loc(e["loc"])
+        if broken := _known_break(settings, e):
+            errors.append(Issue("schema", where, _not_the_type(e, f"{broken.effect}. Write it as {EXPECTED.get(e['type'], 'the right type')} without quotes")))
+        elif _kind(e["input"]) == "text" and any(_ends_with(path, f) for f in TEXT_IS_FINE):
+            continue
+        elif path in WARN_ONLY:
+            warnings.append(Issue("schema", where, _read_as(e)))
         else:
-            errors.append(Issue("schema", _loc(e["loc"]) or "(root)", _error_message(e)))
+            kind = EXPECTED.get(e["type"], "the type the schema expects")
+            warnings.append(Issue("schema", where, f"{_not_the_type(e, f'write it as {kind} to be safe')}"))
     return errors, [] if errors else warnings
 
 
