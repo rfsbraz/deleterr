@@ -11,7 +11,7 @@
 
 ## Commands
 
-- [Command line guide](https://rfsbraz.github.io/deleterr/cli/): `deleterr --inventory --json` lists real names, `deleterr --validate --json` checks the config by field path, and `deleterr --dry-run --report-json -` reports what would be deleted and why. `--json` works only with the first two, and `--report-json` always needs a path or `-`. None of them changes Plex, Radarr or Sonarr, but the report writes its usual logs to `/config/logs`, which must be writable.
+- [Command line guide](https://rfsbraz.github.io/deleterr/cli/): `deleterr --inventory --json` lists real names, `deleterr --validate --json` checks the config by field path, and `deleterr --dry-run --report-json -` reports what would be deleted and why. `--json` works only with the first two, and `--report-json` always needs a path or `-`. Run `deleterr --help` first and use them only if it lists `--inventory`, `--validate` and `--report-json`: an older build ignores an unknown flag and starts a normal cleanup. Check that the config says `dry_run: true` before each command. On a build that lists them, none of them changes Plex, Radarr or Sonarr, but the report writes its usual logs to `/config/logs`, which must be writable.
 
 ## Reference
 

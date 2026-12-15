@@ -271,3 +271,32 @@ def test_recipes_say_not_to_add_a_second_libraries_key():
     intro = (DOCS / "recipes.md").read_text(encoding="utf-8").split("---")[0]
 
     assert "second `libraries:`" in intro
+
+def test_every_page_with_a_runnable_command_tells_the_agent_to_check_the_build_first():
+    for text in ((DOCS / "llms.txt").read_text(encoding="utf-8"), (DOCS / "recipes.md").read_text(encoding="utf-8")):
+        assert "deleterr --help" in text and "--inventory" in text and "normal cleanup" in text
+    assert "dry_run: true" in (DOCS / "llms.txt").read_text(encoding="utf-8")
+
+
+def test_the_draft_is_checked_with_every_command_and_does_not_copy_credentials_or_hide_the_state_file():
+    for text in (SKILL.read_text(encoding="utf-8"), AGENTS.read_text(encoding="utf-8")):
+        assert "!env" in text and "/draft" in text and "Leaving Soon timers" in text
+        assert "--config" in text
+
+
+def test_validation_warnings_and_unchecked_names_hold_back_the_dry_run():
+    step = skill_step(4)
+
+    assert "warnings" in step and '"false"' in step
+    assert "exists: null" in step
+    assert "warnings" in AGENTS.read_text(encoding="utf-8").split("## What the agent does")[1]
+
+
+def test_unverified_plex_checks_in_the_report_do_not_count_as_checked():
+    for text in (skill_step(5), AGENTS.read_text(encoding="utf-8")):
+        assert "detail" in text and "could not" in text and ("unverified" in text or "could not run" in text)
+
+
+def test_going_live_from_a_draft_installs_the_reviewed_draft_while_the_scheduler_is_paused():
+    for text in (skill_step(8), AGENTS.read_text(encoding="utf-8")):
+        assert "draft" in text and "paused" in text
