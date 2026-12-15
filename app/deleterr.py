@@ -1510,11 +1510,13 @@ def main():
     args, unknown = parser.parse_known_args()
 
     config = load_config(args.config)
-    config.validate()
 
     # The flag wins over the config in every mode, so apply it once, before any mode runs.
+    # It goes before validate() so the dry-run startup line is logged.
     if args.dry_run:
         config.settings["dry_run"] = True
+
+    config.validate()
 
     # If providers flag is set, gather JustWatch providers and exit
     if args.jw_providers:
