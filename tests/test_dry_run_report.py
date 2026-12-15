@@ -229,6 +229,43 @@ class TestReportContent:
 
         assert [name for name, _ in instance.library_failures] == ["Films"]
 
+    @staticmethod
+    def leaving_soon_run(report, plex):
+        library = dict(LIBRARY, leaving_soon={"collection": {"name": "Leaving Soon"}})
+        config, cleaner, radarr = build(library=library)
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer", return_value=plex),                 patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"),                 patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            return Deleterr(config, **({"report": report} if report is not None else {}))
+
+    @staticmethod
+    def plex_with_unreadable_collection():
+        plex = MagicMock()
+        plex.get_collection.return_value.items.side_effect = RuntimeError("plex is down")
+        return plex
+
+    def test_an_unreadable_leaving_soon_collection_is_a_failed_library(self):
+        report = DryRunReport()
+
+        instance = self.leaving_soon_run(report, self.plex_with_unreadable_collection())
+
+        assert [name for name, _ in instance.library_failures] == ["Films"]
+        assert report.to_dict()["libraries"] == []
+
+    def test_an_unreadable_leaving_soon_collection_is_still_skipped_quietly_without_a_report(self):
+        instance = self.leaving_soon_run(None, self.plex_with_unreadable_collection())
+
+        assert instance.library_failures == []
+
+    def test_a_library_that_fails_while_tagging_is_not_left_in_the_report_as_finished(self):
+        report = DryRunReport()
+        plex = MagicMock()
+        plex.get_collection.return_value = None
+
+        with patch.object(Deleterr, "_process_library_leaving_soon", side_effect=RuntimeError("tagging failed")):
+            instance = self.leaving_soon_run(report, plex)
+
+        assert [name for name, _ in instance.library_failures] == ["Films"]
+        assert report.to_dict()["libraries"] == []
+
     def test_a_tag_exclusion_that_matches_on_the_full_item_names_its_rule(self):
         report = DryRunReport()
 
