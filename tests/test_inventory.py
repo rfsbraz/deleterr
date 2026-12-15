@@ -411,3 +411,18 @@ def test_tautulli_get_users_rejects_an_unexpected_response():
 
     with pytest.raises(TautulliApiError):
         tautulli.get_users()
+
+
+def test_an_instance_with_a_name_but_no_credentials_is_reported_not_missing(tmp_path, services):
+    settings = settings_with_references()
+    del settings["radarr"][0]["api_key"]
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    [error] = [e for e in result["errors"] if e["path"] == "radarr[0]"]
+    assert "api_key" in error["message"] and "url" not in error["message"]
+    assert ("libraries[0].radarr", "Radarr Test") not in missing(result)
+    assert {"name": "Radarr Test", "tags": None, "quality_profiles": None} in result["radarr"]
+    unchecked = {r["path"] for r in result["referenced"] if r["exists"] is None}
+    assert "libraries[0].exclude.radarr.tags[0]" in unchecked
+    assert services.calls.count(("radarr", "connect")) == 0

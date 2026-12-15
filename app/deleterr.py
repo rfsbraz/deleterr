@@ -175,6 +175,8 @@ class Deleterr:
                         f"Failed to read items from collection '{collection_name}' in library '{library.get('name')}': {e}. "
                         "Items in this collection will NOT be deleted on this run."
                     )
+                    if self.report is not None:
+                        raise  # a report must not show an unreadable collection as an empty death row
 
         # Get items with label (presence of config = enabled)
         labels_config = leaving_soon_config.get("labels")
@@ -924,9 +926,6 @@ class Deleterr:
                             DeletedItem.from_radarr(item, library_name, name)
                         )
 
-                    if self.report is not None:
-                        self.report.add_library(library, "movie", name, deleted, preview)
-
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
@@ -939,6 +938,9 @@ class Deleterr:
                     elif not leaving_soon_config:
                         # Normal flow: preview items will be deleted on next run
                         all_preview.extend(preview)
+
+                    if self.report is not None:
+                        self.report.add_library(library, "movie", name, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1009,9 +1011,6 @@ class Deleterr:
                             DeletedItem.from_sonarr(item, library_name, name)
                         )
 
-                    if self.report is not None:
-                        self.report.add_library(library, "show", name, deleted, preview)
-
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
@@ -1024,6 +1023,9 @@ class Deleterr:
                     elif not leaving_soon_config:
                         # Normal flow: preview items will be deleted on next run
                         all_preview.extend(preview)
+
+                    if self.report is not None:
+                        self.report.add_library(library, "show", name, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time

@@ -19,7 +19,7 @@ deleterr --validate --config settings.yaml
 It checks the file in this order, and stops at the first stage that finds problems:
 
 1. **file**: the file exists, is valid YAML and every `!env` variable is set.
-2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion). A value of the wrong type that startup accepts without converting, such as the string `"false"` for a boolean, is a **warning**, not an error. It says how startup reads the value (`"false"` is read as true), and it does not change the exit code. A value startup rejects is still an error.
+2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion). A value of the wrong type that startup accepts without converting, such as the string `"false"` for a boolean, is a **warning**, not an error. It says how startup reads the value (`"false"` is read as true), and it does not change the exit code. A value startup rejects is still an error, and so is a wrong type that would crash the run: a number written as text in `last_watched_threshold`, `added_at_threshold`, `max_actions_per_run`, `preview_next` or `action_delay` (a TypeError during the run), and `ssl_verify: "false"` (every https call fails with an invalid CA bundle path).
 3. **rules**: the same rules Deleterr applies at startup, for example a library that points at a Radarr or Sonarr instance that is not configured, a bad `leaving_soon.duration` or an invalid `sort` field.
 4. **connection**: Plex, Tautulli (if configured) and every Radarr and Sonarr instance answer.
 
@@ -67,7 +67,7 @@ Lists what is on your setup and checks the names your `settings.yaml` uses. It i
 - **Plex libraries**: name and type.
 - **Radarr and Sonarr**: each instance with its tags and quality profiles.
 - **Tautulli users**: username and friendly name.
-- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read.
+- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read. An instance that has a name but no url or api_key is reported as an error, and the names that use it are `UNCHECKED`, not `MISSING`.
 
 ```text
 Plex libraries:

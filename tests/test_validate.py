@@ -327,18 +327,98 @@ def test_a_string_bool_is_a_warning_that_says_how_startup_reads_it(tmp_path, ser
     assert json.loads(capsys.readouterr().out)["warnings"]
 
 
-def test_a_numeric_string_is_a_warning_that_says_how_startup_reads_it(tmp_path, services, capsys):
+def test_a_falsy_value_that_is_not_a_bool_is_read_as_false(tmp_path, services):
     settings = valid_settings()
+    settings["libraries"][0]["allow_empty_watch_history"] = 0
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True
+    assert "0 is not a boolean" in warnings_for(result)["libraries[0].allow_empty_watch_history"]
+    assert "read as false" in warnings_for(result)["libraries[0].allow_empty_watch_history"]
+
+
+def test_a_secret_inside_a_warning_is_redacted(tmp_path, services, capsys, monkeypatch):
+    # No field that startup runs fine with takes a string that is also a secret, so feed the warning in.
+    leaky = validate.Issue("schema", f"libraries[0].{PLEX_TOKEN}", f"'{PLEX_TOKEN}' is not a boolean. Echoed {PLEX_TOKEN.lower()}")
+    monkeypatch.setattr(validate, "schema_warnings", lambda settings: [leaky])
+    path = write_config(tmp_path, valid_settings())
+
+    result = validate.validate(path)
+
+    assert result["ok"] is True and len(result["warnings"]) == 1
+    assert PLEX_TOKEN.lower() not in json.dumps(result).lower()
+    assert validate.run_validate(path) == 0
+    assert PLEX_TOKEN.lower() not in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize(
+    "where, key",
+    [
+        ("library", "last_watched_threshold"),
+        ("library", "added_at_threshold"),
+        ("library", "max_actions_per_run"),
+        ("library", "preview_next"),
+        ("global", "action_delay"),
+    ],
+)
+def test_a_number_written_as_text_is_an_error_because_the_run_would_crash(tmp_path, services, where, key):
+    settings = valid_settings()
+    target = settings["libraries"][0] if where == "library" else settings
+    target[key] = "5"
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    path = f"libraries[0].{key}" if where == "library" else key
+    assert result["ok"] is False and result["warnings"] == []
+    [error] = [e for e in result["errors"] if e["path"] == path]
+    assert "would crash" in error["message"] and "'5'" in error["message"]
+
+
+def test_ssl_verify_written_as_text_is_an_error_because_every_https_call_fails(tmp_path, services):
+    settings = valid_settings()
+    settings["ssl_verify"] = "false"
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    [error] = result["errors"]
+    assert error["path"] == "ssl_verify"
+    assert "CA bundle" in error["message"] and "false" in error["message"]
+
+
+def test_a_falsy_ssl_verify_that_is_not_a_bool_is_only_a_warning(tmp_path, services):
+    settings = valid_settings()
+    settings["ssl_verify"] = 0
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True
+    assert "read as false" in warnings_for(result)["ssl_verify"]
+
+
+def test_a_lax_error_is_never_dropped_because_of_a_strict_only_finding(tmp_path, services):
+    # A library with neither radarr nor sonarr fails the lax schema. b831d201 rejected this config too.
+    settings = valid_settings()
+    del settings["libraries"][0]["radarr"]
     settings["libraries"][0]["last_watched_threshold"] = "30"
+    settings["libraries"][0]["allow_empty_watch_history"] = "false"
     path = write_config(tmp_path, settings)
 
     result = validate.validate(path)
 
-    assert result["ok"] is True and result["errors"] == []
-    message = warnings_for(result)["libraries[0].last_watched_threshold"]
-    assert "'30'" in message and "read as the text '30'" in message
-    assert validate.run_validate(path) == 0
-    assert validate.run_validate(path, as_json=True) == 0
+    assert result["ok"] is False
+    assert any("radarr" in e["message"] and "sonarr" in e["message"] for e in result["errors"])
+    assert validate.run_validate(path) == 1
+    assert services.calls == []
+
+
+def test_check_schema_keeps_every_lax_error():
+    settings = valid_settings()
+    del settings["libraries"][0]["radarr"]
+    settings["libraries"][0]["last_watched_threshold"] = "30"
+
+    assert any(i.path == "libraries[0]" for i in validate.check_schema(settings))
 
 
 def test_a_value_startup_rejects_is_still_an_error(tmp_path, services):

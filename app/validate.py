@@ -125,26 +125,66 @@ def _read_as(error):
     )
 
 
-def check_schema(settings):
-    """Errors only. A wrong type that the lax schema would convert is a warning, see schema_warnings."""
+# Settings that startup uses as written, so a wrong type fails during the run. Value: what happens.
+CRASHES = {
+    "last_watched_threshold": "it raises a TypeError on the first watched title",
+    "added_at_threshold": "it raises a TypeError on the first title it checks",
+    "max_actions_per_run": "it raises a TypeError on the first title it counts",
+    "preview_next": "it raises a TypeError once the action limit is reached",
+    "action_delay": "it raises a TypeError when it waits between actions",
+}
+SSL_VERIFY_TEXT = "every https call fails with an invalid CA bundle path"
+
+
+def _crash(error):
+    """Why the run would fail on this wrong-typed value, or None when startup copes with it."""
+    key, value = error["loc"][-1] if error["loc"] else None, error.get("input")
+    if key == "ssl_verify" and not isinstance(value, bool) and value:
+        return SSL_VERIFY_TEXT
+    if key in CRASHES and not isinstance(value, (int, float)):
+        return CRASHES[key]
+    return None
+
+
+def _crash_message(error, why):
+    return (
+        f"{error['input']!r} is not the type the schema expects ({error['msg'].rstrip('.').lower()}). "
+        f"Startup does not convert it, so the run would crash: {why}. Write it as a plain value, without quotes"
+    )
+
+
+def _findings(settings):
+    """Split the schema findings into (errors, warnings).
+
+    Every lax error is an error. A strict-only finding, a wrong type the lax schema would convert,
+    is an error when the run would crash on it and a warning otherwise. Warnings only exist when
+    nothing else is wrong.
+    """
     settings = _normalized(settings)
-    broken = {tuple(e["loc"]) for e in _errors(settings, strict=False)}
-    issues = [
-        Issue("schema", _loc(e["loc"]) or "(root)", e["msg"])
-        for e in _errors(settings, strict=True) if tuple(e["loc"]) in broken
-    ]
-    issues += [Issue("schema", key.path, key.message()) for key in find_unknown_keys(settings)]
-    return issues
+    lax = _errors(settings, strict=False)
+    errors = [Issue("schema", _loc(e["loc"]) or "(root)", e["msg"]) for e in lax]
+    errors += [Issue("schema", key.path, key.message()) for key in find_unknown_keys(settings)]
+    warnings = []
+    lax_locs = {tuple(e["loc"]) for e in lax}
+    for e in _errors(settings, strict=True):
+        if tuple(e["loc"]) in lax_locs or "input" not in e or not e["loc"]:
+            continue
+        why = _crash(e)
+        if why:
+            errors.append(Issue("schema", _loc(e["loc"]), _crash_message(e, why)))
+        else:
+            warnings.append(Issue("schema", _loc(e["loc"]), _read_as(e)))
+    return errors, [] if errors else warnings
+
+
+def check_schema(settings):
+    """Errors only, see _findings."""
+    return _findings(settings)[0]
 
 
 def schema_warnings(settings):
     """Values of the wrong type that startup accepts but reads differently from what was meant."""
-    settings = _normalized(settings)
-    broken = {tuple(e["loc"]) for e in _errors(settings, strict=False)}
-    return [
-        Issue("schema", _loc(e["loc"]), _read_as(e))
-        for e in _errors(settings, strict=True) if tuple(e["loc"]) not in broken and "input" in e and e["loc"]
-    ]
+    return _findings(settings)[1]
 
 
 def check_rules(settings):
