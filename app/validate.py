@@ -170,6 +170,15 @@ def _secrets(settings):
     return list(logger.configured_secrets(settings))
 
 
+def _redact_issues(issues, settings):
+    """Remove configured secrets from messages and paths. Some parsers echo a value lowercased, so match that too."""
+    secrets = _secrets(settings)
+    secrets += [s.lower() for s in secrets if isinstance(s, str)]
+    for issue in issues:
+        issue.message = logger.redact_secrets(issue.message, secrets)
+        issue.path = logger.redact_secrets(issue.path, secrets)
+
+
 def _probe(path, secrets, check):
     try:
         check()
@@ -208,10 +217,8 @@ def validate(path):
         warnings = schema_warnings(settings) if not issues else []
         if not issues:
             issues += check_rules(settings)
-        # A secret can sit in the wrong field, and a rule message quotes the value it rejected.
-        secrets = _secrets(settings)
-        for issue in issues:
-            issue.message = logger.redact_secrets(issue.message, secrets)
+        # A secret can sit in the wrong field, or be a key, and a rule message quotes the value it rejected.
+        _redact_issues(issues + warnings, settings)
         if not issues:
             checked, connection_issues = check_connections(settings)
             issues += connection_issues
