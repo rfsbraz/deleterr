@@ -76,7 +76,11 @@ def collect(path):
             where = f"{key}[{index}]"
             fields = [item.get(f) if isinstance(item, dict) else None for f in ("name", "url", "api_key")]
             if not all(isinstance(f, str) and f for f in fields):
-                result["errors"].append({"path": where, "message": f"{where} needs a name, url and api_key"})
+                absent = [f for f, v in zip(("name", "url", "api_key"), fields) if not (isinstance(v, str) and v)]
+                result["errors"].append({"path": where, "message": f"{where} is missing {', '.join(absent)}"})
+                if isinstance(fields[0], str) and fields[0]:
+                    # The name is configured, so a library that uses it is not wrong. Its tags and profiles stay unchecked.
+                    result[key].append({"name": fields[0], "tags": None, "quality_profiles": None})
                 continue
             entry = {"name": item["name"], "tags": None, "quality_profiles": None}
             fetched = read(where, lambda fields=fields, key=key: _arr_lists(_client(key)(*fields)))
