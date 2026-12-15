@@ -497,6 +497,36 @@ class TestRequesterProtectionReasons:
         assert entries == []
 
 
+class TestReportWithDryRunOnALiveConfig:
+    """--dry-run --report-json with dry_run: false in the file. The real Deleterr runs over faked services."""
+
+    def test_writes_the_report_and_changes_nothing(self, monkeypatch, tmp_path, assert_no_deletions):
+        config, cleaner, radarr = build(dry_run=False)
+        target = tmp_path / "report.json"
+        monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+        monkeypatch.setattr(deleterr, "acquire_instance_lock", MagicMock(side_effect=AssertionError("no lock for a dry run")))
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr("app.validate.static_issues", MagicMock(return_value=[]))
+        monkeypatch.setattr(sys, "argv", ["deleterr", "--dry-run", "--report-json", str(target)])
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer") as plex, patch("app.deleterr.StateManager"), \
+                patch("app.deleterr.NotificationManager") as notifications, \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            with pytest.raises(SystemExit) as exit_info:
+                deleterr.main()
+
+        assert exit_info.value.code == 0
+        films = json.loads(target.read_text())["libraries"][0]
+        assert titles(films["would_delete"]) == ["Old Western"]
+        assert config.settings["dry_run"] is True
+        assert_no_deletions(radarr.del_movie)
+        notifications.return_value.send_run_summary.assert_not_called()
+        written = {"get_or_create_collection", "set_collection_visibility", "set_collection_summary",
+                   "set_collection_items", "add_label", "remove_label"}
+        assert not written & {call[0] for call in plex.return_value.method_calls}
+
+
 class TestCommand:
     """main() with --report-json. The run itself is faked, so these check the wiring."""
 
