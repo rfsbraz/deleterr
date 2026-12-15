@@ -7,6 +7,7 @@ changes a decision, and the report is only built when it is asked for.
 """
 
 import json
+import os
 import sys
 import tempfile
 from datetime import datetime
@@ -21,10 +22,14 @@ def target_problem(target, config_path):
         return None
     path = Path(target).resolve()
     config_file = Path(config_path).resolve()
-    if path == config_file or config_file.parent in path.parents:
+    if path == config_file or config_file.parent in path.parents or (path.exists() and config_file.exists() and path.samefile(config_file)):
         return f"--report-json {target} is the config file or inside its folder, pick another path"
     if path.is_dir():
         return f"--report-json {target} is a folder, give a file path"
+    if path.exists():
+        if not os.access(path, os.W_OK):
+            return f"--report-json {target} is not writable"
+        return None
     try:
         with tempfile.TemporaryFile(dir=path.parent):
             pass

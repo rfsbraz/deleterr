@@ -423,6 +423,8 @@ class Deleterr:
             plex_library = self.media_server.get_library(library_name)
         except Exception as e:
             logger.error(f"Failed to get Plex library '{library_name}': {e}")
+            if self.report is not None:
+                raise  # a report must not show an unreadable library as an empty scan
             return 0, [], [], [], [], []
 
         # Get death row items (items tagged on previous run)
