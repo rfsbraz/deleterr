@@ -372,6 +372,59 @@ GOLDEN_LOG = "\n".join([
 ]) + "\n"
 
 
+class TestRequesterProtectionReasons:
+    """The seerr requester check keeps a title for three different reasons. The report names the real one."""
+
+    LIB = dict(LIBRARY, exclude={"seerr": {"protect_unwatched_requesters": {
+        "min_request_age_days": 30, "user_mapping": {"mia_seerr": "mia"}}}})
+
+    def keep(self, request, watched=False):
+        report = DryRunReport()
+        config, cleaner, radarr = build(library=self.LIB)
+        cleaner.report, cleaner._report_library = report, "Films"
+        cleaner.seerr = MagicMock()
+        cleaner.seerr.get_request_data.return_value = request
+        cleaner.seerr.is_requested.return_value = False
+        cleaner.watch_provider = MagicMock()
+        cleaner.watch_provider.has_user_watched.return_value = watched
+        media = {"id": 1, "title": "Old Western", "year": 2001, "tmdbId": 11}
+        item = plex_item(1, "Old Western", [], [], 900)
+
+        kept = not cleaner.check_exclusions(self.LIB, media, item, plex_library_key=1)
+
+        report.add_library(self.LIB, "movie", "Radarr Test", [], [])
+        return kept, report.to_dict()["libraries"][0]["kept"]
+
+    def request(self, days, requester):
+        created = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return {"created_at": created, "requested_by": requester}
+
+    def test_a_request_inside_the_grace_period(self):
+        kept, entries = self.keep(self.request(2, {"username": "mia_seerr"}))
+
+        assert kept
+        assert entries[0]["rule"] == "exclude.seerr"
+        assert "min_request_age_days" in entries[0]["detail"]
+
+    def test_a_requester_who_cannot_be_mapped(self):
+        kept, entries = self.keep(self.request(90, {}))
+
+        assert kept
+        assert "no Tautulli user" in entries[0]["detail"]
+
+    def test_a_requester_who_has_not_watched_it(self):
+        kept, entries = self.keep(self.request(90, {"username": "mia_seerr"}), watched=False)
+
+        assert kept
+        assert "has not watched" in entries[0]["detail"]
+
+    def test_a_requester_who_has_watched_it_keeps_nothing(self):
+        kept, entries = self.keep(self.request(90, {"username": "mia_seerr"}), watched=True)
+
+        assert not kept
+        assert entries == []
+
+
 class TestCommand:
     """main() with --report-json. The run itself is faked, so these check the wiring."""
 

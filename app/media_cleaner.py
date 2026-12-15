@@ -1942,11 +1942,12 @@ class MediaCleaner:
             return self._rejected(media_data, "exclude.seerr")
 
         # Seerr requester watch check (requires seerr + tautulli)
+        why = []
         if not check_excluded_seerr_requester_watch(
             media_data, plex_media_item, exclude, self.seerr,
-            self.watch_provider, plex_library_key
+            self.watch_provider, plex_library_key, why=why
         ):
-            return self._rejected(media_data, "exclude.seerr", "protected unwatched requester")
+            return self._rejected(media_data, "exclude.seerr", "; ".join(why) or "protected requester")
 
         return True
 
@@ -2418,7 +2419,8 @@ def _resolve_tautulli_username(request_data, user_mapping):
 
 
 def check_excluded_seerr_requester_watch(
-    media_data, plex_media_item, exclude, seerr_instance, tautulli_instance, plex_library_key
+    media_data, plex_media_item, exclude, seerr_instance, tautulli_instance, plex_library_key,
+    why=None,
 ):
     """
     Check if media should be protected because the Seerr requester hasn't watched it.
@@ -2434,6 +2436,8 @@ def check_excluded_seerr_requester_watch(
     Returns:
         True if media should NOT be excluded (i.e., is actionable / allow deletion)
         False if media should be excluded (i.e., protect from deletion)
+
+    why: optional list. When the title is protected, the reason is appended (for the dry run report).
     """
     seerr_config = exclude.get("seerr", {})
     protect_config = seerr_config.get("protect_unwatched_requesters", {})
@@ -2467,6 +2471,8 @@ def check_excluded_seerr_requester_watch(
                     f"'{media_data.get('title')}' request is {age_days} days old "
                     f"(grace period: {min_age} days), protecting"
                 )
+                if why is not None:
+                    why.append(f"the request is {age_days} days old, inside min_request_age_days ({min_age})")
                 return False  # Protect: within grace period
 
             max_days = protect_config.get("max_protection_days")
@@ -2489,6 +2495,8 @@ def check_excluded_seerr_requester_watch(
         logger.debug(
             f"'{media_data.get('title')}' requested by unmappable user, protecting by default"
         )
+        if why is not None:
+            why.append("the requester has no Tautulli user in user_mapping, so watching cannot be checked")
         return False  # Protect: can't determine if user watched
 
     # Determine the appropriate rating key for the Tautulli query
@@ -2515,6 +2523,8 @@ def check_excluded_seerr_requester_watch(
         logger.debug(
             f"'{media_data.get('title')}' not watched by requester '{tautulli_user}', protecting"
         )
+        if why is not None:
+            why.append(f"the requester ({tautulli_user}) has not watched it")
         return False  # Protect: requester hasn't watched
 
     logger.debug(
