@@ -616,6 +616,7 @@ def _lists_saved_items(value):
 def _judges_by_collection(value):
     cleaner = MagicMock(watched_collections={"Saga"})
     cleaner.get_item_collections.return_value = {"Saga"}
+    cleaner._rejected.return_value = False  # later branches hand a skipped title to a report helper
     return not MediaCleaner.check_collections(cleaner, value, {"title": "Old Western"}, MagicMock())
 
 
