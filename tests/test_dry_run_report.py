@@ -13,6 +13,7 @@ import pytest
 from app import deleterr, logger as app_logger
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
+from app.modules.plex import PlexMediaServer
 from app.report import DryRunReport
 
 NOW = datetime.now()
@@ -252,6 +253,40 @@ class TestReportContent:
 
     def test_an_unreadable_leaving_soon_collection_is_still_skipped_quietly_without_a_report(self):
         instance = self.leaving_soon_run(None, self.plex_with_unreadable_collection())
+
+        assert instance.library_failures == []
+
+    @staticmethod
+    def sonarr_label_run(report):
+        """A Sonarr Leaving Soon library whose Plex label search fails, through the real PlexMediaServer lookup."""
+        library = {"name": "Series", "sonarr": "Sonarr Test", "action_mode": "delete",
+                   "leaving_soon": {"labels": {"name": "leaving-soon"}}}
+        config = MagicMock(settings={
+            "dry_run": True, "plex": {"url": "http://plex.invalid", "token": "t"},
+            "radarr": [], "sonarr": [{"name": "Sonarr Test", "url": "http://sonarr.invalid", "api_key": "k"}],
+            "libraries": [library],
+        })
+        plex_library = MagicMock(title="Series")
+        plex_library.search.side_effect = RuntimeError("plex is down")
+        plex = MagicMock()
+        plex.get_library.return_value = plex_library
+        plex.get_items_with_label = lambda lib, label, **kwargs: PlexMediaServer.get_items_with_label(plex, lib, label, **kwargs)
+        sonarr = MagicMock()
+        sonarr.get_disk_space.return_value = []
+        sonarr.get_series.return_value = [{"id": 1, "title": "Quiet Show", "statistics": {"sizeOnDisk": 1}}]
+        with patch("app.deleterr.MediaCleaner"), patch("app.deleterr.PlexMediaServer", return_value=plex),                 patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"),                 patch("app.deleterr.DRadarr"), patch("app.deleterr.DSonarr", return_value=sonarr):
+            return Deleterr(config, **({"report": report} if report is not None else {}))
+
+    def test_a_failed_label_lookup_is_a_failed_library_for_a_sonarr_library(self):
+        report = DryRunReport()
+
+        instance = self.sonarr_label_run(report)
+
+        assert [name for name, _ in instance.library_failures] == ["Series"]
+        assert report.to_dict()["libraries"] == []
+
+    def test_a_failed_label_lookup_is_still_logged_and_skipped_without_a_report(self):
+        instance = self.sonarr_label_run(None)
 
         assert instance.library_failures == []
 
