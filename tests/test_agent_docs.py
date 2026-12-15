@@ -394,3 +394,13 @@ def test_the_draft_starts_from_the_existing_file_and_keeps_every_safeguard():
     assert "only what the user asked" in step
     guide = next(line for line in AGENTS.read_text(encoding="utf-8").splitlines() if line.startswith("3."))
     assert "existing" in guide and "exclusion" in guide and "did not ask" in guide
+
+def test_a_skipped_exclusion_is_a_blocker_and_never_goes_live_with_a_protected_title_listed():
+    step5 = skill_step(5)
+    guide = next(line for line in AGENTS.read_text(encoding="utf-8").splitlines() if line.startswith("5."))
+
+    for text in (step5, guide):
+        assert "Traktpy does not support" in text and "Skipping" in text
+        assert "Seerr API" in text and "Cannot reach Seerr" in text
+        assert "blocker" in text and "exclusion" in text
+    assert "protected title" in skill_step(8) and "would_delete" in skill_step(8)
