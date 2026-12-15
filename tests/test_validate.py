@@ -279,15 +279,65 @@ def test_preview_next_zero_is_accepted_with_leaving_soon_like_startup_does(tmp_p
     assert result["ok"] is True, result["errors"]
 
 
-def test_values_of_the_wrong_type_are_not_silently_converted(tmp_path, services):
-    # Startup uses the raw value, so the string "false" would be truthy there. The check must not convert it.
+def warnings_for(result):
+    return {w["path"]: w["message"] for w in result["warnings"]}
+
+
+def test_a_string_bool_is_a_warning_that_says_how_startup_reads_it(tmp_path, services, capsys):
+    # Startup does not convert "false": any non-empty string is truthy there.
     settings = valid_settings()
     settings["libraries"][0]["allow_empty_watch_history"] = "false"
+    path = write_config(tmp_path, settings)
+
+    result = validate.validate(path)
+
+    assert result["ok"] is True and result["errors"] == []
+    message = warnings_for(result)["libraries[0].allow_empty_watch_history"]
+    assert "'false'" in message and "read as true" in message
+    assert validate.run_validate(path) == 0
+    assert "WARNING [schema] libraries[0].allow_empty_watch_history" in capsys.readouterr().out
+    assert validate.run_validate(path, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["warnings"]
+
+
+def test_a_numeric_string_is_a_warning_that_says_how_startup_reads_it(tmp_path, services, capsys):
+    settings = valid_settings()
+    settings["libraries"][0]["last_watched_threshold"] = "30"
+    path = write_config(tmp_path, settings)
+
+    result = validate.validate(path)
+
+    assert result["ok"] is True and result["errors"] == []
+    message = warnings_for(result)["libraries[0].last_watched_threshold"]
+    assert "'30'" in message and "read as the text '30'" in message
+    assert validate.run_validate(path) == 0
+    assert validate.run_validate(path, as_json=True) == 0
+
+
+def test_a_value_startup_rejects_is_still_an_error(tmp_path, services):
+    # Startup checks this one itself and refuses a string.
+    settings = valid_settings()
+    settings["libraries"][1]["exclude"] = {"seerr": {"min_request_age_days": "30"}}
+    settings["seerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
 
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is False
-    assert paths(result) == {"libraries[0].allow_empty_watch_history"}
+    assert {e["path"] for e in result["errors"]} == {"libraries[1]"}
+
+
+def test_a_value_that_cannot_be_converted_is_an_error_not_a_warning(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0]["last_watched_threshold"] = "a year"
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False and result["warnings"] == []
+    assert paths(result) == {"libraries[0].last_watched_threshold"}
+
+
+def test_a_clean_config_has_no_warnings(tmp_path, services):
+    assert validate.validate(write_config(tmp_path, valid_settings()))["warnings"] == []
 
 
 BUNDLED = sorted(glob.glob("tests/configs/*.y*ml") + glob.glob("tests/integration/configs/*.y*ml") + ["config/settings.yaml.example"])

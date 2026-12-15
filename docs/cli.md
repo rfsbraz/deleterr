@@ -19,7 +19,7 @@ deleterr --validate --config settings.yaml
 It checks the file in this order, and stops at the first stage that finds problems:
 
 1. **file**: the file exists, is valid YAML and every `!env` variable is set.
-2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) with its exact type (the string "false" is not accepted for a boolean), and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion).
+2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion). A value of the wrong type that startup accepts without converting, such as the string `"false"` for a boolean, is a **warning**, not an error. It says how startup reads the value (`"false"` is read as true), and it does not change the exit code. A value startup rejects is still an error.
 3. **rules**: the same rules Deleterr applies at startup, for example a library that points at a Radarr or Sonarr instance that is not configured, a bad `leaving_soon.duration` or an invalid `sort` field.
 4. **connection**: Plex, Tautulli (if configured) and every Radarr and Sonarr instance answer.
 
@@ -44,11 +44,12 @@ The exit code is `0` when the config is valid and `1` when it is not.
   "checked": ["plex", "radarr[0]"],
   "errors": [
     {"stage": "connection", "path": "radarr[0]", "message": "ConnectionError: Connection refused"}
-  ]
+  ],
+  "warnings": []
 }
 ```
 
-`stage` is one of `file`, `schema`, `rules` and `connection`. Secrets such as API keys and tokens are removed from messages.
+`stage` is one of `file`, `schema`, `rules` and `connection`. `warnings` use the same fields and never make `ok` false. Secrets such as API keys and tokens are removed from messages.
 
 !!! note "Read only"
     `--validate` only reads. It never starts a cleanup, tags items or deletes anything, whatever else is in the config or on the command line. Tag and quality profile names are not checked here, only that the services answer. Trakt, MDBList and Seerr are not contacted.
