@@ -342,6 +342,16 @@ def test_a_broken_yaml_file_never_puts_a_secret_in_the_output(tmp_path, services
     assert "secret-token-fiction" not in json.dumps(result)
 
 
+def test_library_names_are_matched_like_plex_does(tmp_path, services):
+    # Plex looks a library up ignoring case and surrounding spaces, so the cleaner accepts these.
+    settings = settings_with_references()
+    settings["libraries"][0]["name"] = " films "
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert ("libraries[0].name", " films ") not in missing(result)
+
+
 class TestReadOnly:
     """--inventory only reads. The fakes fail on any other call, and no run object is built."""
 
