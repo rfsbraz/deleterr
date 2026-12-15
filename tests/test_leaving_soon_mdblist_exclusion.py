@@ -3,6 +3,8 @@
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
 
@@ -26,6 +28,12 @@ def _mdblist_response(url, **kwargs):
     response = MagicMock(headers={})
     response.json.return_value = {"movies": [{"id": 2}], "shows": [{"tvdb_id": 12}]}
     return response
+
+
+@pytest.fixture(autouse=True)
+def mdblist_get():
+    with patch("app.modules.mdblist.requests.get", side_effect=_mdblist_response) as get:
+        yield get
 
 
 def _build(mdblist_key="KEY"):
@@ -84,8 +92,7 @@ def _show_setup(deleterr):
 
 
 def _death_row(deleterr, instance, library, media_type, all_data=None):
-    with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True), \
-            patch("app.modules.mdblist.requests.get", side_effect=_mdblist_response):
+    with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
         return deleterr._process_death_row(library, instance, media_type, all_data)
 
 
@@ -140,32 +147,29 @@ def test_leaving_soon_candidates_match_the_normal_flow():
     radarr = _movie_setup(deleterr)
     library = _movie_library(exclude={"mdblist": MDBLIST})
 
-    with patch("app.modules.mdblist.requests.get", side_effect=_mdblist_response):
-        normal = deleterr.media_cleaner.get_ordered_candidates(library, radarr, "movie")
+    normal = deleterr.media_cleaner.get_ordered_candidates(library, radarr, "movie")
     _, _, preview, *_ = _death_row(deleterr, radarr, library, "movie")
 
     assert _titles(preview) == _titles(normal) == ["Alpha", "Gamma"]
 
 
-def test_no_mdblist_config_changes_nothing():
+def test_no_mdblist_config_changes_nothing(mdblist_get):
     deleterr = _build()
     radarr = _movie_setup(deleterr)
 
-    with patch("app.modules.mdblist.requests.get") as get:
-        _, _, preview, *_ = _death_row(deleterr, radarr, _movie_library(), "movie")
+    _, _, preview, *_ = _death_row(deleterr, radarr, _movie_library(), "movie")
 
     assert _titles(preview) == sorted(MOVIES.values())
-    get.assert_not_called()
+    mdblist_get.assert_not_called()
 
 
-def test_mdblist_without_an_api_key_behaves_like_the_normal_flow():
+def test_mdblist_without_an_api_key_behaves_like_the_normal_flow(mdblist_get):
     deleterr = _build(mdblist_key=None)
     radarr = _movie_setup(deleterr)
     library = _movie_library(exclude={"mdblist": MDBLIST})
 
-    with patch("app.modules.mdblist.requests.get") as get:
-        normal = deleterr.media_cleaner.get_ordered_candidates(library, radarr, "movie")
-        _, _, preview, *_ = _death_row(deleterr, radarr, library, "movie")
+    normal = deleterr.media_cleaner.get_ordered_candidates(library, radarr, "movie")
+    _, _, preview, *_ = _death_row(deleterr, radarr, library, "movie")
 
     assert _titles(preview) == _titles(normal) == sorted(MOVIES.values())
-    get.assert_not_called()
+    mdblist_get.assert_not_called()
