@@ -210,6 +210,8 @@ def banner_lines(monkeypatch, caplog, config_dry_run, flags, mode):
     settings = {"scheduler": {"enabled": mode == "--scheduler"}}
     if config_dry_run is not None:
         settings["dry_run"] = config_dry_run
+    # A real init_logger() elsewhere in the suite turns propagation off, which hides records from caplog.
+    monkeypatch.setattr(logging.getLogger("deleterr"), "propagate", True)
     config = Config(settings)
     with patch.object(Config, "validate_config", return_value=True), \
             patch("app.scheduler.DeleterrScheduler"), \
