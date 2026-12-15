@@ -124,31 +124,50 @@ def _read_as(error):
     )
 
 
-# Settings that startup uses as written, so a wrong type fails during the run. Value: what happens.
-CRASHES = {
-    "last_watched_threshold": "it raises a TypeError on the first watched title",
-    "added_at_threshold": "it raises a TypeError on the first title it checks",
-    "max_actions_per_run": "it raises a TypeError on the first title it counts",
-    "preview_next": "it raises a TypeError once the action limit is reached",
-    "action_delay": "it raises a TypeError when it waits between actions",
+# Startup never converts a wrong type: it uses the value as written. A wrong-typed value is an error
+# unless its field is listed here. These consumers only test the value for truthiness, so "false"
+# acts as true and 0 as false. tests/test_validate.py proves each one against its real consumer.
+WARN_ONLY = {
+    "libraries.allow_empty_watch_history",
+    "notifications.notify_on_dry_run",
+    "notifications.include_preview",
+    "notifications.email.use_tls",
+    "notifications.email.use_ssl",
 }
-SSL_VERIFY_TEXT = "every https call fails with an invalid CA bundle path"
+
+# What goes wrong with a wrong-typed value in the fields that are not on the allowlist.
+CRASHES = "the run would crash"
+EFFECTS = {
+    "ssl_verify": "every https call fails with an invalid CA bundle path",
+    "action_delay": f"{CRASHES}: it raises a TypeError when it waits between actions",
+    "libraries.last_watched_threshold": f"{CRASHES}: it raises a TypeError on the first watched title",
+    "libraries.added_at_threshold": f"{CRASHES}: it raises a TypeError on the first title it checks",
+    "libraries.max_actions_per_run": f"{CRASHES}: it raises a TypeError on the first title it counts",
+    "libraries.preview_next": f"{CRASHES}: it raises a TypeError, or fails as a slice bound, when the preview is cut",
+    "libraries.leaving_soon.batch_size": f"{CRASHES}: it raises a TypeError, or fails as a slice bound, when the batch is cut",
+    "libraries.exclude.release_years": f"{CRASHES}: it raises a TypeError when the release year is compared",
+    "libraries.exclude.mdblist.max_items_per_list": "it raises a MdblistError, so the library is skipped on every run",
+    "notifications.webhook.timeout": "it raises a ValueError, so the notification is never sent",
+    "libraries.exclude.seerr.min_request_age_days": "startup refuses it",
+    "notifications.min_deletions_to_notify": "startup refuses it",
+    "libraries.exclude.radarr.monitored": "the exclusion compares it with == against a boolean, so it never matches and nothing is protected",
+    "libraries.exclude.sonarr.monitored": "the exclusion compares it with == against a boolean, so it never matches and nothing is protected",
+}
+UNKNOWN_EFFECT = "the value is used as written, and the setting may not do what you meant"
 
 
-def _crash(error):
-    """Why the run would fail on this wrong-typed value, or None when startup copes with it."""
-    key, value = error["loc"][-1] if error["loc"] else None, error.get("input")
-    if key == "ssl_verify" and not isinstance(value, bool) and value:
-        return SSL_VERIFY_TEXT
-    if key in CRASHES and not isinstance(value, (int, float)):
-        return CRASHES[key]
-    return None
+def _field(loc):
+    """The schema path of a field, without list positions: libraries[0].exclude.radarr.monitored becomes libraries.exclude.radarr.monitored."""
+    return ".".join(str(part) for part in loc if not isinstance(part, int))
 
 
-def _crash_message(error, why):
+def _error_message(error):
+    if "input" not in error:
+        return error["msg"]
+    effect = EFFECTS.get(_field(error["loc"]), UNKNOWN_EFFECT)
     return (
         f"{error['input']!r} is not the type the schema expects ({error['msg'].rstrip('.').lower()}). "
-        f"Startup does not convert it, so the run would crash: {why}. Write it as a plain value, without quotes"
+        f"Startup does not convert it, so {effect}. Write it as a plain value, without quotes"
     )
 
 
@@ -156,8 +175,7 @@ def _findings(settings):
     """Split the schema findings into (errors, warnings).
 
     Every lax error is an error. A strict-only finding, a wrong type the lax schema would convert,
-    is an error when the run would crash on it and a warning otherwise. Warnings only exist when
-    nothing else is wrong.
+    is an error too, unless its field is in WARN_ONLY. Warnings only exist when nothing else is wrong.
     """
     settings = _normalized(settings)
     lax = _errors(settings, strict=False)
@@ -166,13 +184,12 @@ def _findings(settings):
     warnings = []
     lax_locs = {tuple(e["loc"]) for e in lax}
     for e in _errors(settings, strict=True):
-        if tuple(e["loc"]) in lax_locs or "input" not in e or not e["loc"]:
+        if tuple(e["loc"]) in lax_locs:
             continue
-        why = _crash(e)
-        if why:
-            errors.append(Issue("schema", _loc(e["loc"]), _crash_message(e, why)))
-        else:
+        if _field(e["loc"]) in WARN_ONLY and "input" in e:
             warnings.append(Issue("schema", _loc(e["loc"]), _read_as(e)))
+        else:
+            errors.append(Issue("schema", _loc(e["loc"]) or "(root)", _error_message(e)))
     return errors, [] if errors else warnings
 
 

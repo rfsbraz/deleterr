@@ -3,12 +3,19 @@
 import glob
 import json
 import sys
-from unittest.mock import MagicMock
+import typing
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
+from pydantic import BaseModel
 
 from app import deleterr, validate
+from app.media_cleaner import MediaCleaner, WatchDataError
+from app.modules.notifications.manager import NotificationManager
+from app.modules.notifications.models import DeletedItem, RunResult
+from app.modules.notifications.providers.email import EmailProvider
+from app.schema import DeleterrConfig
 
 PLEX_TOKEN = "plex-token-fiction"
 RADARR_KEY = "radarr-key-fiction"
@@ -387,14 +394,155 @@ def test_ssl_verify_written_as_text_is_an_error_because_every_https_call_fails(t
     assert "CA bundle" in error["message"] and "false" in error["message"]
 
 
-def test_a_falsy_ssl_verify_that_is_not_a_bool_is_only_a_warning(tmp_path, services):
+def test_a_falsy_ssl_verify_that_is_not_a_bool_is_an_error_too(tmp_path, services):
+    # ssl_verify is not on the allowlist, so any value that is not a bool is an error.
     settings = valid_settings()
     settings["ssl_verify"] = 0
 
     result = validate.validate(write_config(tmp_path, settings))
 
-    assert result["ok"] is True
-    assert "read as false" in warnings_for(result)["ssl_verify"]
+    assert result["ok"] is False and paths(result) == {"ssl_verify"}
+
+
+def set_at(settings, path, value):
+    """Set a dotted path. 'libraries.0.exclude.radarr.monitored' addresses a list item by position."""
+    *parents, last = path.split(".")
+    target = settings
+    for part in parents:
+        target = target[int(part)] if part.isdigit() else target.setdefault(part, {})
+    target[last] = value
+
+
+# What QA reproduced on 14d2b498, plus a float where a count is used as a slice bound.
+REPRODUCTIONS = [
+    ("libraries.0.exclude.radarr.monitored", "false", "nothing is protected"),
+    ("libraries.0.exclude.radarr.monitored", "true", "nothing is protected"),
+    ("libraries.1.exclude.sonarr.monitored", "false", "nothing is protected"),
+    ("libraries.1.exclude.sonarr.monitored", "true", "nothing is protected"),
+    ("libraries.0.leaving_soon.batch_size", "5", "would crash"),
+    ("libraries.0.leaving_soon.batch_size", 5.0, "would crash"),
+    ("libraries.0.preview_next", 5.0, "would crash"),
+    ("libraries.0.max_actions_per_run", 5.0, "would crash"),
+    ("libraries.0.exclude.release_years", "5", "would crash"),
+    ("libraries.0.exclude.mdblist.max_items_per_list", "5", "skipped on every run"),
+    ("notifications.webhook.timeout", "30", "never sent"),
+]
+
+
+@pytest.mark.parametrize("path, value, effect", REPRODUCTIONS)
+def test_a_wrong_type_that_breaks_its_consumer_is_an_error_that_exits_1(tmp_path, services, capsys, path, value, effect):
+    settings = valid_settings()
+    settings["notifications"] = {"webhook": {"url": "http://hook.invalid"}}
+    set_at(settings, "libraries.0.leaving_soon", {"collection": {"name": "Leaving Soon"}}) if "leaving_soon" in path else None
+    set_at(settings, path, value)
+    config = write_config(tmp_path, settings)
+
+    result = validate.validate(config)
+
+    assert result["ok"] is False and result["warnings"] == []
+    [error] = [e for e in result["errors"] if e["path"] == path.replace(".0.", "[0].").replace(".1.", "[1].")]
+    assert effect in error["message"] and "read as" not in error["message"]
+    assert validate.run_validate(config) == 1
+    assert services.calls == []
+
+
+# Fields on the allowlist, each with the real consumer. A truthy value must act as true, a falsy one as false.
+def _guard_allows(value):
+    library = {"name": "Films", "allow_empty_watch_history": value}
+    cleaner = MagicMock()
+    try:
+        MediaCleaner.guard_empty_watch_activity(cleaner, library, {}, 10)
+    except WatchDataError:
+        return False
+    return True
+
+
+def _notifies_on_dry_run(value):
+    config = MagicMock(settings={"notifications": {"enabled": True, "notify_on_dry_run": value, "webhook": {"url": "https://example.com"}}})
+    result = RunResult(is_dry_run=True)
+    result.add_deleted(DeletedItem("Movie", 2020, "movie", 1, "Movies", "Radarr"))
+    return NotificationManager(config).should_notify(result)
+
+
+def _notifies_on_preview_only(value):
+    config = MagicMock(settings={"notifications": {"enabled": True, "include_preview": value, "webhook": {"url": "https://example.com"}}})
+    result = RunResult(is_dry_run=False)
+    result.add_preview(DeletedItem("Movie", 2020, "movie", 1, "Movies", "Radarr"))
+    return NotificationManager(config).should_notify(result)
+
+
+def _smtp_calls(value, key):
+    base = {"smtp_server": "smtp.example.com", "smtp_port": 587, "from_address": "a@example.com", "to_addresses": ["b@example.com"]}
+    base.update({"use_tls": False, "use_ssl": False}, **{key: value})
+    with patch("app.modules.notifications.providers.email.smtplib.SMTP") as plain,             patch("app.modules.notifications.providers.email.smtplib.SMTP_SSL") as secure:
+        EmailProvider(base)._create_smtp_connection()
+    return plain.return_value.starttls.called, secure.called
+
+
+CONSUMERS = {
+    "libraries.allow_empty_watch_history": _guard_allows,
+    "notifications.notify_on_dry_run": _notifies_on_dry_run,
+    "notifications.include_preview": _notifies_on_preview_only,
+    "notifications.email.use_tls": lambda v: _smtp_calls(v, "use_tls")[0],
+    "notifications.email.use_ssl": lambda v: _smtp_calls(v, "use_ssl")[1],
+}
+SMTP = {"smtp_server": "smtp.example.com", "from_address": "a@example.com", "to_addresses": ["b@example.com"]}
+
+
+def test_the_allowlist_is_exactly_the_fields_with_a_consumer_proof():
+    assert validate.WARN_ONLY == set(CONSUMERS)
+
+
+@pytest.mark.parametrize("field", sorted(CONSUMERS))
+@pytest.mark.parametrize("value, truthy", [("false", True), ("no", True), (1, True), (0, False)])
+def test_an_allowlisted_field_is_read_by_its_consumer_exactly_as_the_warning_says(tmp_path, services, field, value, truthy):
+    # The consumer only tests the value for truthiness, so "false" acts as true and 0 as false.
+    assert bool(CONSUMERS[field](value)) is truthy
+
+    settings = valid_settings()
+    if field.startswith("notifications.email"):
+        settings["notifications"] = {"email": dict(SMTP)}
+    set_at(settings, field.replace("libraries.", "libraries.0."), value)
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True and result["errors"] == []
+    message = warnings_for(result)[field.replace("libraries.", "libraries[0].")]
+    assert f"read as {str(truthy).lower()}" in message
+
+
+def _leaf_fields(model=DeleterrConfig, path=(), seen=None):
+    """Every bool and int setting in the schema, as dotted paths."""
+    seen = set() if seen is None else seen
+    for name, info in model.model_fields.items():
+        for kind in typing.get_args(info.annotation) or (info.annotation,):
+            for inner in typing.get_args(kind) or (kind,):
+                if isinstance(inner, type) and issubclass(inner, BaseModel) and inner not in seen:
+                    seen.add(inner)
+                    yield from _leaf_fields(inner, path + (name,), seen)
+                elif inner in (bool, int):
+                    yield ".".join(path + (name,)), inner
+
+
+LEAVES = dict(_leaf_fields())
+
+
+def test_every_bool_and_number_setting_in_the_schema_was_decided():
+    assert set(CONSUMERS) <= set(LEAVES) and len(LEAVES) >= 38
+
+
+@pytest.mark.parametrize("field", sorted(set(LEAVES) - set(CONSUMERS)))
+def test_every_field_off_the_allowlist_is_an_error_when_it_has_the_wrong_type(field):
+    right, wrong = (True, "true") if LEAVES[field] is bool else (5, "5")
+    settings = valid_settings()
+    settings["libraries"][0]["leaving_soon"] = {"collection": {"name": "Leaving Soon"}}
+    path = field.replace("libraries.", "libraries.0.", 1)
+
+    set_at(settings, path, right)
+    assert validate.check_schema(settings) == [], field
+    set_at(settings, path, wrong)
+
+    assert validate.check_schema(settings), field
+    assert validate.schema_warnings(settings) == [], field
 
 
 def test_a_lax_error_is_never_dropped_because_of_a_strict_only_finding(tmp_path, services):
@@ -430,7 +578,7 @@ def test_a_value_startup_rejects_is_still_an_error(tmp_path, services):
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is False
-    assert {e["path"] for e in result["errors"]} == {"libraries[1]"}
+    assert paths(result) == {"libraries[1].exclude.seerr.min_request_age_days"}
 
 
 def test_a_value_that_cannot_be_converted_is_an_error_not_a_warning(tmp_path, services):
