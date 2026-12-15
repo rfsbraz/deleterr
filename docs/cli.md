@@ -107,7 +107,7 @@ deleterr --dry-run --report-json report.json --config settings.yaml
 deleterr --dry-run --report-json - --config settings.yaml
 ```
 
-Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
+Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. The path must be writable, and it is checked before the scan starts. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
 
 A report run never deletes or tags anything, does not take the instance lock and does not send notifications. The normal dry-run log output is unchanged, and the report is built only when you ask for it. It exits with `1` if a library failed or the config has problems, and with `0` otherwise.
 

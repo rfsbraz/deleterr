@@ -1583,8 +1583,11 @@ def main():
             parser.error("--report-json needs a file path, or '-' for stdout")
         if not args.dry_run:
             parser.error("--report-json needs --dry-run, it only reports")
-        from app.report import DryRunReport
+        from app.report import DryRunReport, target_problem
         from app.validate import static_issues
+
+        if problem := target_problem(args.report_json, args.config):
+            parser.error(problem)
 
         if problems := static_issues(args.config):
             for problem in problems:

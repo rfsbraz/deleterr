@@ -8,9 +8,29 @@ changes a decision, and the report is only built when it is asked for.
 
 import json
 import sys
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 from app.constants import COLLECTION_GROUP_KEY
+
+
+def target_problem(target, config_path):
+    """Why the report cannot go to this path, or None. '-' means stdout."""
+    if target == "-":
+        return None
+    path = Path(target).resolve()
+    config_file = Path(config_path).resolve()
+    if path == config_file or config_file.parent in path.parents:
+        return f"--report-json {target} is the config file or inside its folder, pick another path"
+    if path.is_dir():
+        return f"--report-json {target} is a folder, give a file path"
+    try:
+        with tempfile.TemporaryFile(dir=path.parent):
+            pass
+    except OSError as err:
+        return f"--report-json {target} cannot be written: {err.strerror}"
+    return None
 
 
 def _title(media):
@@ -56,6 +76,8 @@ class DryRunReport:
         """Close a library: what it would delete now, and what comes next."""
         name = library.get("name", "Unknown")
         conditions = self._matched.pop(name, {})
+        if preview is None:
+            self.note(name, "every title on the death row is still waiting for leaving_soon.duration, so no titles were evaluated")
 
         def entries(items):
             return [
