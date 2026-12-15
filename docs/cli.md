@@ -67,7 +67,7 @@ Lists what is on your setup and checks the names your `settings.yaml` uses. It i
 - **Plex libraries**: name and type.
 - **Radarr and Sonarr**: each instance with its tags and quality profiles.
 - **Tautulli users**: username and friendly name.
-- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read.
+- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read. An instance that has a name but no url or api_key is reported as an error, and the names that use it are `UNCHECKED`, not `MISSING`.
 
 ```text
 Plex libraries:
