@@ -196,6 +196,56 @@ def test_text_output_lists_path_and_message(tmp_path, services, capsys):
     assert "OK plex is reachable" in out
 
 
+def test_yaml_errors_do_not_echo_the_source_line(tmp_path):
+    path = tmp_path / "bad.yaml"
+    path.write_text('plex:\n  token: "actual-plex-token" trailing\n', encoding="utf-8")
+
+    result = validate.validate(str(path))
+
+    assert result["errors"][0]["stage"] == "file"
+    assert "line 2" in result["errors"][0]["message"]
+    assert "actual-plex-token" not in json.dumps(result)
+
+
+def test_unreadable_config_path_is_a_file_error(tmp_path):
+    result = validate.validate(str(tmp_path))
+
+    assert result["ok"] is False
+    assert result["errors"][0]["stage"] == "file"
+
+
+def test_exclusion_rules_that_need_no_network_are_checked(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][1]["exclude"] = {"sonarr": {"status": ["typo"]}}
+    settings["libraries"][0]["exclude"] = {"radarr": {"tags": ["keep"]}}
+    settings["libraries"][1]["exclude"]["radarr"] = {"paths": ["/x"]}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert paths(result) == {"libraries[1]"}
+    assert services.calls == []
+
+
+def test_exclusion_tags_and_profiles_are_not_looked_up_by_validate(tmp_path, services):
+    settings = valid_settings()
+    settings["libraries"][0]["exclude"] = {"radarr": {"tags": ["keep"], "quality_profiles": ["HD"]}}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is True
+    assert ("radarr", "get_tags") not in services.calls
+
+
+def test_legacy_overseerr_keys_are_accepted(tmp_path, services):
+    settings = valid_settings()
+    settings["overseerr"] = {"url": "http://seerr.invalid:5055", "api_key": "seerr-key-fiction"}
+    settings["libraries"][0]["exclude"] = {"overseerr": {"request_status": ["pending"]}}
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert not [e for e in result["errors"] if e["stage"] == "schema"], result["errors"]
+
+
 class TestNeverDeletes:
     """--validate only reads. The fakes fail on any other call, and no run object is ever built."""
 
