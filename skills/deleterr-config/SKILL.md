@@ -15,7 +15,7 @@ Deleterr deletes movies and shows from Radarr and Sonarr based on Plex watch his
 
 - Keep `dry_run: true`. Do not change it, and do not suggest changing it, until the user says in their own words that they want real deletions. Then change only that line and tell them the next run deletes.
 - None of the commands below deletes anything. `--validate`, `--inventory` and `--dry-run --report-json` are read only. Never run Deleterr without `--dry-run` yourself, and never run `--free-up`.
-- Never invent a library, instance, tag, quality profile, Tautulli user or collection name. Take names from `--inventory` output only.
+- Never invent a library, instance, tag, quality profile or Tautulli user name. Take them from `--inventory` output only. `--inventory` does not list Plex collections or labels, so use the names the user gives you for those, and confirm the name of a new Leaving Soon collection with them.
 - Never print, paste or store a token or API key. If the file has none, use `!env NAME` and tell the user which variables to set. Do not read or share `.env` files.
 - Keep the user's existing connection sections (`plex`, `tautulli`, `radarr`, `sonarr`) as they are.
 
@@ -34,7 +34,7 @@ All take `--config <path>`; the default is `/config/settings.yaml`. Add `--json`
 2. **List what exists.** Run `--inventory --json`. If `errors` is not empty, stop and tell the user which service did not answer. Use the real library, instance, tag and profile names. Anything the config already uses that appears in `missing` is a mistake to fix with the user.
 3. **Draft the config.** Start with the first line `# yaml-language-server: $schema=https://rfsbraz.github.io/deleterr/settings.schema.json`. Map each rule to a setting with the [recipes](https://rfsbraz.github.io/deleterr/recipes/) and the [schema](https://rfsbraz.github.io/deleterr/settings.schema.json). Use only keys the schema has. Back up the old file first (for example `settings.yaml.bak`) and tell the user.
 4. **Validate.** Run `--validate --json`. Fix every entry in `errors` by its `path`, then run it again until `ok` is true. A `connection` error is the user's setup, not your draft: report it.
-5. **Dry run.** Run `--dry-run --report-json report.json`, or `--report-json -` for stdout. Read it per library.
+5. **Dry run.** Run `--dry-run --report-json -` and read the JSON from stdout, per library. `--dry-run` is needed even when the config has `dry_run: true`. With Docker do not write to a file path, the container and the file are removed together. With a Python install `--dry-run --report-json report.json` works too.
 6. **Show the list.** For each library give: titles in `would_delete` with size and the reason from `matched`; `next_up`; and what the exclusions kept, from `kept` entries with `kind: exclusion`, with the rule that did it. Write the reasons in plain words, not rule names. Say how many titles and how much space. Call out anything surprising, for example a library with `no_conditions`, which deletes every title that is not excluded.
 7. **Iterate.** If the user wants something kept or removed, change the rules, then validate and report again. Do not hand-edit the list: the rules decide.
 8. **Stop with `dry_run: true`.** Tell them the config is checked and that nothing was deleted. Remind them Radarr and Sonarr have a recycle bin setting that makes deletions recoverable. If they ask to go live, confirm once, set `dry_run: false`, and say when the next scheduled run is.

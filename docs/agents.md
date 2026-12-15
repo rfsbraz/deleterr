@@ -41,7 +41,7 @@ Then say what you want, for example: "Write my Deleterr config. Delete movies no
 2. Runs `deleterr --inventory --json` and uses only names that exist.
 3. Writes `settings.yaml` with the schema comment on the first line.
 4. Runs `deleterr --validate --json` and fixes errors by path until it passes.
-5. Runs `deleterr --dry-run --report-json report.json` and shows you the titles, the reason for each and what your exclusions kept.
+5. Runs `deleterr --dry-run --report-json -` and shows you the titles, the reason for each and what your exclusions kept.
 6. Changes the rules until you are happy, and stops. `dry_run` stays `true` until you explicitly ask for real deletions.
 
 !!! warning "You stay in charge of going live"
