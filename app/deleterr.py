@@ -772,18 +772,21 @@ class Deleterr:
 
         if media_type == "movie":
             trakt_items = self.media_cleaner.get_trakt_items("movie", library)
+            mdblist_items = self.media_cleaner.get_mdblist_items("movie", library)
             activity = self.media_cleaner.get_movie_activity(library, plex_library)
             media_data = media_instance.get_movies()
             instance_kwargs = {"radarr_instance": media_instance}
         else:
             media_data = self.media_cleaner.filter_shows(library, all_data) if all_data else []
             trakt_items = self.media_cleaner.get_trakt_items("show", library)
+            mdblist_items = self.media_cleaner.get_mdblist_items("show", library)
             activity = self.media_cleaner.get_show_activity(library, plex_library)
             instance_kwargs = {"sonarr_instance": media_instance}
 
         candidates = []
         for media_item in self.media_cleaner.process_library_rules(
-            library, plex_library, media_data, activity, trakt_items, **instance_kwargs
+            library, plex_library, media_data, activity, trakt_items,
+            mdblist_items=mdblist_items, **instance_kwargs
         ):
             candidates.append(media_item)
             if limit is not None and len(candidates) >= limit:
