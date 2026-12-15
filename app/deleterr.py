@@ -773,12 +773,14 @@ class Deleterr:
         if media_type == "movie":
             trakt_items = self.media_cleaner.get_trakt_items("movie", library)
             activity = self.media_cleaner.get_movie_activity(library, plex_library)
+            self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             media_data = media_instance.get_movies()
             instance_kwargs = {"radarr_instance": media_instance}
         else:
             media_data = self.media_cleaner.filter_shows(library, all_data) if all_data else []
             trakt_items = self.media_cleaner.get_trakt_items("show", library)
             activity = self.media_cleaner.get_show_activity(library, plex_library)
+            self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             instance_kwargs = {"sonarr_instance": media_instance}
 
         candidates = []
