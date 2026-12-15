@@ -1525,9 +1525,9 @@ def main():
     early, _ = build_parser(add_help=False).parse_known_args()
 
     log_level = os.environ.get("LOG_LEVEL", "info").upper()
-    logger.init_logger(
-        console=True, log_dir="/config/logs", verbose=log_level == "DEBUG"
-    )
+    # --validate and --inventory write nothing, so they also work with a read only /config.
+    log_dir = None if early.validate or early.inventory else "/config/logs"
+    logger.init_logger(console=True, log_dir=log_dir, verbose=log_level == "DEBUG")
     if early.json and (early.validate or early.inventory):
         logger.route_console_to_stderr()
 
