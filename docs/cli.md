@@ -19,7 +19,7 @@ deleterr --validate --config settings.yaml
 It checks the file in this order, and stops at the first stage that finds problems:
 
 1. **file**: the file exists, is valid YAML and every `!env` variable is set.
-2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json), and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion).
+2. **schema**: every value matches the [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) with its exact type (the string "false" is not accepted for a boolean), and no key is unknown (a typo such as `last_watched_treshold` is reported with a suggestion).
 3. **rules**: the same rules Deleterr applies at startup, for example a library that points at a Radarr or Sonarr instance that is not configured, a bad `leaving_soon.duration` or an invalid `sort` field.
 4. **connection**: Plex, Tautulli (if configured) and every Radarr and Sonarr instance answer.
 

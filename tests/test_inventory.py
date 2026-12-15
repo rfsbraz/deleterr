@@ -320,6 +320,28 @@ def test_paths_keep_their_position_when_a_list_has_blank_entries(tmp_path, servi
     assert paths == {"libraries[0].exclude.radarr.tags[1]": True, "libraries[0].exclude.radarr.tags[2]": False}
 
 
+def test_a_malformed_instance_value_leaves_its_exclusions_unchecked(tmp_path, services):
+    settings = settings_with_references()
+    settings["libraries"][0]["radarr"] = ["Radarr Test"]
+    settings["libraries"][1]["sonarr"] = {"name": "Sonarr Test"}
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    unchecked = {r["path"] for r in result["referenced"] if r["exists"] is None}
+    assert "libraries[0].exclude.radarr.tags[0]" in unchecked
+    assert "libraries[1].exclude.sonarr.tags[0]" in unchecked
+
+
+def test_a_broken_yaml_file_never_puts_a_secret_in_the_output(tmp_path, services):
+    path = tmp_path / "settings.yaml"
+    path.write_text('plex:\n  token: "secret-token-fiction\n  url: x\n', encoding="utf-8")
+
+    result = inventory.collect(str(path))
+
+    assert result["errors"]
+    assert "secret-token-fiction" not in json.dumps(result)
+
+
 class TestReadOnly:
     """--inventory only reads. The fakes fail on any other call, and no run object is built."""
 

@@ -1,5 +1,6 @@
 """deleterr --validate (#431). Plex, Tautulli, Radarr and Sonarr are all faked."""
 
+import glob
 import json
 import sys
 from unittest.mock import MagicMock
@@ -276,6 +277,28 @@ def test_preview_next_zero_is_accepted_with_leaving_soon_like_startup_does(tmp_p
     result = validate.validate(write_config(tmp_path, settings))
 
     assert result["ok"] is True, result["errors"]
+
+
+def test_values_of_the_wrong_type_are_not_silently_converted(tmp_path, services):
+    # Startup uses the raw value, so the string "false" would be truthy there. The check must not convert it.
+    settings = valid_settings()
+    settings["libraries"][0]["allow_empty_watch_history"] = "false"
+
+    result = validate.validate(write_config(tmp_path, settings))
+
+    assert result["ok"] is False
+    assert paths(result) == {"libraries[0].allow_empty_watch_history"}
+
+
+BUNDLED = sorted(glob.glob("tests/configs/*.y*ml") + glob.glob("tests/integration/configs/*.y*ml") + ["config/settings.yaml.example"])
+
+
+@pytest.mark.parametrize("path", BUNDLED)
+def test_bundled_configs_still_pass_the_strict_schema_check(path):
+    settings, issues = validate.read_settings(path)
+
+    assert issues == []
+    assert validate.check_schema(settings) == []
 
 
 class TestNeverDeletes:

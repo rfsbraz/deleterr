@@ -217,6 +217,18 @@ class TestReportContent:
         assert {k["rule"] for k in films["kept"] if k["title"] == "Dusty Comedy"} == {"keep_collections_together"}
         assert "could not be loaded" in next(k for k in films["kept"] if k["title"] == "Dusty Comedy")["detail"]
 
+    def test_an_unreadable_leaving_soon_library_is_a_failed_library(self):
+        report = DryRunReport()
+        library = dict(LIBRARY, leaving_soon={"collection": {"name": "Leaving Soon"}})
+        config, cleaner, radarr = build(library=library)
+        plex = MagicMock()
+        plex.get_library.side_effect = RuntimeError("plex is down")
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), patch("app.deleterr.PlexMediaServer", return_value=plex),                 patch("app.deleterr.StateManager"), patch("app.deleterr.NotificationManager"),                 patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            instance = Deleterr(config, report=report)
+
+        assert [name for name, _ in instance.library_failures] == ["Films"]
+
     def test_a_tag_exclusion_that_matches_on_the_full_item_names_its_rule(self):
         report = DryRunReport()
 
@@ -467,6 +479,28 @@ class TestCommand:
 
         deleterr.Deleterr.assert_not_called()
         deleterr.load_config.assert_not_called()
+
+    def test_a_hard_link_to_the_config_is_refused(self, cli, capsys):
+        config_file = cli.tmp / "config" / "settings.yaml"
+        config_file.parent.mkdir()
+        config_file.write_text("plex: {}\n", encoding="utf-8")
+        other = cli.tmp / "elsewhere"
+        other.mkdir()
+        (other / "r.json").hardlink_to(config_file)
+
+        assert cli("--config", str(config_file), "--dry-run", "--report-json", str(other / "r.json")) == 2
+
+        assert config_file.read_text(encoding="utf-8") == "plex: {}\n"
+
+    def test_a_read_only_existing_report_file_is_refused_before_the_scan(self, cli):
+        target = cli.tmp / "r.json"
+        target.write_text("old", encoding="utf-8")
+        target.chmod(0o444)
+
+        assert cli("--dry-run", "--report-json", str(target)) == 2
+
+        deleterr.Deleterr.assert_not_called()
+        assert target.read_text(encoding="utf-8") == "old"
 
     def test_the_writable_check_leaves_no_file_behind(self, cli):
         target = cli.tmp / "r.json"
