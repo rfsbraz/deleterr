@@ -87,8 +87,16 @@ def _loc(parts):
 def _normalized(settings):
     """A copy with the legacy overseerr keys renamed, as startup does before checking keys."""
     checker = _RuleChecker(copy.deepcopy(settings))
-    checker._normalize_seerr_config()
+    try:
+        checker._normalize_seerr_config()
+    except (AttributeError, TypeError):
+        # 'libraries' is not a list of mappings. The schema check below reports that.
+        return copy.deepcopy(settings)
     return checker.settings
+
+
+# Startup never applies this model rule, and it accepts preview_next: 0 with leaving_soon.
+STARTUP_ACCEPTS = "leaving_soon requires preview_next > 0"
 
 
 def check_schema(settings):
@@ -97,7 +105,10 @@ def check_schema(settings):
     try:
         DeleterrConfig.model_validate(settings)
     except ValidationError as err:
-        issues += [Issue("schema", _loc(e["loc"]) or "(root)", e["msg"]) for e in err.errors()]
+        issues += [
+            Issue("schema", _loc(e["loc"]) or "(root)", e["msg"])
+            for e in err.errors() if STARTUP_ACCEPTS not in e["msg"]
+        ]
     issues += [Issue("schema", key.path, key.message()) for key in find_unknown_keys(settings)]
     return issues
 
@@ -162,6 +173,10 @@ def _check_statically(path):
         issues += check_schema(settings)
         if not issues:
             issues += check_rules(settings)
+        # A secret can sit in the wrong field, and a rule message quotes the value it rejected.
+        secrets = _secrets(settings)
+        for issue in issues:
+            issue.message = logger.redact_secrets(issue.message, secrets)
     return settings, issues
 
 
