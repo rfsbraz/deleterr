@@ -213,6 +213,23 @@ libraries:
 4. Look for exclusion rules that might be protecting the content
 5. Check whether someone removed the item from the Leaving Soon collection or removed its Leaving Soon label
 
+### Library Skipped: No Watch History
+
+If the library has watch rules (`watch_status: "unwatched"`, `last_watched_threshold` or `apply_last_watch_threshold_to_collections`) and Tautulli, Tracearr or Plex returns no watch history for a non-empty library, Deleterr skips the library. Nothing is tagged or deleted, because empty history would make every item look unwatched. This is the same check the normal deletion flow uses.
+
+If the library has really never been watched, opt out for that library:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    last_watched_threshold: 90
+    allow_empty_watch_history: true
+    leaving_soon:
+      collection:
+        name: "Leaving Soon"
+```
+
 ### Notifications Not Sending
 
 See [Notifications Troubleshooting](notifications.md#troubleshooting) for notification-specific issues.
