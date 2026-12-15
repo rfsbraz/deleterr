@@ -24,6 +24,7 @@ deleterr = "app.deleterr:main"
 [dependency-groups]
 dev = [
     "coverage",
+    "jsonschema>=4.26.0",
     "pytest",
     "pytest-mock==3.17.0",
     "pytest-timeout",

@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://rfsbraz.github.io/deleterr/settings.schema.json
 # Plex connection details
 plex:
   url: "http://localhost:32400"  # Replace with your Plex server URL

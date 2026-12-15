@@ -9,6 +9,7 @@ This script reads the schema from app/schema.py and generates
 docs/CONFIGURATION.md with accurate type information, defaults, and descriptions.
 """
 
+import json
 import sys
 from pathlib import Path
 from typing import Any, get_args, get_origin
@@ -17,6 +18,7 @@ from typing import Any, get_args, get_origin
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pydantic import BaseModel
+from pydantic.json_schema import GenerateJsonSchema
 from pydantic.fields import FieldInfo
 
 from app.schema import (
@@ -51,6 +53,38 @@ from app.schema import (
     LeavingSoonCollectionConfig,
     LeavingSoonLabelConfig,
 )
+
+SCHEMA_URL = "https://rfsbraz.github.io/deleterr/settings.schema.json"
+
+
+class _SchemaWithFactoryDefaults(GenerateJsonSchema):
+    """Pydantic leaves out defaults that come from a default_factory. List them too."""
+
+    def default_schema(self, schema):
+        json_schema = super().default_schema(schema)
+        factory = schema.get("default_factory")
+        if factory is not None and not schema.get("default_factory_takes_data") and "default" not in json_schema:
+            json_schema["default"] = self.encode_default(factory())
+        return json_schema
+
+
+def build_json_schema() -> dict:
+    """JSON Schema for settings.yaml, built from the Pydantic models."""
+    schema = DeleterrConfig.model_json_schema(schema_generator=_SchemaWithFactoryDefaults)
+    # The model accepts no 'exclude: null' (see LibraryConfig), so the schema says plain Exclusions.
+    exclude = schema["$defs"]["LibraryConfig"]["properties"]["exclude"]
+    schema["$defs"]["LibraryConfig"]["properties"]["exclude"] = {
+        "$ref": "#/$defs/Exclusions",
+        "description": exclude["description"],
+    }
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["$id"] = SCHEMA_URL
+    schema["title"] = "Deleterr settings"
+    return schema
+
+
+def render_json_schema() -> str:
+    return json.dumps(build_json_schema(), indent=2, ensure_ascii=False) + "\n"
 
 
 def get_type_str(annotation: Any) -> str:
@@ -186,7 +220,8 @@ Deleterr's **Leaving Soon** feature implements a "death row" pattern—items are
 
 !!! note "Auto-generated Documentation"
     This documentation is auto-generated from the [Pydantic schema](https://github.com/rfsbraz/deleterr/blob/main/app/schema.py).
-    Run `python -m scripts.generate_docs` to regenerate after schema changes.
+    Run `python -m scripts.generate_docs` to regenerate after schema changes. The same command regenerates the
+    [JSON Schema](settings.schema.json) for `settings.yaml`.
 
 ---
 
@@ -1095,6 +1130,10 @@ libraries:
 
     output_path.write_text(doc, encoding="utf-8")
     print(f"Generated {output_path}")
+
+    schema_path = output_path.with_name("settings.schema.json")
+    schema_path.write_text(render_json_schema(), encoding="utf-8")
+    print(f"Generated {schema_path}")
     print(f"Schema source: app/schema.py")
 
 

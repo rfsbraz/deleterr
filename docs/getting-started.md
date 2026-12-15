@@ -141,6 +141,16 @@ libraries:
     added_at_threshold: 180
 ```
 
+### Editor and agent validation
+
+A JSON Schema for `settings.yaml` is published at [settings.schema.json](settings.schema.json). Add this as the first line of your file and editors with the YAML language server (VS Code, JetBrains, Neovim) will complete keys and flag wrong types:
+
+```yaml
+# yaml-language-server: $schema=https://rfsbraz.github.io/deleterr/settings.schema.json
+```
+
+The same file is what an AI agent can read to learn every setting, its type and its default. The schema is generated from [`app/schema.py`](https://github.com/rfsbraz/deleterr/blob/main/app/schema.py) by `python -m scripts.generate_docs`.
+
 ---
 
 ## Start the Stack
