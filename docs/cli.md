@@ -103,7 +103,7 @@ The exit code is `1` when a service could not be read, and `0` otherwise. Missin
 ## Dry-run report
 
 ```bash
-deleterr --dry-run --report-json report.json --config settings.yaml
+deleterr --dry-run --report-json /tmp/report.json --config settings.yaml
 deleterr --dry-run --report-json - --config settings.yaml
 ```
 
