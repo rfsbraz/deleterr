@@ -4,6 +4,7 @@ import glob
 import json
 from pathlib import Path
 
+import jsonschema
 import pytest
 import yaml
 
@@ -52,9 +53,19 @@ def test_existing_configs_still_validate_and_load(path):
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
     DeleterrConfig.model_validate(raw)
+    jsonschema.Draft202012Validator(json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))).validate(raw)
     with open(path, encoding="utf-8") as stream:
         assert load_yaml(stream).settings == raw
 
 
 def test_schema_file_is_valid_json():
     assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["title"]
+
+
+def test_schema_lists_defaults_that_come_from_factories():
+    schema = build_json_schema()
+
+    assert schema["properties"]["radarr"]["default"] == []
+    assert schema["properties"]["sonarr"]["default"] == []
+    user_mapping = schema["$defs"]["ProtectUnwatchedRequesters"]["properties"]["user_mapping"]
+    assert user_mapping["default"] == {}

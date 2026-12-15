@@ -139,6 +139,7 @@
           "title": "From Address"
         },
         "to_addresses": {
+          "default": [],
           "description": "Recipient email addresses",
           "example": [
             "user1@example.com",
@@ -164,6 +165,7 @@
       "description": "Exclusion rules to protect media from deletion.",
       "properties": {
         "titles": {
+          "default": [],
           "description": "Exact titles to exclude",
           "example": [
             "Forrest Gump",
@@ -176,6 +178,7 @@
           "type": "array"
         },
         "plex_labels": {
+          "default": [],
           "description": "Plex labels to exclude",
           "example": [
             "favorite",
@@ -188,6 +191,7 @@
           "type": "array"
         },
         "genres": {
+          "default": [],
           "description": "Genres to exclude",
           "example": [
             "documentary",
@@ -200,6 +204,7 @@
           "type": "array"
         },
         "collections": {
+          "default": [],
           "description": "Collections to exclude",
           "example": [
             "Marvel Cinematic Universe"
@@ -211,6 +216,7 @@
           "type": "array"
         },
         "actors": {
+          "default": [],
           "description": "Actors to exclude",
           "example": [
             "Tom Hanks",
@@ -223,6 +229,7 @@
           "type": "array"
         },
         "producers": {
+          "default": [],
           "description": "Producers to exclude",
           "example": [
             "Steven Spielberg"
@@ -234,6 +241,7 @@
           "type": "array"
         },
         "directors": {
+          "default": [],
           "description": "Directors to exclude",
           "example": [
             "Christopher Nolan"
@@ -245,6 +253,7 @@
           "type": "array"
         },
         "writers": {
+          "default": [],
           "description": "Writers to exclude",
           "example": [
             "Aaron Sorkin"
@@ -256,6 +265,7 @@
           "type": "array"
         },
         "studios": {
+          "default": [],
           "description": "Studios to exclude",
           "example": [
             "Studio Ghibli",
@@ -785,6 +795,7 @@
           "title": "Preview Next"
         },
         "disk_size_threshold": {
+          "default": [],
           "description": "Only delete when disk space is below threshold",
           "items": {
             "$ref": "#/$defs/DiskSizeThreshold"
@@ -862,6 +873,7 @@
           "type": "integer"
         },
         "lists": {
+          "default": [],
           "description": "Mdblist list URLs to exclude",
           "example": [
             "https://mdblist.com/lists/username/listname"
@@ -1035,6 +1047,7 @@
           "additionalProperties": {
             "type": "string"
           },
+          "default": {},
           "description": "Manual mapping from Seerr username to Tautulli username, for cases where usernames differ between systems",
           "example": {
             "seerr_user": "tautulli_user"
@@ -1050,6 +1063,7 @@
       "description": "Radarr-specific exclusions. Only applies to movie libraries.",
       "properties": {
         "tags": {
+          "default": [],
           "description": "Radarr tags to exclude (case-insensitive)",
           "example": [
             "4K",
@@ -1063,6 +1077,7 @@
           "type": "array"
         },
         "quality_profiles": {
+          "default": [],
           "description": "Quality profiles to exclude (exact match)",
           "example": [
             "Remux-2160p",
@@ -1075,6 +1090,7 @@
           "type": "array"
         },
         "paths": {
+          "default": [],
           "description": "Paths to exclude (substring match)",
           "example": [
             "/data/media/4k"
@@ -1202,6 +1218,7 @@
           "type": "string"
         },
         "users": {
+          "default": [],
           "description": "Only consider requests from these users (username, email, or Plex username). If empty, all requests are considered",
           "example": [
             "user1",
@@ -1220,6 +1237,7 @@
           "type": "boolean"
         },
         "request_status": {
+          "default": [],
           "description": "Only consider requests with these statuses: `pending`, `approved`, `declined`. If empty, all statuses are considered",
           "example": [
             "approved"
@@ -1309,6 +1327,7 @@
       "description": "Sonarr-specific exclusions. Only applies to TV show libraries.",
       "properties": {
         "status": {
+          "default": [],
           "description": "Sonarr series status to exclude: continuing, ended, upcoming, deleted",
           "example": [
             "continuing",
@@ -1321,6 +1340,7 @@
           "type": "array"
         },
         "tags": {
+          "default": [],
           "description": "Sonarr tags to exclude (case-insensitive)",
           "example": [
             "4K",
@@ -1334,6 +1354,7 @@
           "type": "array"
         },
         "quality_profiles": {
+          "default": [],
           "description": "Quality profiles to exclude (exact match)",
           "example": [
             "Remux-2160p",
@@ -1346,6 +1367,7 @@
           "type": "array"
         },
         "paths": {
+          "default": [],
           "description": "Paths to exclude (substring match)",
           "example": [
             "/data/media/4k"
@@ -1556,6 +1578,7 @@
           "type": "integer"
         },
         "lists": {
+          "default": [],
           "description": "Trakt list URLs to exclude. Supports official lists (trending, popular) and user lists",
           "example": [
             "https://trakt.tv/movies/trending",
@@ -1685,6 +1708,7 @@
       "description": "Tracearr connection settings. Used for watch history when Tautulli is not configured. Requires Tracearr 2.0 or later (public API v2)"
     },
     "radarr": {
+      "default": [],
       "description": "Radarr instance connections. Configure multiple for 4K instances",
       "items": {
         "$ref": "#/$defs/RadarrInstance"
@@ -1693,6 +1717,7 @@
       "type": "array"
     },
     "sonarr": {
+      "default": [],
       "description": "Sonarr instance connections. Configure multiple for 4K instances",
       "items": {
         "$ref": "#/$defs/SonarrInstance"

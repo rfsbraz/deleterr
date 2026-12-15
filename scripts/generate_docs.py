@@ -18,6 +18,7 @@ from typing import Any, get_args, get_origin
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pydantic import BaseModel
+from pydantic.json_schema import GenerateJsonSchema
 from pydantic.fields import FieldInfo
 
 from app.schema import (
@@ -56,9 +57,20 @@ from app.schema import (
 SCHEMA_URL = "https://rfsbraz.github.io/deleterr/settings.schema.json"
 
 
+class _SchemaWithFactoryDefaults(GenerateJsonSchema):
+    """Pydantic leaves out defaults that come from a default_factory. List them too."""
+
+    def default_schema(self, schema):
+        json_schema = super().default_schema(schema)
+        factory = schema.get("default_factory")
+        if factory is not None and not schema.get("default_factory_takes_data") and "default" not in json_schema:
+            json_schema["default"] = self.encode_default(factory())
+        return json_schema
+
+
 def build_json_schema() -> dict:
     """JSON Schema for settings.yaml, built from the Pydantic models."""
-    schema = DeleterrConfig.model_json_schema()
+    schema = DeleterrConfig.model_json_schema(schema_generator=_SchemaWithFactoryDefaults)
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = SCHEMA_URL
     schema["title"] = "Deleterr settings"
