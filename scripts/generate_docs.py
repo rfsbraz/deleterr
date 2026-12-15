@@ -71,6 +71,12 @@ class _SchemaWithFactoryDefaults(GenerateJsonSchema):
 def build_json_schema() -> dict:
     """JSON Schema for settings.yaml, built from the Pydantic models."""
     schema = DeleterrConfig.model_json_schema(schema_generator=_SchemaWithFactoryDefaults)
+    # The model accepts no 'exclude: null' (see LibraryConfig), so the schema says plain Exclusions.
+    exclude = schema["$defs"]["LibraryConfig"]["properties"]["exclude"]
+    schema["$defs"]["LibraryConfig"]["properties"]["exclude"] = {
+        "$ref": "#/$defs/Exclusions",
+        "description": exclude["description"],
+    }
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = SCHEMA_URL
     schema["title"] = "Deleterr settings"

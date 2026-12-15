@@ -7,6 +7,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from app.config import load_yaml
 from app.schema import DeleterrConfig
@@ -69,3 +70,24 @@ def test_schema_lists_defaults_that_come_from_factories():
     assert schema["properties"]["sonarr"]["default"] == []
     user_mapping = schema["$defs"]["ProtectUnwatchedRequesters"]["properties"]["user_mapping"]
     assert user_mapping["default"] == {}
+
+
+def _library_config(**library):
+    return {
+        "plex": {"url": "http://plex.invalid:32400", "token": "token-fiction"},
+        "radarr": [{"name": "Radarr Test", "url": "http://radarr.invalid:7878", "api_key": "key-fiction"}],
+        "libraries": [{"name": "Films", "radarr": "Radarr Test", "action_mode": "delete", **library}],
+    }
+
+
+def test_exclude_null_fails_the_published_schema_and_the_model():
+    # Startup crashes on 'exclude: null', so the schema must not call it valid.
+    schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema)
+
+    assert not validator.is_valid(_library_config(exclude=None))
+    assert validator.is_valid(_library_config())
+    assert validator.is_valid(_library_config(exclude={"titles": ["Pinned Film"]}))
+    with pytest.raises(ValidationError):
+        DeleterrConfig.model_validate(_library_config(exclude=None))
+    DeleterrConfig.model_validate(_library_config())

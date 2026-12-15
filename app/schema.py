@@ -15,7 +15,7 @@ import types
 import typing
 from dataclasses import dataclass
 from typing import Optional, Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class PlexConfig(BaseModel):
@@ -637,6 +637,14 @@ class LibraryConfig(BaseModel):
         default=None,
         description="Exclusion rules to protect media",
     )
+    @field_validator("exclude", mode="before")
+    @classmethod
+    def _exclude_is_not_null(cls, value):
+        # Startup crashes on 'exclude: null', so say so here. Leave the key out to exclude nothing.
+        if value is None:
+            raise ValueError("exclude must be a mapping of rules, or left out")
+        return value
+
     leaving_soon: Optional[LeavingSoonConfig] = Field(
         default=None,
         description="Configuration for 'death row' deletion pattern. Items are first "

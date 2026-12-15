@@ -816,15 +816,7 @@
           "description": "Sorting configuration for deletion order"
         },
         "exclude": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Exclusions"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
+          "$ref": "#/$defs/Exclusions",
           "description": "Exclusion rules to protect media"
         },
         "leaving_soon": {
