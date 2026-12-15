@@ -404,6 +404,7 @@ scheduler:
 **Command-line overrides:**
 - `--scheduler` - Force scheduler mode (overrides config)
 - `--run-once` - Force single run mode (overrides scheduler config)
+- `--dry-run` - Force a dry run, whatever `dry_run` says in the config (it overrides `dry_run: false`). Nothing is deleted and nothing is written to Plex, in single runs, the scheduler and `--free-up`
 
 ---
 
@@ -446,7 +447,7 @@ deletes **incrementally**, and stops the instant the target is met.
 |------|-------------|
 | `--free-up <SIZE>` | Target free space per disk (e.g. `1TB`, `500GB`, `750MB`). Implies a single immediate run. |
 | `--free-up-path <PATH>` | Restrict cleanup to a single mount/root folder. |
-| `--dry-run` | Simulate the run and log what would be freed per disk without deleting anything. |
+| `--dry-run` | Simulate the run and log what would be freed per disk without deleting anything. It works the same in every mode and overrides `dry_run: false` in the config. |
 
 > `--free-up` is an emergency action. If the built-in scheduler is mid-run, it
 > proceeds anyway rather than waiting for the lock.
