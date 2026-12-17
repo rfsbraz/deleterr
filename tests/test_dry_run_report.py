@@ -783,20 +783,39 @@ class TestCommand:
 
     @pytest.mark.skipif(not _needs_passwordless_sudo(),
                         reason="needs an unprivileged user and passwordless sudo")
-    def test_a_foreign_report_in_a_sticky_folder_fails_before_the_scan(self, cli, capsys):
+    def test_a_foreign_report_in_a_sticky_folder_fails_before_the_scan(self, cli, tmp_path, capsys):
         config = cli.tmp / "config" / "settings.yaml"
         config.parent.mkdir()
         config.write_text("plex: {}\n", encoding="utf-8")
-        target = Path("/tmp") / f"deleterr-report-{os.getpid()}.json"
-        subprocess.run(["sudo", "-n", "touch", str(target)], check=True)
-        subprocess.run(["sudo", "-n", "chmod", "0666", str(target)], check=True)
+        # Keep the root-owned file inside pytest's private temp dir. A
+        # predictable name in shared /tmp can be pre-created as a symlink,
+        # and sudo touch/chmod would then follow it.
+        sticky = tmp_path / "sticky"
+        target = sticky / "report.json"
+        subprocess.run(["sudo", "-n", "mkdir", str(sticky)], check=True)
+        subprocess.run(["sudo", "-n", "chown", "root:root", str(sticky)], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "1777", str(sticky)], check=True)
+        subprocess.run(
+            [
+                "sudo",
+                "-n",
+                sys.executable,
+                "-c",
+                "import os, sys; "
+                "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666); "
+                "os.fchmod(fd, 0o666); "
+                "os.close(fd)",
+                str(target),
+            ],
+            check=True,
+        )
         try:
             assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
             assert "cannot be written" in capsys.readouterr().err
             assert target.read_text(encoding="utf-8") == ""
             deleterr.Deleterr.assert_not_called()
         finally:
-            subprocess.run(["sudo", "-n", "rm", "-f", str(target)], check=False)
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(sticky)], check=False)
 
 
 def test_the_static_preflight_logs_nothing(tmp_path):
