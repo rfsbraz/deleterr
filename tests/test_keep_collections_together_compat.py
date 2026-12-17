@@ -280,7 +280,9 @@ def _mixed_expiry(states, dry_run, duration, extra):
         leaving_soon["duration"] = duration
     library = {"name": "Movies", "radarr": "Radarr", "leaving_soon": leaving_soon, **extra}
     result = deleterr._process_death_row(library, MagicMock(), "movie")
-    return [m["title"] for m in result[1]], [m["title"] for m in result[2]], [p.ratingKey for p in result[3]]
+    preview = result[2]
+    preview_titles = None if preview is None else [m["title"] for m in preview]
+    return [m["title"] for m in result[1]], preview_titles, [p.ratingKey for p in result[3]]
 
 
 @pytest.mark.parametrize("extra", [{}, {"keep_collections_together": False}], ids=["absent", "false"])
@@ -289,7 +291,9 @@ def _mixed_expiry(states, dry_run, duration, extra):
     [
         ("old/old/recent/untagged", True, "7d", ["M1", "M2"], ["M3"]),
         ("old/old/recent/untagged", False, "7d", ["M1", "M2"], ["M3"]),
-        ("recent/untagged/untagged/untagged", True, "7d", [], ["M1"]),
+        # All tagged items are still waiting: early-return skips the candidate scan
+        # (preview is None so the collection/state update is left alone).
+        ("recent/untagged/untagged/untagged", True, "7d", [], None),
         ("old/untagged/old/old", True, None, ["M1", "M3", "M4"], ["M2"]),
         ("old/recent/nodate/untagged", True, "7d", ["M1"], ["M2", "M3"]),
         ("old/old/old/old", True, "7d", ["M1", "M2", "M3", "M4"], []),

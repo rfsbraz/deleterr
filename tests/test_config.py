@@ -620,3 +620,79 @@ class TestTraktListValidation:
         settings = self._settings()
         settings["libraries"][0]["exclude"] = exclude
         assert Config(settings).validate_libraries()
+
+
+class TestLeavingSoonStateKeyValidation:
+    """Colliding Leaving Soon state keys must fail config validation."""
+
+    def test_same_instance_rules_require_unique_ids(self):
+        settings = {
+            "libraries": [
+                {
+                    "name": "Movies",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "7d"},
+                },
+                {
+                    "name": "Movies",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "3d"},
+                },
+            ],
+            "radarr": [
+                {"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}
+            ],
+        }
+        validator = Config(settings)
+        with pytest.raises(SystemExit):
+            validator.validate_leaving_soon_state_keys()
+
+    def test_unique_ids_on_same_instance_pass(self):
+        settings = {
+            "libraries": [
+                {
+                    "id": "movies-7d",
+                    "name": "Movies",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "7d"},
+                },
+                {
+                    "id": "movies-3d",
+                    "name": "Movies",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "3d"},
+                },
+            ],
+            "radarr": [
+                {"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}
+            ],
+        }
+        assert Config(settings).validate_leaving_soon_state_keys()
+
+    def test_id_colliding_with_library_name_fails(self):
+        settings = {
+            "libraries": [
+                {
+                    "name": "TV",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "7d"},
+                },
+                {
+                    "id": "TV",
+                    "name": "Movies",
+                    "action_mode": "delete",
+                    "radarr": "Radarr",
+                    "leaving_soon": {"duration": "7d"},
+                },
+            ],
+            "radarr": [
+                {"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}
+            ],
+        }
+        with pytest.raises(SystemExit):
+            Config(settings).validate_leaving_soon_state_keys()

@@ -68,12 +68,16 @@ With `duration` set, a new batch only enters once the current one is cleared. Th
 
 Deleterr remembers when each item was tagged in `/config/.deleterr_state.json` and keeps a copy in `/config/.deleterr_state.json.bak` after every save. If the state file is damaged, Deleterr reads the copy instead. If neither can be read, it logs an error and starts over, so the timers restart and items can be announced again. The unreadable file is kept as `.deleterr_state.json.reset-<date>` when the new state is first saved.
 
-Timers are stored per library **rule**, not only per Plex library name. A single rule for a library keeps using the library name as its state key (same as older Deleterr versions). When two or more rules target the same Plex library (for example two `TV Shows` entries split by `series_type` or batch size), each rule gets an isolated state bucket so one rule's timers and cleanup cannot affect the other. You can set an optional `id` on a library entry to choose that bucket name explicitly; otherwise Deleterr derives one from the Radarr/Sonarr instance and `series_type`.
+Timers are stored per library **rule**, not only per Plex library name. A single rule for a library keeps using the library name as its state key (same as older Deleterr versions). When two or more rules target the same Plex library (for example two `TV Shows` entries split by `series_type`), each rule gets an isolated state bucket so one rule's timers and cleanup cannot affect the other.
+
+Ownership of items on the shared Leaving Soon collection comes from those per-rule timers (not from “everything in this Radarr/Sonarr instance”). That way two rules on the same instance do not treat each other’s tagged titles as their own.
+
+Deleterr derives a default key from the Radarr/Sonarr instance and `series_type` when those differ. If two rules would still share the same key (same instance and `series_type`, or an `id` that collides with another rule’s key), set unique `id` values — startup rejects colliding keys. List position is never used as a state key, so reordering `libraries` cannot swap timers between rules.
 
 ```yaml
 libraries:
   - name: "TV Shows"
-    id: "tv-shows-standard"   # optional; isolates Leaving Soon state for this rule
+    id: "tv-shows-standard"   # required when fingerprints would collide; optional otherwise
     sonarr: "Sonarr"
     series_type: standard
     action_mode: "delete"
@@ -94,6 +98,8 @@ libraries:
       collection:
         name: "Leaving Soon"
 ```
+
+When you remove a sibling rule (or keep a sole rule with an explicit `id`), Deleterr adopts timers from the previous key into the current one so clocks are not reset. Dry runs simulate that adoption in memory without writing the state file.
 
 If `duration` is not set, Deleterr will try to derive the deletion date from the scheduler interval. If neither is available, notifications will use the generic "next cleanup cycle" text.
 

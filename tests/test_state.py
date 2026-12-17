@@ -6,7 +6,13 @@ import os
 
 import pytest
 
-from app.state import StateManager, STATE_VERSION, leaving_soon_state_key
+from app.state import (
+    StateManager,
+    STATE_VERSION,
+    find_leaving_soon_state_key_collisions,
+    leaving_soon_state_key,
+    previous_leaving_soon_state_keys,
+)
 
 
 @pytest.fixture
@@ -395,7 +401,8 @@ class TestLeavingSoonStateKey:
         assert leaving_soon_state_key(hd, libraries) == "Movies::radarr=Radarr"
         assert leaving_soon_state_key(uhd, libraries) == "Movies::radarr=Radarr 4K"
 
-    def test_identical_fingerprints_use_list_index(self):
+    def test_identical_fingerprints_share_key_until_ids_disambiguate(self):
+        """List position is never a state key; colliding fingerprints need unique ids."""
         first = {
             "name": "TV Shows",
             "sonarr": "Sonarr",
@@ -409,8 +416,110 @@ class TestLeavingSoonStateKey:
             "leaving_soon": {"batch_size": 5, "duration": "3d"},
         }
         libraries = [first, second]
-        assert leaving_soon_state_key(first, libraries) == "libraries[0]"
-        assert leaving_soon_state_key(second, libraries) == "libraries[1]"
+        fingerprint = "TV Shows::sonarr=Sonarr::series_type=standard"
+        assert leaving_soon_state_key(first, libraries) == fingerprint
+        assert leaving_soon_state_key(second, libraries) == fingerprint
+        assert find_leaving_soon_state_key_collisions(libraries)
+
+        first["id"] = "tv-a"
+        second["id"] = "tv-b"
+        assert leaving_soon_state_key(first, libraries) == "tv-a"
+        assert leaving_soon_state_key(second, libraries) == "tv-b"
+        assert find_leaving_soon_state_key_collisions(libraries) == []
+
+    def test_previous_keys_include_fingerprint_when_sibling_removed(self):
+        library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "daily",
+            "leaving_soon": {"duration": "3d"},
+        }
+        assert previous_leaving_soon_state_keys(library, [library]) == [
+            "TV Shows::sonarr=Sonarr::series_type=daily"
+        ]
+
+    def test_previous_keys_include_name_for_explicit_id_sole_rule(self):
+        library = {
+            "id": "movies-hd",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"duration": "7d"},
+        }
+        assert previous_leaving_soon_state_keys(library, [library]) == [
+            "Movies::radarr=Radarr",
+            "Movies",
+        ]
+
+    def test_previous_keys_omit_shared_name_while_siblings_exist(self):
+        standard = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "standard",
+            "leaving_soon": {"duration": "7d"},
+        }
+        daily = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "daily",
+            "leaving_soon": {"duration": "3d"},
+        }
+        assert previous_leaving_soon_state_keys(standard, [standard, daily]) == []
+
+
+class TestLeavingSoonStateKeyCollisions:
+    def test_duplicate_ids_are_rejected(self):
+        libraries = [
+            {
+                "id": "shared",
+                "name": "Movies",
+                "radarr": "Radarr",
+                "leaving_soon": {"duration": "7d"},
+            },
+            {
+                "id": "shared",
+                "name": "Movies",
+                "radarr": "Radarr 4K",
+                "leaving_soon": {"duration": "14d"},
+            },
+        ]
+        errors = find_leaving_soon_state_key_collisions(libraries)
+        assert errors
+        assert any("state key" in e or "same 'id'" in e for e in errors)
+
+    def test_explicit_id_colliding_with_library_name_is_rejected(self):
+        libraries = [
+            {
+                "name": "TV",
+                "radarr": "Radarr",
+                "leaving_soon": {"duration": "7d"},
+            },
+            {
+                "id": "TV",
+                "name": "Movies",
+                "radarr": "Radarr",
+                "leaving_soon": {"duration": "7d"},
+            },
+        ]
+        errors = find_leaving_soon_state_key_collisions(libraries)
+        assert errors
+        assert any("TV" in e for e in errors)
+
+    def test_same_instance_without_ids_is_rejected(self):
+        libraries = [
+            {
+                "name": "Movies",
+                "radarr": "Radarr",
+                "leaving_soon": {"duration": "7d"},
+            },
+            {
+                "name": "Movies",
+                "radarr": "Radarr",
+                "leaving_soon": {"duration": "3d"},
+            },
+        ]
+        errors = find_leaving_soon_state_key_collisions(libraries)
+        assert errors
+        assert any("unique 'id'" in e for e in errors)
 
 
 class TestMultiRuleStateIsolation:
@@ -490,4 +599,36 @@ class TestMultiRuleStateIsolation:
         state_manager.set_tagged_dates("Movies", {"100": "2026-03-01T00:00:00"})
         adopted = state_manager.adopt_legacy_entries("Movies", "Movies", {100})
         assert adopted == {}
+        assert state_manager.get_tagged_dates("Movies") == {"100": "2026-03-01T00:00:00"}
+
+    def test_resolve_tagged_dates_adopts_fingerprint_when_sibling_removed(self, state_manager):
+        fingerprint = "TV Shows::sonarr=Sonarr::series_type=daily"
+        state_manager.set_tagged_dates(fingerprint, {"200": "2026-03-02T00:00:00"})
+
+        tagged = state_manager.resolve_tagged_dates(
+            "TV Shows", previous_keys=[fingerprint], persist=True
+        )
+
+        assert tagged == {"200": "2026-03-02T00:00:00"}
+        assert state_manager.get_tagged_dates("TV Shows") == tagged
+        assert state_manager.get_tagged_dates(fingerprint) == {}
+
+    def test_resolve_tagged_dates_dry_run_does_not_persist(self, state_manager, state_file):
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": STATE_VERSION,
+                    "leaving_soon": {"Movies": {"100": "2026-03-01T00:00:00"}},
+                },
+                f,
+            )
+        before = open(state_file, "rb").read()
+
+        tagged = state_manager.resolve_tagged_dates(
+            "movies-hd", previous_keys=["Movies"], persist=False
+        )
+
+        assert tagged == {"100": "2026-03-01T00:00:00"}
+        assert open(state_file, "rb").read() == before
+        assert state_manager.get_tagged_dates("movies-hd") == {}
         assert state_manager.get_tagged_dates("Movies") == {"100": "2026-03-01T00:00:00"}

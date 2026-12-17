@@ -570,10 +570,11 @@ class LibraryConfig(BaseModel):
     )
     id: Optional[str] = Field(
         default=None,
-        description="Optional stable id for this library rule. When multiple rules "
-                    "target the same Plex library name, set a unique id so Leaving Soon "
-                    "timers stay isolated. If omitted, Deleterr derives a key from the "
-                    "Radarr/Sonarr instance and series_type",
+        description="Optional stable id for this library rule. Required (and must be "
+                    "unique) when multiple leaving_soon rules share a Plex library name "
+                    "and the same Radarr/Sonarr instance and series_type; otherwise "
+                    "timers would collide. When omitted and fingerprints differ, "
+                    "Deleterr derives a key from the instance and series_type",
         json_schema_extra={"example": "tv-shows-daily"},
     )
     radarr: Optional[str] = Field(

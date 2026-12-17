@@ -90,3 +90,77 @@ def test_dry_run_leaves_state_file_byte_identical(deleterr_instance, state_file,
     assert [m["title"] for m in deleted] == ["Elapsed Movie"]
     assert_no_deletions(media_instance.del_movie, d.media_cleaner.delete_series)
     assert state_file.read_bytes() == before
+
+
+def test_dry_run_simulates_legacy_v1_adoption_without_writing(tmp_path, assert_no_deletions):
+    """First dry run after upgrade must preview deletions using adopted v1 timers."""
+    from app.deleterr import Deleterr
+
+    state_path = tmp_path / ".deleterr_state.json"
+    tagged_at = (datetime.now() - timedelta(days=30)).isoformat()
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "leaving_soon": {
+                    # v1 key = library name; rule now uses an explicit id
+                    "Movies": {"100": tagged_at},
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    before = state_path.read_bytes()
+
+    d = Deleterr.__new__(Deleterr)
+    d.config = MagicMock()
+    d.config.settings = {
+        "dry_run": True,
+        "libraries": [
+            {
+                "id": "movies-hd",
+                "name": "Movies",
+                "radarr": "Radarr",
+                "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            }
+        ],
+    }
+    d.media_server = MagicMock()
+    d.media_cleaner = MagicMock()
+    d.notifications = MagicMock()
+    d.state_manager = StateManager(state_file=str(state_path))
+    d.run_result = MagicMock()
+
+    elapsed = _plex_item(100, "Elapsed Movie")
+    media = {
+        "id": 1,
+        "title": "Elapsed Movie",
+        "tmdbId": "tt100",
+        "year": 2024,
+        "sizeOnDisk": 1000,
+    }
+    d.media_server.get_library.return_value = MagicMock()
+    d.media_server.find_item.return_value = elapsed
+    d.media_server.get_guids.return_value = {
+        "tmdb_id": "tt100",
+        "tvdb_id": None,
+        "imdb_id": None,
+    }
+    d._get_death_row_items = MagicMock(return_value=[elapsed])
+    d._get_deletion_candidates = MagicMock(return_value=[media])
+    media_instance = MagicMock()
+    media_instance.get_movies.return_value = [media]
+
+    library = d.config.settings["libraries"][0]
+    with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+        _, deleted, _preview, _saved, _prior, _foreign = d._process_death_row(
+            library, media_instance, "movie"
+        )
+
+    assert [m["title"] for m in deleted] == ["Elapsed Movie"]
+    assert_no_deletions(media_instance.del_movie, d.media_cleaner.delete_series)
+    assert state_path.read_bytes() == before
+    # Disk still has the v1 bucket; the id bucket was never written.
+    assert d.state_manager.get_tagged_dates("Movies") == {"100": tagged_at}
+    assert d.state_manager.get_tagged_dates("movies-hd") == {}

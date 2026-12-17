@@ -1820,25 +1820,33 @@ class TestMultiRuleLeavingSoonState:
         deleterr_instance._get_death_row_items = MagicMock(
             return_value=[plex_standard, plex_daily]
         )
-        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[])
-        deleterr_instance.media_cleaner.filter_shows.return_value = [
-            {"id": 1, "title": "Standard Show", "tvdbId": 100},
-        ]
+        standard_show = {"id": 1, "title": "Standard Show", "tvdbId": 100}
+        deleterr_instance._get_deletion_candidates = MagicMock(
+            return_value=[standard_show]
+        )
+        deleterr_instance.media_cleaner.filter_shows.return_value = [standard_show]
         deleterr_instance.media_server.get_library.return_value = MagicMock()
         deleterr_instance.media_server.get_guids.side_effect = lambda item: {
             "tvdb_id": item.ratingKey,
             "tmdb_id": None,
             "imdb_id": None,
         }
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_standard if kwargs.get("tvdb_id") == 100 else None
+        )
 
         with patch(
             "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ), patch.object(
+            deleterr_instance.media_cleaner, "delete_series", return_value=True
         ):
-            deleterr_instance._process_death_row(
-                deleterr_instance._standard,
-                deleterr_instance.sonarr["Sonarr"],
-                "show",
-                all_data=[{"id": 1, "title": "Standard Show", "tvdbId": 100}],
+            _space, deleted, _preview, _saved, _prior, foreign = (
+                deleterr_instance._process_death_row(
+                    deleterr_instance._standard,
+                    deleterr_instance.sonarr["Sonarr"],
+                    "show",
+                    all_data=[standard_show],
+                )
             )
 
         from app.state import leaving_soon_state_key
@@ -1850,13 +1858,17 @@ class TestMultiRuleLeavingSoonState:
             deleterr_instance._daily, deleterr_instance.config.settings["libraries"]
         )
 
-        assert "100" in deleterr_instance.state_manager.get_tagged_dates(key_standard)
+        # Standard show was claimed from the v1 bucket and deleted (timer elapsed).
+        assert len(deleted) == 1
+        assert deleted[0]["title"] == "Standard Show"
+        assert "100" not in deleterr_instance.state_manager.get_tagged_dates(key_standard)
         assert "200" not in deleterr_instance.state_manager.get_tagged_dates(key_standard)
         # Daily item remains in the legacy bucket until the daily rule adopts it.
         legacy = deleterr_instance.state_manager.get_tagged_dates("TV Shows")
         daily_state = deleterr_instance.state_manager.get_tagged_dates(key_daily)
         assert "200" in legacy or "200" in daily_state
         assert "100" not in legacy
+        assert any(item.ratingKey == 200 for item in foreign)
 
     def test_sibling_cleanup_does_not_wipe_other_rule_state(self, deleterr_instance):
         from app.state import leaving_soon_state_key
@@ -1893,4 +1905,187 @@ class TestMultiRuleLeavingSoonState:
         assert deleterr_instance.state_manager.get_tagged_dates(key_daily) == {
             "200": "2026-03-02T00:00:00"
         }
+
+    def test_same_instance_rules_do_not_steal_sibling_timers(self, deleterr_instance):
+        """#452: two rules on the same Radarr instance must not treat each other's
+        tagged items as own (e.g. shorter duration marking the other's item saved)."""
+        now = datetime.now()
+        rule_a = {
+            "id": "movies-7d",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "max_actions_per_run": 10,
+        }
+        rule_b = {
+            "id": "movies-3d",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "3d"},
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [rule_a, rule_b]
+        deleterr_instance.config.settings["dry_run"] = False
+
+        # Rule A tagged item 100; rule B must not own or "save" it after 3d.
+        deleterr_instance.state_manager.set_tagged_dates(
+            "movies-7d", {"100": (now - timedelta(days=4)).isoformat()}
+        )
+
+        plex_100 = self._make_plex_item(100, "Shared Movie")
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_100])
+
+        media = {
+            "id": 1,
+            "title": "Shared Movie",
+            "tmdbId": 100,
+            "year": 2024,
+            "sizeOnDisk": 1000,
+        }
+        # Both rules would match the same Radarr universe / candidates.
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[media])
+        media_instance = MagicMock()
+        media_instance.get_movies.return_value = [media]
+
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_100 if kwargs.get("tmdb_id") == 100 else None
+        )
+        deleterr_instance.media_server.get_guids.return_value = {
+            "tmdb_id": 100,
+            "tvdb_id": None,
+            "imdb_id": None,
+        }
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, preview, saved, _prior, foreign = (
+                deleterr_instance._process_death_row(rule_b, media_instance, "movie")
+            )
+
+        assert deleted == []
+        assert saved == []
+        assert any(item.ratingKey == 100 for item in foreign)
+        # Rule B must not write its own timer for A's item.
+        assert deleterr_instance.state_manager.get_tagged_dates("movies-3d") == {}
+        assert "100" in deleterr_instance.state_manager.get_tagged_dates("movies-7d")
+        # And must not re-tag it as a new Leaving Soon candidate.
+        assert preview == [] or all(m.get("id") != 1 for m in (preview or []))
+
+    def test_item_without_external_ids_is_deleted_under_multi_rule(
+        self, deleterr_instance
+    ):
+        """Items Plex cannot match to tmdb/tvdb/imdb must still be duration-checked
+        and deleted when this rule owns their timer (or they match by title/year)."""
+        now = datetime.now()
+        rule_a = {
+            "id": "movies-a",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "max_actions_per_run": 10,
+        }
+        rule_b = {
+            "id": "movies-b",
+            "name": "Movies",
+            "radarr": "Radarr 4K",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [rule_a, rule_b]
+        deleterr_instance.config.settings["dry_run"] = False
+
+        deleterr_instance.state_manager.set_tagged_dates(
+            "movies-a", {"100": (now - timedelta(days=10)).isoformat()}
+        )
+
+        plex_100 = self._make_plex_item(100, "No Guid Movie")
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_100])
+
+        media = {
+            "id": 1,
+            "title": "No Guid Movie",
+            "year": 2024,
+            "sizeOnDisk": 1000,
+            # No tmdbId / imdbId — Plex match is title+year only.
+        }
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[media])
+        media_instance = MagicMock()
+        media_instance.get_movies.return_value = [media]
+        media_instance.del_movie = MagicMock()
+
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_100
+            if kwargs.get("title") == "No Guid Movie"
+            else None
+        )
+        # No external IDs on the Plex item either — universe membership would fail.
+        deleterr_instance.media_server.get_guids.return_value = {
+            "tmdb_id": None,
+            "tvdb_id": None,
+            "imdb_id": None,
+        }
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, _preview, saved, _prior, foreign = (
+                deleterr_instance._process_death_row(rule_a, media_instance, "movie")
+            )
+
+        assert len(deleted) == 1
+        assert deleted[0]["title"] == "No Guid Movie"
+        assert saved == []
+        assert foreign == []
+
+    def test_removing_sibling_adopts_fingerprint_timers(self, deleterr_instance):
+        """When the only remaining rule uses the library name key, adopt the old
+        fingerprint bucket so timers are not stranded."""
+        now = datetime.now()
+        fingerprint = "TV Shows::sonarr=Sonarr::series_type=daily"
+        sole = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "daily",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "3d"},
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [sole]
+        deleterr_instance.config.settings["dry_run"] = False
+        deleterr_instance.state_manager.set_tagged_dates(
+            fingerprint, {"200": (now - timedelta(days=10)).isoformat()}
+        )
+
+        plex_200 = self._make_plex_item(200, "Daily Show")
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_200])
+        show = {"id": 2, "title": "Daily Show", "tvdbId": 200, "sizeOnDisk": 1000}
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[show])
+        deleterr_instance.media_cleaner.filter_shows.return_value = [show]
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_200 if kwargs.get("tvdb_id") == 200 else None
+        )
+        deleterr_instance.media_server.get_guids.return_value = {
+            "tvdb_id": 200,
+            "tmdb_id": None,
+            "imdb_id": None,
+        }
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        media_instance = MagicMock()
+        media_instance.del_movie = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ), patch.object(
+            deleterr_instance.media_cleaner, "delete_series", return_value=True
+        ):
+            _space, deleted, _preview, _saved, _prior, _foreign = (
+                deleterr_instance._process_death_row(
+                    sole, media_instance, "show", all_data=[show]
+                )
+            )
+
+        assert len(deleted) == 1
+        assert deleterr_instance.state_manager.get_tagged_dates(fingerprint) == {}
 

@@ -36,6 +36,14 @@ MIGRATIONS = {
 }
 
 
+def _explicit_id(library: dict) -> str | None:
+    value = library.get("id")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _rule_fingerprint(library: dict) -> str:
     """Build a stable disambiguator for a library rule that shares a Plex name."""
     name = library.get("name", "Unknown")
@@ -47,43 +55,119 @@ def _rule_fingerprint(library: dict) -> str:
     return name
 
 
+def _leaving_soon_peers(library: dict, libraries: list) -> list:
+    name = library.get("name", "Unknown")
+    return [
+        lib
+        for lib in libraries
+        if lib.get("name") == name and lib.get("leaving_soon")
+    ]
+
+
 def leaving_soon_state_key(library: dict, libraries: list | None = None) -> str:
     """Return the leaving-soon state bucket key for a library rule.
 
     Single-rule-per-library configs keep using the Plex library name (same as
     STATE_VERSION 1). When multiple leaving_soon rules target the same Plex
-    library, each rule gets an isolated key derived from its instance and
-    series_type (or an explicit ``id`` when set).
+    library, each rule needs a unique key: an explicit ``id``, or a fingerprint
+    from the Radarr/Sonarr instance and series_type. Rules that would still
+    collide must set unique ``id`` values (validated at startup).
     """
-    if library.get("id") is not None and str(library.get("id")).strip():
-        return str(library["id"]).strip()
+    explicit = _explicit_id(library)
+    if explicit is not None:
+        return explicit
 
     name = library.get("name", "Unknown")
     if libraries is None:
         return name
 
-    peers = [
-        lib
-        for lib in libraries
-        if lib.get("name") == name and lib.get("leaving_soon")
-    ]
+    peers = _leaving_soon_peers(library, libraries)
     if len(peers) <= 1:
         return name
 
-    fingerprint = _rule_fingerprint(library)
-    colliding = [lib for lib in peers if _rule_fingerprint(lib) == fingerprint]
-    if len(colliding) <= 1:
-        return fingerprint
+    return _rule_fingerprint(library)
 
-    # Identical fingerprints (same instance/series_type): fall back to list index.
-    try:
-        index = next(i for i, lib in enumerate(libraries) if lib is library)
-    except StopIteration:
-        index = next(
-            (i for i, lib in enumerate(libraries) if lib == library),
-            0,
-        )
-    return f"libraries[{index}]"
+
+def previous_leaving_soon_state_keys(library: dict, libraries: list | None = None) -> list[str]:
+    """Keys this rule may have used before that can still hold its timers.
+
+    Used when a sibling is removed (fingerprint → library name), an explicit
+    ``id`` is added (name/fingerprint → id), or a sole rule keeps an ``id``.
+
+    The bare Plex library name is only auto-migrated for sole rules. Multi-rule
+    upgrades claim unassigned v1 timers selectively after candidate matching so
+    overlapping same-instance rules do not steal each other's items.
+    """
+    libs = libraries if libraries is not None else [library]
+    current = leaving_soon_state_key(library, libs)
+    name = library.get("name", "Unknown")
+    fingerprint = _rule_fingerprint(library)
+    peers = _leaving_soon_peers(library, libs)
+    candidates = []
+    if fingerprint != current:
+        candidates.append(fingerprint)
+    if name != current and len(peers) <= 1:
+        candidates.append(name)
+    return candidates
+
+
+def find_leaving_soon_state_key_collisions(libraries: list) -> list[str]:
+    """Return human-readable errors for colliding or ambiguous state keys."""
+    errors = []
+    leaving_soon_libs = [
+        (index, lib)
+        for index, lib in enumerate(libraries)
+        if isinstance(lib, dict) and lib.get("leaving_soon")
+    ]
+    if not leaving_soon_libs:
+        return errors
+
+    # Same-library peers with identical fingerprints need unique ids.
+    by_name = {}
+    for index, lib in leaving_soon_libs:
+        by_name.setdefault(lib.get("name", "Unknown"), []).append((index, lib))
+
+    for name, peers in by_name.items():
+        if len(peers) <= 1:
+            continue
+        by_fingerprint = {}
+        for index, lib in peers:
+            by_fingerprint.setdefault(_rule_fingerprint(lib), []).append((index, lib))
+        for fingerprint, group in by_fingerprint.items():
+            if len(group) <= 1:
+                continue
+            missing_ids = [
+                index for index, lib in group if _explicit_id(lib) is None
+            ]
+            if missing_ids:
+                indexes = ", ".join(f"libraries[{i}]" for i in missing_ids)
+                errors.append(
+                    f"Multiple leaving_soon rules for Plex library '{name}' share the "
+                    f"same instance/series_type and need unique 'id' values ({indexes})"
+                )
+            ids = [_explicit_id(lib) for _, lib in group]
+            if ids and len(set(ids)) < len(ids):
+                errors.append(
+                    f"Multiple leaving_soon rules for Plex library '{name}' reuse the "
+                    f"same 'id' ({fingerprint})"
+                )
+
+    # Effective keys must be unique across the whole config.
+    seen = {}
+    for index, lib in leaving_soon_libs:
+        try:
+            key = leaving_soon_state_key(lib, libraries)
+        except Exception:
+            continue
+        if key in seen:
+            errors.append(
+                f"Leaving Soon state key '{key}' is used by both libraries[{seen[key]}] "
+                f"and libraries[{index}]; set unique 'id' values so timers stay isolated"
+            )
+        else:
+            seen[key] = index
+
+    return errors
 
 
 class StateManager:
@@ -205,7 +289,7 @@ class StateManager:
             Dict mapping rating key (str) to ISO timestamp string.
         """
         state = self.load()
-        return state.get("leaving_soon", {}).get(state_key, {})
+        return dict(state.get("leaving_soon", {}).get(state_key, {}))
 
     def set_tagged_dates(self, state_key: str, items: dict):
         """Set tagged dates for a rule, merging with existing entries.
@@ -280,53 +364,92 @@ class StateManager:
             )
 
     def adopt_legacy_entries(
-        self, state_key: str, legacy_library_name: str, own_rating_keys: set
+        self,
+        state_key: str,
+        source_key: str,
+        own_rating_keys: set | None = None,
+        persist: bool = True,
     ) -> dict:
-        """Move this rule's timers out of a shared library-name bucket.
+        """Move timers from ``source_key`` into ``state_key``.
 
-        Used when upgrading multi-rule configs that previously shared one
-        ``leaving_soon[library_name]`` bucket. Own items (by rating key) are
-        copied into ``state_key`` with their original timestamps and removed
-        from the legacy bucket so sibling rules cannot see them.
+        Used for v1 library-name buckets, previous fingerprints after a sibling
+        is removed, and explicit ``id`` migrations. When ``own_rating_keys`` is
+        set, only those keys are claimed; otherwise the whole source bucket moves.
+
+        When ``persist`` is False (dry run), nothing is written; the returned
+        mapping is what would be adopted so callers can simulate duration checks.
 
         Returns the adopted {rating_key: timestamp} mapping (may be empty).
         """
-        if not own_rating_keys:
-            return {}
-        if state_key == legacy_library_name:
+        if not state_key or state_key == source_key:
             return {}
 
         state = self.load()
         leaving_soon = state.setdefault("leaving_soon", {})
-        legacy = leaving_soon.get(legacy_library_name) or {}
-        if not legacy:
+        source = leaving_soon.get(source_key) or {}
+        if not source:
             return {}
 
-        own_str_keys = {str(k) for k in own_rating_keys}
+        if own_rating_keys is None:
+            claim_keys = set(source.keys())
+        else:
+            claim_keys = {str(k) for k in own_rating_keys}
+
         adopted = {}
-        for key in list(legacy.keys()):
-            if key in own_str_keys:
-                adopted[key] = legacy.pop(key)
+        for key in list(source.keys()):
+            if key in claim_keys:
+                adopted[key] = source[key]
 
         if not adopted:
             return {}
+
+        if not persist:
+            return adopted
+
+        for key in adopted:
+            source.pop(key, None)
 
         existing = leaving_soon.setdefault(state_key, {})
         for key, ts in adopted.items():
             if key not in existing:
                 existing[key] = ts
 
-        if not legacy:
-            leaving_soon.pop(legacy_library_name, None)
+        if not source:
+            leaving_soon.pop(source_key, None)
 
         self.save(state)
         logger.info(
-            "Adopted %d leaving-soon timer(s) from shared library state '%s' into '%s'",
+            "Adopted %d leaving-soon timer(s) from '%s' into '%s'",
             len(adopted),
-            legacy_library_name,
+            source_key,
             state_key,
         )
         return adopted
+
+    def resolve_tagged_dates(
+        self,
+        state_key: str,
+        previous_keys: list[str] | None = None,
+        persist: bool = True,
+    ) -> dict:
+        """Return this rule's timers, adopting from previous keys when needed.
+
+        Previous keys include the bare library name (v1) and an automatic
+        fingerprint after a sibling rule is removed or an ``id`` is added.
+        """
+        tagged = self.get_tagged_dates(state_key)
+        for source_key in previous_keys or []:
+            if source_key == state_key:
+                continue
+            # Move entire previous buckets for this rule's identity changes.
+            adopted = self.adopt_legacy_entries(
+                state_key, source_key, own_rating_keys=None, persist=persist
+            )
+            for key, ts in adopted.items():
+                tagged.setdefault(key, ts)
+            if persist:
+                tagged = self.get_tagged_dates(state_key)
+        return tagged
 
     @staticmethod
     def _empty_state():
