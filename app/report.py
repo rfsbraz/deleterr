@@ -58,11 +58,19 @@ def _dir_open_flags():
 
 
 def _entry_open_flags():
-    """Open one directory entry without following a final symlink."""
-    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    """Open one directory entry without following a final symlink.
+
+    O_NONBLOCK keeps a FIFO from stalling preparation on platforms that have
+    no O_PATH. The entry is only inspected, never read.
+    """
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_PATH"):
         return flags | os.O_PATH
     return flags | os.O_RDONLY
+
+
+def _access_open_flags(access):
+    return access | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 _ACL_ACCESS = "system.posix_acl_access"
@@ -88,24 +96,73 @@ def _acl_from_getxattr(path, follow_symlinks=False):
         raise
 
 
+def _getxattr_acl(fd):
+    """Read the access ACL from a descriptor that getxattr can use."""
+    try:
+        return os.getxattr(fd, _ACL_ACCESS)
+    except OSError as err:
+        if err.errno in _NO_ACL:
+            return None
+        raise
+
+
+def _read_inode_acl(dir_fd, name, fd):
+    """Return the access ACL of an opened inode.
+
+    O_PATH descriptors cannot be passed to getxattr, so the inode is reopened
+    for reading or writing. A missing /proc is not treated as a missing ACL:
+    if the ACL cannot be inspected, the error is raised.
+    """
+    if not hasattr(os, "getxattr"):
+        return None
+    if fd is not None:
+        try:
+            return _getxattr_acl(fd)
+        except OSError as err:
+            if err.errno != errno.EBADF:
+                raise
+        opened = os.fstat(fd)
+    else:
+        opened = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    for access in (os.O_RDONLY, os.O_WRONLY):
+        try:
+            real = os.open(name, _access_open_flags(access), dir_fd=dir_fd)
+        except OSError as err:
+            if err.errno in (errno.EACCES, errno.EPERM, errno.ENXIO, errno.ENOENT):
+                continue
+            raise
+        try:
+            if not _same_inode(os.fstat(real), opened):
+                raise OSError(errno.ESTALE, "report destination changed while its ACL was read")
+            return _getxattr_acl(real)
+        finally:
+            os.close(real)
+    if fd is not None and os.path.isdir("/proc/self/fd"):
+        # /proc/self/fd/<fd> is itself a symlink to the opened inode.
+        return _acl_from_getxattr(f"/proc/self/fd/{fd}", follow_symlinks=True)
+    if fd is None and os.path.isdir("/proc/self/fd"):
+        return _acl_from_getxattr(_acl_entry(dir_fd, name))
+    raise OSError(errno.EACCES, "access ACL could not be inspected")
+
+
 def _read_access_acl(dir_fd, name):
     """Return the POSIX access ACL of a bound name, or None when it has none.
 
     Any failure other than a missing ACL is raised so a replacement cannot
     publish a report whose access rules were not preserved.
     """
-    if not os.path.isdir("/proc/self/fd"):
+    try:
+        fd = os.open(name, _entry_open_flags(), dir_fd=dir_fd)
+    except FileNotFoundError:
         return None
-    return _acl_from_getxattr(_acl_entry(dir_fd, name))
-
-
-def _read_fd_access_acl(fd):
-    """Return the access ACL of an opened inode, not of whatever name points at now."""
-    if not os.path.isdir("/proc/self/fd"):
-        return None
-    # /proc/self/fd/<fd> is itself a symlink to the opened inode. The final
-    # component has to be followed, or getxattr reports that symlinks have no ACL.
-    return _acl_from_getxattr(f"/proc/self/fd/{fd}", follow_symlinks=True)
+    except PermissionError:
+        return _read_inode_acl(dir_fd, name, None)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return _read_inode_acl(dir_fd, name, fd)
+    finally:
+        os.close(fd)
 
 
 def _capture_existing(dir_fd, name):
@@ -115,15 +172,18 @@ def _capture_existing(dir_fd, name):
     open cannot change which file's permissions are recorded.
     """
     try:
+        before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(before.st_mode):
+        return None
+    try:
         fd = os.open(name, _entry_open_flags(), dir_fd=dir_fd)
     except FileNotFoundError:
         return None
     except PermissionError:
         # A write-only report cannot be opened for reading. Confirm the name
         # still refers to the same inode after the ACL is read from it.
-        before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        if not stat.S_ISREG(before.st_mode):
-            return None
         acl = _read_access_acl(dir_fd, name)
         after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         if not _same_inode(before, after) or not stat.S_ISREG(after.st_mode):
@@ -131,9 +191,9 @@ def _capture_existing(dir_fd, name):
         return stat.S_IMODE(before.st_mode), acl
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        return stat.S_IMODE(info.st_mode), _read_fd_access_acl(fd)
+        if not stat.S_ISREG(info.st_mode) or not _same_inode(before, info):
+            raise OSError(errno.ESTALE, "report destination changed while permissions were read")
+        return stat.S_IMODE(info.st_mode), _read_inode_acl(dir_fd, name, fd)
     finally:
         os.close(fd)
 

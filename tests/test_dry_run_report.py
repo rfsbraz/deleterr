@@ -1012,6 +1012,56 @@ class TestReportTargetBinding:
         assert os.getxattr(target, "system.posix_acl_access") == original
         assert other.read_text(encoding="utf-8") == "other\n"
 
+    def test_acl_is_kept_when_proc_self_fd_is_unavailable(self, tmp_path, monkeypatch):
+        import app.report as report_mod
+
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=0o4, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original = os.getxattr(target, "system.posix_acl_access")
+        real_isdir = os.path.isdir
+
+        def no_proc(path):
+            if os.fspath(path) == "/proc/self/fd":
+                return False
+            return real_isdir(path)
+
+        monkeypatch.setattr(report_mod.os.path, "isdir", no_proc)
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+        self._report().write(sink)
+        sink.close()
+
+        assert os.getxattr(target, "system.posix_acl_access") == original
+
+    def test_fifo_prepare_does_not_wait_for_a_writer(self, tmp_path, monkeypatch):
+        import app.report as report_mod
+
+        monkeypatch.setattr(
+            report_mod,
+            "_entry_open_flags",
+            lambda: os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
+        target = tmp_path / "report.json"
+        os.mkfifo(target)
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+        self._report().write(sink)
+        sink.close()
+
+        assert stat.S_ISREG(target.stat().st_mode)
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
     def test_existing_report_swapped_for_a_symlink_after_bind_is_replaced_not_followed(self, tmp_path):
         config = tmp_path / "config" / "settings.yaml"
         config.parent.mkdir()
