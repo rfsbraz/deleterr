@@ -660,6 +660,20 @@
           "title": "Name",
           "type": "string"
         },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional stable id for this library rule. When multiple rules target the same Plex library name, set a unique id so Leaving Soon timers stay isolated. If omitted, Deleterr derives a key from the Radarr/Sonarr instance and series_type",
+          "example": "tv-shows-daily",
+          "title": "Id"
+        },
         "radarr": {
           "anyOf": [
             {

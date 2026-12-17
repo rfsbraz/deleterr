@@ -2217,12 +2217,22 @@ class TestSharedCollectionPreservation:
             return instance
 
     def test_foreign_items_returned_when_not_in_candidates(self, deleterr_instance):
-        """Items in death row but not in this entry's candidates are returned as foreign."""
-        library = {
+        """Items in death row but not in this entry's universe are returned as foreign."""
+        standard = {
             "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "standard",
             "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
             "max_actions_per_run": 10,
         }
+        library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "series_type": "daily",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [standard, library]
 
         # Entry 1 (daily) has show A in death row, but only show B is a candidate
         plex_item_a = MagicMock(ratingKey=100)  # Tagged by entry 2 (standard)
@@ -2236,6 +2246,13 @@ class TestSharedCollectionPreservation:
         media_b = {"id": 2, "title": "Daily Show B", "tvdbId": 200, "year": 2024,
                    "statistics": {"sizeOnDisk": 5000, "episodeFileCount": 10}}
         deleterr_instance._get_deletion_candidates = MagicMock(return_value=[media_b])
+        # Daily rule universe contains only show B; show A is foreign.
+        deleterr_instance.media_cleaner.filter_shows.return_value = [media_b]
+        deleterr_instance.media_server.get_guids.side_effect = lambda item: {
+            "tvdb_id": item.ratingKey,
+            "tmdb_id": None,
+            "imdb_id": None,
+        }
 
         # find_item maps media_b -> plex_item_b, media_a is not a candidate so not looked up
         def find_item_side_effect(lib, **kwargs):
@@ -2247,24 +2264,24 @@ class TestSharedCollectionPreservation:
         deleterr_instance.media_server.get_library.return_value = MagicMock()
         deleterr_instance.media_server.get_collection.return_value = MagicMock()
 
-        # State has both items tagged (by different entries, but same library name)
+        # State has this rule's own item tagged
         from datetime import datetime, timedelta
         now = datetime.now()
         deleterr_instance.state_manager.get_tagged_dates.return_value = {
-            "100": (now - timedelta(days=10)).isoformat(),
             "200": (now - timedelta(days=10)).isoformat(),
         }
 
         with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
             _, deleted, preview, saved, _, foreign = deleterr_instance._process_death_row(
-                library, deleterr_instance.sonarr["Sonarr"], "show"
+                library, deleterr_instance.sonarr["Sonarr"], "show",
+                all_data=[media_b],
             )
 
         # Show B was deleted (in candidates + eligible)
         assert len(deleted) == 1
         assert deleted[0]["title"] == "Daily Show B"
 
-        # Show A is foreign (in collection but not in this entry's candidates)
+        # Show A is foreign (in collection but not in this entry's universe)
         assert len(foreign) == 1
         assert foreign[0].ratingKey == 100
 

@@ -568,6 +568,14 @@ class LibraryConfig(BaseModel):
         description="Name of the Plex library (must match exactly)",
         json_schema_extra={"example": "Movies"},
     )
+    id: Optional[str] = Field(
+        default=None,
+        description="Optional stable id for this library rule. When multiple rules "
+                    "target the same Plex library name, set a unique id so Leaving Soon "
+                    "timers stay isolated. If omitted, Deleterr derives a key from the "
+                    "Radarr/Sonarr instance and series_type",
+        json_schema_extra={"example": "tv-shows-daily"},
+    )
     radarr: Optional[str] = Field(
         default=None,
         description="Name of the Radarr instance to use. Mutually exclusive with sonarr",

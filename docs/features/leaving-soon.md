@@ -68,6 +68,33 @@ With `duration` set, a new batch only enters once the current one is cleared. Th
 
 Deleterr remembers when each item was tagged in `/config/.deleterr_state.json` and keeps a copy in `/config/.deleterr_state.json.bak` after every save. If the state file is damaged, Deleterr reads the copy instead. If neither can be read, it logs an error and starts over, so the timers restart and items can be announced again. The unreadable file is kept as `.deleterr_state.json.reset-<date>` when the new state is first saved.
 
+Timers are stored per library **rule**, not only per Plex library name. A single rule for a library keeps using the library name as its state key (same as older Deleterr versions). When two or more rules target the same Plex library (for example two `TV Shows` entries split by `series_type` or batch size), each rule gets an isolated state bucket so one rule's timers and cleanup cannot affect the other. You can set an optional `id` on a library entry to choose that bucket name explicitly; otherwise Deleterr derives one from the Radarr/Sonarr instance and `series_type`.
+
+```yaml
+libraries:
+  - name: "TV Shows"
+    id: "tv-shows-standard"   # optional; isolates Leaving Soon state for this rule
+    sonarr: "Sonarr"
+    series_type: standard
+    action_mode: "delete"
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+
+  - name: "TV Shows"
+    id: "tv-shows-daily"
+    sonarr: "Sonarr"
+    series_type: daily
+    action_mode: "delete"
+    leaving_soon:
+      duration: "3d"
+      batch_size: 5
+      collection:
+        name: "Leaving Soon"
+```
+
 If `duration` is not set, Deleterr will try to derive the deletion date from the scheduler interval. If neither is available, notifications will use the generic "next cleanup cycle" text.
 
 ### Collection Settings
