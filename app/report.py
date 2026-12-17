@@ -44,6 +44,18 @@ def _same_inode(left, right):
     return left.st_dev == right.st_dev and left.st_ino == right.st_ino
 
 
+def _dir_open_flags():
+    """Open a directory for identity checks without needing read permission.
+
+    A searchable but unreadable ancestor (mode 0711) still has to be traversable
+    when the report folder sits underneath it.
+    """
+    flags = os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_PATH"):
+        return flags | os.O_PATH
+    return flags | os.O_RDONLY
+
+
 def _dir_is_or_under(dir_fd, ancestor):
     """True when the bound directory is ancestor or sits inside it."""
     fd = os.dup(dir_fd)
@@ -52,7 +64,7 @@ def _dir_is_or_under(dir_fd, ancestor):
             current = os.fstat(fd)
             if _same_inode(current, ancestor):
                 return True
-            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            parent = os.open("..", _dir_open_flags(), dir_fd=fd)
             try:
                 parent_stat = os.fstat(parent)
             except Exception:
@@ -130,7 +142,21 @@ class ReportTarget:
             return f"--report-json {target} is not writable"
         if not self._can_replace():
             return f"--report-json {target} cannot be written: Permission denied"
+        if not self._can_replace_existing():
+            return f"--report-json {target} cannot be written: Operation not permitted"
         return None
+
+    def _can_replace_existing(self):
+        """Sticky directories only let the file or directory owner replace an entry."""
+        directory = os.fstat(self._dir_fd)
+        if not directory.st_mode & stat.S_ISVTX:
+            return True
+        try:
+            entry = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        euid = os.geteuid()
+        return euid == 0 or euid == directory.st_uid or euid == entry.st_uid
 
     def _can_replace(self):
         tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
@@ -184,7 +210,12 @@ def prepare_target(target, config_path):
         sink = ReportTarget(target)
     except OSError as err:
         return None, f"--report-json {target} cannot be written: {err.strerror}"
-    if problem := sink.bound_problem(target, config_path):
+    try:
+        problem = sink.bound_problem(target, config_path)
+    except OSError as err:
+        sink.close()
+        return None, f"--report-json {target} cannot be written: {err.strerror}"
+    if problem:
         sink.close()
         return None, problem
     return sink, None

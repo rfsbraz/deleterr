@@ -3,7 +3,9 @@
 import io
 import json
 import logging
+import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -748,6 +750,43 @@ class TestCommand:
             deleterr.load_config.assert_not_called()
         finally:
             folder.chmod(0o755)
+
+    @pytest.mark.skipif(os.geteuid() == 0 or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0,
+                        reason="needs an unprivileged user and passwordless sudo")
+    def test_a_report_under_a_searchable_unreadable_folder_is_accepted(self, cli, tmp_path):
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        locked = tmp_path / "locked"
+        out = locked / "out"
+        subprocess.run(["sudo", "-n", "mkdir", "-p", str(out)], check=True)
+        subprocess.run(["sudo", "-n", "chown", "root:root", str(locked)], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "0711", str(locked)], check=True)
+        subprocess.run(["sudo", "-n", "chown", f"{os.getuid()}:{os.getgid()}", str(out)], check=True)
+        target = out / "report.json"
+        try:
+            assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 0
+            assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        finally:
+            subprocess.run(["sudo", "-n", "chmod", "0755", str(locked)], check=False)
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(locked)], check=False)
+
+    @pytest.mark.skipif(os.geteuid() == 0 or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0,
+                        reason="needs an unprivileged user and passwordless sudo")
+    def test_a_foreign_report_in_a_sticky_folder_fails_before_the_scan(self, cli, capsys):
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        target = Path("/tmp") / f"deleterr-report-{os.getpid()}.json"
+        subprocess.run(["sudo", "-n", "touch", str(target)], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "0666", str(target)], check=True)
+        try:
+            assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+            assert "cannot be written" in capsys.readouterr().err
+            assert target.read_text(encoding="utf-8") == ""
+            deleterr.Deleterr.assert_not_called()
+        finally:
+            subprocess.run(["sudo", "-n", "rm", "-f", str(target)], check=False)
 
 
 def test_the_static_preflight_logs_nothing(tmp_path):
