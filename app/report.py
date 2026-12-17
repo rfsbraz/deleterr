@@ -166,7 +166,7 @@ def _read_access_acl(dir_fd, name):
 
 
 def _capture_existing(dir_fd, name):
-    """Mode and access ACL of the regular file at name, read from that inode.
+    """Mode, ACL, and ownership of the regular file at name, from that inode.
 
     Opening the entry pins the inode, so a rename or symlink swap after this
     open cannot change which file's permissions are recorded.
@@ -188,12 +188,17 @@ def _capture_existing(dir_fd, name):
         after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         if not _same_inode(before, after) or not stat.S_ISREG(after.st_mode):
             raise OSError(errno.ESTALE, "report destination changed while permissions were read")
-        return stat.S_IMODE(before.st_mode), acl
+        return stat.S_IMODE(before.st_mode), acl, before.st_uid, before.st_gid
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not _same_inode(before, info):
             raise OSError(errno.ESTALE, "report destination changed while permissions were read")
-        return stat.S_IMODE(info.st_mode), _read_inode_acl(dir_fd, name, fd)
+        return (
+            stat.S_IMODE(info.st_mode),
+            _read_inode_acl(dir_fd, name, fd),
+            info.st_uid,
+            info.st_gid,
+        )
     finally:
         os.close(fd)
 
@@ -247,6 +252,8 @@ class ReportTarget:
         self._mode = 0o666
         self._preserve_mode = False
         self._acl = None
+        self._uid = None
+        self._gid = None
         self._bound_path = None
         if target == "-":
             return
@@ -266,7 +273,7 @@ class ReportTarget:
             self._dir_fd = None
             raise
         if captured is not None:
-            self._mode, self._acl = captured
+            self._mode, self._acl, self._uid, self._gid = captured
             self._preserve_mode = True
 
     def close(self):
@@ -308,6 +315,8 @@ class ReportTarget:
             return f"--report-json {target} cannot be written: Permission denied"
         if not self._can_replace_existing():
             return f"--report-json {target} cannot be written: Operation not permitted"
+        if not self._can_restore_owner():
+            return f"--report-json {target} cannot be written: Operation not permitted"
         return None
 
     def _can_replace_existing(self):
@@ -340,6 +349,32 @@ class ReportTarget:
             pass
         return True
 
+    def _can_restore_owner(self):
+        """True when a replacement can keep the prepared report's uid and gid."""
+        if not self._preserve_mode:
+            return True
+        tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(
+                tmp_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=self._dir_fd,
+            )
+        except OSError:
+            return False
+        try:
+            os.fchown(fd, self._uid, self._gid)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+            try:
+                os.unlink(tmp_name, dir_fd=self._dir_fd)
+            except OSError:
+                pass
+
     def write_text(self, text):
         if self.target == "-":
             sys.stdout.write(text)
@@ -348,7 +383,7 @@ class ReportTarget:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         # Replacements start private. The parent directory's default ACL must
         # not widen access while the report is being written, and the old
-        # file's access ACL is restored before the replace.
+        # file's owner, mode, and access ACL are restored before the replace.
         create_mode = 0o600 if self._preserve_mode else self._mode
         # Permissions come from the inode bound at prepare time. Re-reading the
         # name here would copy a file or symlink swapped in during the scan.
@@ -363,6 +398,8 @@ class ReportTarget:
                 out.write(text)
                 out.flush()
                 if self._preserve_mode:
+                    # Ownership first: mode and ACL are group-relative.
+                    os.fchown(out.fileno(), self._uid, self._gid)
                     if acl is not None:
                         os.setxattr(out.fileno(), _ACL_ACCESS, acl)
                     else:

@@ -800,6 +800,43 @@ class TestCommand:
         finally:
             folder.chmod(0o755)
 
+    def test_replacing_a_report_keeps_its_group(self, cli):
+        other_groups = [g for g in os.getgroups() if g != os.getegid()]
+        if not other_groups:
+            pytest.skip("need a supplementary group to own the report")
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        os.chown(target, -1, other_groups[0])
+        before = target.stat()
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        after = target.stat()
+        assert after.st_uid == before.st_uid
+        assert after.st_gid == before.st_gid
+        assert after.st_gid != os.getegid()
+        assert stat.S_IMODE(after.st_mode) == 0o640
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_a_report_whose_group_cannot_be_restored_fails_before_the_scan(self, cli, monkeypatch):
+        other_groups = [g for g in os.getgroups() if g != os.getegid()]
+        if not other_groups:
+            pytest.skip("need a supplementary group to own the report")
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        os.chown(target, -1, other_groups[0])
+
+        def refuse_owner(fd, uid, gid):
+            raise OSError(1, "Operation not permitted")
+
+        monkeypatch.setattr("app.report.os.fchown", refuse_owner)
+
+        assert cli("--dry-run", "--report-json", str(target)) == 2
+        assert target.read_text(encoding="utf-8") == "old report\n"
+        assert target.stat().st_gid == other_groups[0]
+
     def test_replacing_a_report_keeps_its_access_acl(self, cli):
         folder = cli.tmp / "acl"
         folder.mkdir()
