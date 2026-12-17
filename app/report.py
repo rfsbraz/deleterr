@@ -6,6 +6,7 @@ rules. The Deleterr run adds what each library would delete. Nothing here
 changes a decision, and the report is only built when it is asked for.
 """
 
+import errno
 import json
 import os
 import secrets
@@ -54,6 +55,44 @@ def _dir_open_flags():
     if hasattr(os, "O_PATH"):
         return flags | os.O_PATH
     return flags | os.O_RDONLY
+
+
+_ACL_ACCESS = "system.posix_acl_access"
+_NO_ACL = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
+if hasattr(errno, "ENOATTR"):
+    _NO_ACL.add(errno.ENOATTR)
+
+
+def _acl_entry(dir_fd, name):
+    """Path to a bound directory entry that does not re-walk the original target."""
+    return f"/proc/self/fd/{dir_fd}/{name}"
+
+
+def _read_access_acl(dir_fd, name):
+    """Return the POSIX access ACL, or None when the entry has none.
+
+    Missing ACL support is not an error. Any other failure is raised so a
+    replacement cannot publish a report whose access rules were not preserved.
+    """
+    if not hasattr(os, "getxattr") or not os.path.isdir("/proc/self/fd"):
+        return None
+    try:
+        return os.getxattr(_acl_entry(dir_fd, name), _ACL_ACCESS, follow_symlinks=False)
+    except OSError as err:
+        if err.errno in _NO_ACL or err.errno == errno.ENOENT:
+            return None
+        raise
+
+
+def _clear_access_acl(fd):
+    """Drop an inherited access ACL so a private temp file stays private."""
+    if not hasattr(os, "removexattr"):
+        return
+    try:
+        os.removexattr(fd, _ACL_ACCESS)
+    except OSError as err:
+        if err.errno not in _NO_ACL:
+            raise
 
 
 def _dir_is_or_under(dir_fd, ancestor):
@@ -143,6 +182,11 @@ class ReportTarget:
             return f"--report-json {target} is the config file or inside its folder, pick another path"
         if entry is not None and not os.access(self._name, os.W_OK, dir_fd=self._dir_fd):
             return f"--report-json {target} is not writable"
+        if entry is not None and stat.S_ISREG(entry.st_mode):
+            try:
+                _read_access_acl(self._dir_fd, self._name)
+            except OSError as err:
+                return f"--report-json {target} cannot be written: {err.strerror}"
         if not self._can_replace():
             return f"--report-json {target} cannot be written: Permission denied"
         if not self._can_replace_existing():
@@ -185,16 +229,31 @@ class ReportTarget:
             return
         tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        fd = os.open(tmp_name, flags, self._mode, dir_fd=self._dir_fd)
+        # Replacements start private. The parent directory's default ACL must
+        # not widen access while the report is being written, and the old
+        # file's access ACL is restored before the replace.
+        create_mode = 0o600 if self._preserve_mode else self._mode
+        acl = _read_access_acl(self._dir_fd, self._name) if self._preserve_mode else None
+        fd = os.open(tmp_name, flags, create_mode, dir_fd=self._dir_fd)
         try:
             if self._preserve_mode:
-                os.fchmod(fd, self._mode)
+                _clear_access_acl(fd)
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as out:
+                fd = None
                 out.write(text)
+                out.flush()
+                if self._preserve_mode:
+                    if acl is not None:
+                        os.setxattr(out.fileno(), _ACL_ACCESS, acl)
+                    else:
+                        os.fchmod(out.fileno(), self._mode)
             # renameat into the bound directory: replaces a final symlink in place
             # and never follows it into another file.
             os.replace(tmp_name, self._name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
         except Exception:
+            if fd is not None:
+                os.close(fd)
             try:
                 os.unlink(tmp_name, dir_fd=self._dir_fd)
             except OSError:

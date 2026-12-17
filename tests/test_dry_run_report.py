@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import re
+import stat
+import struct
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -30,6 +32,31 @@ def _needs_passwordless_sudo():
         return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
     except OSError:
         return False
+
+
+def _acl_bytes(nobody, group, other):
+    """POSIX access ACL. nobody=None omits that named user."""
+    undefined = 0xFFFFFFFF
+    entries = [(0x01, 0o6, undefined)]
+    if nobody is not None:
+        entries.append((0x02, nobody, 65534))
+    entries.extend([
+        (0x04, group, undefined),
+        (0x10, group, undefined),
+        (0x20, other, undefined),
+    ])
+    buf = struct.pack("<I", 2)
+    for tag, perm, eid in entries:
+        buf += struct.pack("<HHI", tag, perm, eid)
+    return buf
+
+
+def _set_posix_acl(path, name, value):
+    try:
+        os.setxattr(path, name, value)
+    except OSError:
+        return False
+    return True
 
 # ratingKey: (title, genres, labels, added days ago, last watched days ago or None)
 FILMS = {
@@ -772,6 +799,43 @@ class TestCommand:
             assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
         finally:
             folder.chmod(0o755)
+
+    def test_replacing_a_report_keeps_its_access_acl(self, cli):
+        folder = cli.tmp / "acl"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(folder, "system.posix_acl_default", _acl_bytes(nobody=0o4, group=0o5, other=0o5)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        before = os.getxattr(target, "system.posix_acl_access")
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        assert os.getxattr(target, "system.posix_acl_access") == before
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_a_report_acl_that_cannot_be_restored_leaves_the_old_file(self, cli, monkeypatch):
+        import app.report as report_mod
+
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+
+        def refuse_acl(*_args, **_kwargs):
+            raise OSError(1, "Operation not permitted")
+
+        monkeypatch.setattr(report_mod.os, "setxattr", refuse_acl)
+
+        with pytest.raises(OSError):
+            cli("--dry-run", "--report-json", str(target))
+
+        assert target.read_text(encoding="utf-8") == "old report\n"
 
     @pytest.mark.skipif(not _needs_passwordless_sudo(),
                         reason="needs an unprivileged user and passwordless sudo")
