@@ -493,7 +493,8 @@ class Deleterr:
             tuple: (saved_space, deleted_items, preview_candidates, saved_plex_items,
                     all_death_row_plex_items)
                 preview_candidates is None when all death row items are waiting for
-                duration to elapse (signals caller to skip collection/state updates).
+                duration to elapse, or when the Plex library or death-row read failed
+                (signals caller to skip collection/state updates).
         """
         from app.media_cleaner import library_meets_disk_space_threshold
 
@@ -528,7 +529,9 @@ class Deleterr:
             logger.error(f"Failed to get Plex library '{library_name}': {e}")
             if self.report is not None:
                 raise  # a report must not show an unreadable library as an empty scan
-            return 0, [], [], [], [], []
+            # preview=None skips the collection rewrite. An empty preview would
+            # clear a waiting batch if Plex recovers before the update.
+            return 0, [], None, [], [], []
 
         # Get death row items (items tagged on previous run)
         all_death_row_plex_items = self._get_death_row_items(library, plex_library)
@@ -876,6 +879,14 @@ class Deleterr:
                 if item.ratingKey in candidate_by_plex_key
             ]
 
+        # Sibling timers own the Plex title even when this rule reads a different
+        # collection or label. Group expansion must not pull those titles in.
+        sibling_media_ids = {
+            media.get("id")
+            for plex_key, media in candidate_by_plex_key.items()
+            if str(plex_key) in sibling_owned_keys
+        }
+
         # A collection that is only partly eligible or tagged is held as a whole: its
         # eligible members stay on death row and its untagged members join them.
         if library.get("keep_collections_together"):
@@ -883,11 +894,26 @@ class Deleterr:
             waiting_media_items = waiting_media_items + retry_items
             held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
             held_groups.discard(None)
+            # A group with a sibling-owned member cannot be completed by this rule.
+            # Leave the rest of that group untagged rather than re-tagging the sibling.
+            conflicting_groups = {
+                media.get(COLLECTION_GROUP_KEY)
+                for media in all_deletion_candidates
+                if media.get("id") in sibling_media_ids and media.get(COLLECTION_GROUP_KEY)
+            }
+            if conflicting_groups:
+                logger.debug(
+                    "Deferring %d collection group(s) in library '%s' that include a sibling-owned title",
+                    len(conflicting_groups),
+                    library_name,
+                )
+            held_groups -= conflicting_groups
             listed = {id(m) for m in waiting_media_items}
             waiting_media_items = waiting_media_items + [
                 m for m in all_deletion_candidates
                 if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
                 and m.get("id") not in deleted_ids
+                and m.get("id") not in sibling_media_ids
             ]
 
         # Sibling-tagged items still share the Plex collection/labels and must be preserved
@@ -930,11 +956,7 @@ class Deleterr:
             # Sibling timers own the Plex title even when this rule reads a
             # different collection or label and therefore never sees it on
             # this rule's death row.
-            foreign_media_ids.update(
-                media.get("id")
-                for plex_key, media in candidate_by_plex_key.items()
-                if str(plex_key) in sibling_owned_keys
-            )
+            foreign_media_ids.update(sibling_media_ids)
             waiting_ids = {m.get("id") for m in waiting_media_items}
             new_candidates = [
                 m for m in all_deletion_candidates
