@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5](https://github.com/rfsbraz/deleterr/compare/v0.3.4...v0.3.5) (2026-12-15)
+
+
+### Features
+
+* **cli:** add a JSON dry-run report with --report-json ([#439](https://github.com/rfsbraz/deleterr/issues/439)) ([e687c3d](https://github.com/rfsbraz/deleterr/commit/e687c3de306d3c28254580280597504ca3ab2a83))
+* **cli:** add a read only --inventory command ([#438](https://github.com/rfsbraz/deleterr/issues/438)) ([76b98c5](https://github.com/rfsbraz/deleterr/commit/76b98c5bb9001732bf946e79762a59c127b0dc8f))
+* **cli:** add a read only --validate command ([#437](https://github.com/rfsbraz/deleterr/issues/437)) ([19b3dd7](https://github.com/rfsbraz/deleterr/commit/19b3dd7920387cdd87bf74d7af15912ec94b34c2))
+* **collections:** treat Plex collections as one unit ([#428](https://github.com/rfsbraz/deleterr/issues/428)) ([dd1313e](https://github.com/rfsbraz/deleterr/commit/dd1313ec33ab670bc7d0612472d3d735f5430245))
+* **config:** publish a JSON Schema for settings.yaml ([#436](https://github.com/rfsbraz/deleterr/issues/436)) ([6dbcc5e](https://github.com/rfsbraz/deleterr/commit/6dbcc5ec5a38770773e972e8de1cdd4b17bc8639))
+* **unraid:** add a Community Applications XML template ([#417](https://github.com/rfsbraz/deleterr/issues/417)) ([abdd178](https://github.com/rfsbraz/deleterr/commit/abdd1788dc1e3e89c48b7bc2631ea5260c63bcf2))
+
+
+### Bug Fixes
+
+* **cli:** apply --dry-run in every mode ([#443](https://github.com/rfsbraz/deleterr/issues/443)) ([18a84af](https://github.com/rfsbraz/deleterr/commit/18a84affaef338e98143c39253a979e4e0eb7081))
+* **cli:** print the dry-run banner when --dry-run is used alone ([#444](https://github.com/rfsbraz/deleterr/issues/444)) ([632b103](https://github.com/rfsbraz/deleterr/commit/632b10381a90753d3353e4fdf4eab9cfc3b76481))
+* **leaving-soon:** apply exclude.mdblist ([#449](https://github.com/rfsbraz/deleterr/issues/449)) ([f542b98](https://github.com/rfsbraz/deleterr/commit/f542b98b7f5bb5fe14dbd8905809241cca50d18d))
+* **leaving-soon:** honour the empty watch history guard ([#448](https://github.com/rfsbraz/deleterr/issues/448)) ([c411848](https://github.com/rfsbraz/deleterr/commit/c41184836a828a289d072b41d0a3448e203610c7))
+
 ## [0.3.4](https://github.com/rfsbraz/deleterr/compare/v0.3.3...v0.3.4) (2026-11-26)
 
 
