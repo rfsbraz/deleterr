@@ -761,6 +761,18 @@ class TestCommand:
         finally:
             folder.chmod(0o755)
 
+    def test_a_report_in_a_writable_unreadable_folder_is_accepted(self, cli):
+        folder = cli.tmp / "writeonly"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        folder.chmod(0o333)
+        try:
+            assert cli("--dry-run", "--report-json", str(target)) == 0
+            assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        finally:
+            folder.chmod(0o755)
+
     @pytest.mark.skipif(not _needs_passwordless_sudo(),
                         reason="needs an unprivileged user and passwordless sudo")
     def test_a_report_under_a_searchable_unreadable_folder_is_accepted(self, cli, tmp_path):

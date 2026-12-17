@@ -98,10 +98,13 @@ class ReportTarget:
             return
         # Resolve once. O_NOFOLLOW refuses a parent that became a symlink after
         # resolve, so a later path walk cannot retarget the bound directory.
+        # O_PATH binds a writable searchable folder that this process cannot
+        # list, such as mode 0333. Opening that folder read-only would fail
+        # even though creating and replacing the report still works.
         resolved = Path(target).resolve()
         self._name = resolved.name
         self._bound_path = resolved
-        self._dir_fd = os.open(resolved.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self._dir_fd = os.open(resolved.parent, _dir_open_flags())
         try:
             existing = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
         except FileNotFoundError:
