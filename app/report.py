@@ -57,6 +57,14 @@ def _dir_open_flags():
     return flags | os.O_RDONLY
 
 
+def _entry_open_flags():
+    """Open one directory entry without following a final symlink."""
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    if hasattr(os, "O_PATH"):
+        return flags | os.O_PATH
+    return flags | os.O_RDONLY
+
+
 _ACL_ACCESS = "system.posix_acl_access"
 _NO_ACL = {errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP}
 if hasattr(errno, "ENOATTR"):
@@ -68,20 +76,66 @@ def _acl_entry(dir_fd, name):
     return f"/proc/self/fd/{dir_fd}/{name}"
 
 
-def _read_access_acl(dir_fd, name):
-    """Return the POSIX access ACL, or None when the entry has none.
-
-    Missing ACL support is not an error. Any other failure is raised so a
-    replacement cannot publish a report whose access rules were not preserved.
-    """
-    if not hasattr(os, "getxattr") or not os.path.isdir("/proc/self/fd"):
+def _acl_from_getxattr(path, follow_symlinks=False):
+    """Read one access ACL. Missing ACL support is not an error."""
+    if not hasattr(os, "getxattr"):
         return None
     try:
-        return os.getxattr(_acl_entry(dir_fd, name), _ACL_ACCESS, follow_symlinks=False)
+        return os.getxattr(path, _ACL_ACCESS, follow_symlinks=follow_symlinks)
     except OSError as err:
         if err.errno in _NO_ACL or err.errno == errno.ENOENT:
             return None
         raise
+
+
+def _read_access_acl(dir_fd, name):
+    """Return the POSIX access ACL of a bound name, or None when it has none.
+
+    Any failure other than a missing ACL is raised so a replacement cannot
+    publish a report whose access rules were not preserved.
+    """
+    if not os.path.isdir("/proc/self/fd"):
+        return None
+    return _acl_from_getxattr(_acl_entry(dir_fd, name))
+
+
+def _read_fd_access_acl(fd):
+    """Return the access ACL of an opened inode, not of whatever name points at now."""
+    if not os.path.isdir("/proc/self/fd"):
+        return None
+    # /proc/self/fd/<fd> is itself a symlink to the opened inode. The final
+    # component has to be followed, or getxattr reports that symlinks have no ACL.
+    return _acl_from_getxattr(f"/proc/self/fd/{fd}", follow_symlinks=True)
+
+
+def _capture_existing(dir_fd, name):
+    """Mode and access ACL of the regular file at name, read from that inode.
+
+    Opening the entry pins the inode, so a rename or symlink swap after this
+    open cannot change which file's permissions are recorded.
+    """
+    try:
+        fd = os.open(name, _entry_open_flags(), dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        # A write-only report cannot be opened for reading. Confirm the name
+        # still refers to the same inode after the ACL is read from it.
+        before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        acl = _read_access_acl(dir_fd, name)
+        after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if not _same_inode(before, after) or not stat.S_ISREG(after.st_mode):
+            raise OSError(errno.ESTALE, "report destination changed while permissions were read")
+        return stat.S_IMODE(before.st_mode), acl
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return stat.S_IMODE(info.st_mode), _read_fd_access_acl(fd)
+    finally:
+        os.close(fd)
 
 
 def _clear_access_acl(fd):
@@ -132,6 +186,7 @@ class ReportTarget:
         self._name = None
         self._mode = 0o666
         self._preserve_mode = False
+        self._acl = None
         self._bound_path = None
         if target == "-":
             return
@@ -145,11 +200,13 @@ class ReportTarget:
         self._bound_path = resolved
         self._dir_fd = os.open(resolved.parent, _dir_open_flags())
         try:
-            existing = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and stat.S_ISREG(existing.st_mode):
-            self._mode = stat.S_IMODE(existing.st_mode)
+            captured = _capture_existing(self._dir_fd, self._name)
+        except Exception:
+            os.close(self._dir_fd)
+            self._dir_fd = None
+            raise
+        if captured is not None:
+            self._mode, self._acl = captured
             self._preserve_mode = True
 
     def close(self):
@@ -233,7 +290,9 @@ class ReportTarget:
         # not widen access while the report is being written, and the old
         # file's access ACL is restored before the replace.
         create_mode = 0o600 if self._preserve_mode else self._mode
-        acl = _read_access_acl(self._dir_fd, self._name) if self._preserve_mode else None
+        # Permissions come from the inode bound at prepare time. Re-reading the
+        # name here would copy a file or symlink swapped in during the scan.
+        acl = self._acl if self._preserve_mode else None
         fd = os.open(tmp_name, flags, create_mode, dir_fd=self._dir_fd)
         try:
             if self._preserve_mode:

@@ -968,6 +968,50 @@ class TestReportTargetBinding:
         assert not target.is_symlink()
         assert json.loads(target.read_text())["libraries"][0]["would_delete"][0]["title"] == "Old Western"
 
+    def test_swapped_acl_is_not_copied_onto_the_published_report(self, tmp_path):
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o600)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o0, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original_acl = os.getxattr(target, "system.posix_acl_access")
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.write_text("attacker\n", encoding="utf-8")
+            target.chmod(0o644)
+            swapped = _acl_bytes(nobody=0o4, group=0o4, other=0o4)
+            assert _set_posix_acl(target, "system.posix_acl_access", swapped)
+            self._report().write(sink)
+
+        assert stat.S_IMODE(target.stat().st_mode) == original_mode
+        assert os.getxattr(target, "system.posix_acl_access") == original_acl
+        assert os.getxattr(target, "system.posix_acl_access") != swapped
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_symlink_swap_keeps_the_prepared_report_acl(self, tmp_path):
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original = os.getxattr(target, "system.posix_acl_access")
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+        other = tmp_path / "other.json"
+        other.write_text("other\n", encoding="utf-8")
+        other.chmod(0o666)
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.symlink_to(other)
+            self._report().write(sink)
+
+        assert not target.is_symlink()
+        assert stat.S_IMODE(target.stat().st_mode) == original_mode
+        assert os.getxattr(target, "system.posix_acl_access") == original
+        assert other.read_text(encoding="utf-8") == "other\n"
+
     def test_existing_report_swapped_for_a_symlink_after_bind_is_replaced_not_followed(self, tmp_path):
         config = tmp_path / "config" / "settings.yaml"
         config.parent.mkdir()
