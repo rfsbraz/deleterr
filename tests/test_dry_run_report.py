@@ -21,6 +21,16 @@ from app.report import DryRunReport, ReportTarget, prepare_target, target_proble
 
 NOW = datetime.now()
 
+
+def _needs_passwordless_sudo():
+    """True when these permission tests can set up another user's files."""
+    if os.geteuid() == 0:
+        return False
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
 # ratingKey: (title, genres, labels, added days ago, last watched days ago or None)
 FILMS = {
     1: ("Old Western", [], [], 900, 400),
@@ -751,7 +761,7 @@ class TestCommand:
         finally:
             folder.chmod(0o755)
 
-    @pytest.mark.skipif(os.geteuid() == 0 or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0,
+    @pytest.mark.skipif(not _needs_passwordless_sudo(),
                         reason="needs an unprivileged user and passwordless sudo")
     def test_a_report_under_a_searchable_unreadable_folder_is_accepted(self, cli, tmp_path):
         config = cli.tmp / "config" / "settings.yaml"
@@ -771,7 +781,7 @@ class TestCommand:
             subprocess.run(["sudo", "-n", "chmod", "0755", str(locked)], check=False)
             subprocess.run(["sudo", "-n", "rm", "-rf", str(locked)], check=False)
 
-    @pytest.mark.skipif(os.geteuid() == 0 or subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0,
+    @pytest.mark.skipif(not _needs_passwordless_sudo(),
                         reason="needs an unprivileged user and passwordless sudo")
     def test_a_foreign_report_in_a_sticky_folder_fails_before_the_scan(self, cli, capsys):
         config = cli.tmp / "config" / "settings.yaml"
