@@ -99,7 +99,9 @@ libraries:
         name: "Leaving Soon"
 ```
 
-When you remove a sibling rule (or keep a sole rule with an explicit `id`), Deleterr adopts timers from the previous key into the current one so clocks are not reset. Dry runs simulate that adoption in memory without writing the state file.
+When you remove a sibling rule (or keep a sole rule with an explicit `id`), Deleterr adopts timers from the previous key into the current one so clocks are not reset. Sibling ownership is resolved from those previous keys as well, so a rule that has not run yet still keeps its items after an `id` change. Dry runs simulate that adoption in memory without writing the state file.
+
+If Plex cannot be read when Leaving Soon starts, Deleterr leaves the current collection, labels, and timers unchanged for that run. A later successful read does not replace a waiting batch.
 
 If `duration` is not set, Deleterr will try to derive the deletion date from the scheduler interval. If neither is available, notifications will use the generic "next cleanup cycle" text.
 

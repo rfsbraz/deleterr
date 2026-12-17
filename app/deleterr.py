@@ -251,9 +251,16 @@ class Deleterr:
         return tagged if isinstance(tagged, dict) else {}
 
     def _sibling_owned_rating_keys(self, library, state_key):
-        """Rating keys already claimed in other rules' Leaving Soon state buckets."""
+        """Rating keys already claimed in other rules' Leaving Soon state buckets.
+
+        Sibling timers are resolved from previous keys first so ownership does
+        not depend on which rule runs first after an identity change (for
+        example a sibling that just gained an explicit ``id``).
+        """
         libraries = self.config.settings.get("libraries", [])
         library_name = library.get("name", "Unknown")
+        is_dry_run = self.config.settings.get("dry_run", True)
+        persist = self._leaving_soon_persist(is_dry_run)
         owned = set()
         for peer in libraries:
             if peer is library:
@@ -263,7 +270,11 @@ class Deleterr:
             peer_key = leaving_soon_state_key(peer, libraries)
             if peer_key == state_key:
                 continue
-            owned.update(self.state_manager.get_tagged_dates(peer_key).keys())
+            owned.update(
+                self._resolve_leaving_soon_tagged_dates(
+                    peer, peer_key, persist=persist
+                ).keys()
+            )
         return owned
 
     def _filter_by_duration(
@@ -521,6 +532,17 @@ class Deleterr:
 
         # Get death row items (items tagged on previous run)
         all_death_row_plex_items = self._get_death_row_items(library, plex_library)
+        if getattr(self, "_death_row_read_failed", False):
+            # An unreadable collection/label lookup must not look like an empty
+            # death row. Continuing would treat waiting items as cleared, tag a
+            # replacement batch, and — if Plex recovers for the update — wipe
+            # the original timers. preview=None skips the collection rewrite.
+            logger.error(
+                "Skipping leaving_soon processing for library '%s' because the "
+                "death-row read failed; waiting items and timers are left unchanged",
+                library_name,
+            )
+            return 0, [], None, [], all_death_row_plex_items, []
 
         leaving_soon_config = library.get("leaving_soon", {})
         duration_str = leaving_soon_config.get("duration") if leaving_soon_config else None

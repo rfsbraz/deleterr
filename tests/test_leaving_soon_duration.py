@@ -2162,3 +2162,186 @@ class TestMultiRuleLeavingSoonState:
         assert "100" in deleterr_instance.state_manager.get_tagged_dates(key_standard)
         assert "100" not in deleterr_instance.state_manager.get_tagged_dates("TV Shows")
 
+    def test_failed_initial_collection_lookup_does_not_replace_waiting_batch(
+        self, deleterr_instance
+    ):
+        """If the first collection lookup fails, do not treat death row as empty.
+
+        A later successful Plex read must not tag a replacement batch or wipe
+        the waiting item's timer.
+        """
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon"},
+                "duration": "7d",
+            },
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [library]
+        deleterr_instance.config.settings["dry_run"] = False
+        tagged_at = (datetime.now() - timedelta(days=2)).isoformat()
+        deleterr_instance.state_manager.set_tagged_dates("Movies", {"100": tagged_at})
+
+        waiting = self._make_plex_item(100, "Waiting Movie")
+        collection = MagicMock()
+        collection.items.return_value = [waiting]
+        lookups = {"count": 0}
+
+        def get_collection(_plex_library, _name):
+            lookups["count"] += 1
+            if lookups["count"] == 1:
+                raise RuntimeError("plex timeout")
+            return collection
+
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance.media_server.get_collection.side_effect = get_collection
+        deleterr_instance._get_deletion_candidates = MagicMock(
+            return_value=[
+                {
+                    "id": 2,
+                    "title": "Replacement Movie",
+                    "tmdbId": 200,
+                    "sizeOnDisk": 1000,
+                }
+            ]
+        )
+        media_instance = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, preview, _saved, _prior, _foreign = (
+                deleterr_instance._process_death_row(
+                    library, media_instance, "movie"
+                )
+            )
+
+        assert deleted == []
+        assert preview is None
+        deleterr_instance._get_deletion_candidates.assert_not_called()
+        # The caller only rewrites the collection when preview is not None.
+        if preview is not None:
+            deleterr_instance._process_library_leaving_soon(
+                library, preview, "movie"
+            )
+        deleterr_instance.media_cleaner.process_leaving_soon.assert_not_called()
+        assert deleterr_instance.state_manager.get_tagged_dates("Movies") == {
+            "100": tagged_at
+        }
+
+    def test_failed_label_lookup_skips_leaving_soon_pass(self, deleterr_instance):
+        """A failed label read must skip the pass the same way a collection miss does."""
+        library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "leaving_soon": {
+                "labels": {"name": "leaving-soon"},
+                "duration": "7d",
+            },
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [library]
+        deleterr_instance.config.settings["dry_run"] = False
+        tagged_at = (datetime.now() - timedelta(days=2)).isoformat()
+        deleterr_instance.state_manager.set_tagged_dates("TV Shows", {"100": tagged_at})
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance.media_server.get_items_with_label.side_effect = RuntimeError(
+            "plex timeout"
+        )
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[])
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, preview, _saved, _prior, _foreign = (
+                deleterr_instance._process_death_row(
+                    library, MagicMock(), "show", all_data=[]
+                )
+            )
+
+        assert deleted == []
+        assert preview is None
+        deleterr_instance._get_deletion_candidates.assert_not_called()
+        assert deleterr_instance.state_manager.get_tagged_dates("TV Shows") == {
+            "100": tagged_at
+        }
+
+    def test_sibling_id_migration_blocks_earlier_rule_from_claiming(
+        self, deleterr_instance
+    ):
+        """A sibling that just gained an id still owns timers left under its old key.
+
+        The earlier rule must resolve that migration before deciding ownership,
+        even when the sibling has not run yet.
+        """
+        now = datetime.now()
+        hd = {
+            "name": "Movies",
+            "radarr": "Radarr HD",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}},
+            "max_actions_per_run": 10,
+        }
+        uhd = {
+            "id": "movies-4k",
+            "name": "Movies",
+            "radarr": "Radarr 4K",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon"},
+                "duration": "7d",
+            },
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [hd, uhd]
+        deleterr_instance.config.settings["dry_run"] = False
+
+        fingerprint = "Movies::radarr=Radarr 4K"
+        tagged_at = (now - timedelta(days=2)).isoformat()
+        deleterr_instance.state_manager.set_tagged_dates(
+            fingerprint, {"100": tagged_at}
+        )
+
+        plex_100 = self._make_plex_item(100, "Shared Movie")
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_100])
+        media = {
+            "id": 1,
+            "title": "Shared Movie",
+            "tmdbId": 100,
+            "year": 2024,
+            "sizeOnDisk": 1000,
+        }
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[media])
+        media_instance = MagicMock()
+        media_instance.get_movies.return_value = [media]
+        media_instance.del_movie = MagicMock()
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_100 if kwargs.get("tmdb_id") == 100 else None
+        )
+        deleterr_instance.media_server.get_guids.return_value = {
+            "tmdb_id": 100,
+            "tvdb_id": None,
+            "imdb_id": None,
+        }
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, preview, saved, _prior, foreign = (
+                deleterr_instance._process_death_row(hd, media_instance, "movie")
+            )
+
+        assert deleted == []
+        assert saved == []
+        media_instance.del_movie.assert_not_called()
+        assert any(item.ratingKey == 100 for item in foreign)
+        assert preview == [] or all(item.get("id") != 1 for item in (preview or []))
+        assert deleterr_instance.state_manager.get_tagged_dates("movies-4k") == {
+            "100": tagged_at
+        }
+        assert deleterr_instance.state_manager.get_tagged_dates(fingerprint) == {}
+        assert "100" not in deleterr_instance.state_manager.get_tagged_dates(
+            "Movies::radarr=Radarr HD"
+        )
+
