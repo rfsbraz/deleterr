@@ -99,6 +99,30 @@ def previous_leaving_soon_state_keys(library: dict, libraries: list | None = Non
     overlapping same-instance rules do not steal each other's items.
     """
     libs = libraries if libraries is not None else [library]
+    candidates = _unfiltered_previous_leaving_soon_state_keys(library, libs)
+    # A previous key that more than one current rule would adopt is ambiguous.
+    # Leave it unclaimed so the first rule to run cannot swallow another rule's timers.
+    claimants = _previous_key_claimants(libs)
+    return [key for key in candidates if len(claimants.get(key, [])) <= 1]
+
+
+def _previous_key_claimants(libraries: list) -> dict[str, list]:
+    """Map each adoptable previous key to the leaving-soon rules that would claim it."""
+    claims = {}
+    for lib in libraries:
+        if not isinstance(lib, dict) or not lib.get("leaving_soon"):
+            continue
+        # Call the unfiltered candidate list. previous_leaving_soon_state_keys
+        # drops ambiguous keys, which would hide the collision.
+        for key in _unfiltered_previous_leaving_soon_state_keys(lib, libraries):
+            claims.setdefault(key, []).append(lib)
+    return claims
+
+
+def _unfiltered_previous_leaving_soon_state_keys(
+    library: dict, libraries: list | None = None
+) -> list[str]:
+    libs = libraries if libraries is not None else [library]
     current = leaving_soon_state_key(library, libs)
     name = library.get("name", "Unknown")
     fingerprint = _rule_fingerprint(library)
@@ -172,6 +196,32 @@ def find_leaving_soon_state_key_collisions(libraries: list) -> list[str]:
         else:
             seen[key] = index
 
+    return errors
+
+
+def find_ambiguous_leaving_soon_migrations(
+    libraries: list, leaving_soon_state: dict | None = None
+) -> list[str]:
+    """Reject previous-key adoption when more than one rule would claim a live bucket.
+
+    Example: one HD rule stored timers under ``Movies::radarr=HD``. After a
+    second HD rule is added and both receive unique ids, both would adopt that
+    fingerprint. Whichever runs first would take every timer.
+    """
+    if not leaving_soon_state:
+        return []
+    errors = []
+    for key, claimants in _previous_key_claimants(libraries).items():
+        if len(claimants) <= 1:
+            continue
+        bucket = leaving_soon_state.get(key) or {}
+        if not bucket:
+            continue
+        errors.append(
+            f"Leaving Soon timers under '{key}' would be adopted by {len(claimants)} "
+            f"rules. Move those timers to exactly one rule's state key and remove "
+            f"'{key}' before starting, so a shorter rule cannot inherit them"
+        )
     return errors
 
 

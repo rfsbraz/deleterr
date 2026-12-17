@@ -1553,37 +1553,51 @@ class TestDuplicateLibraryNameStatePreservation:
         plex_derek = self._make_plex_item(1001, "Derek")
         plex_manhunt = self._make_plex_item(1002, "Manhunt (2019)")
 
-        # Seed state: items were tagged on March 10
-        deleterr_instance.state_manager.set_tagged_dates("TV Shows", {
-            "1001": original_tagged_at,
-            "1002": original_tagged_at,
-        })
-
         library_1 = {
             "name": "TV Shows",
             "sonarr": "Sonarr-1",
             "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
         }
+        library_2 = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr-2",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+        }
+        deleterr_instance.config.settings["libraries"] = [library_1, library_2]
+        from app.state import leaving_soon_state_key
 
-        # Library [1/3]: empty preview (items don't match this instance's rules)
-        # but death row had items before processing
+        key_1 = leaving_soon_state_key(
+            library_1, deleterr_instance.config.settings["libraries"]
+        )
+        key_2 = leaving_soon_state_key(
+            library_2, deleterr_instance.config.settings["libraries"]
+        )
+        deleterr_instance.state_manager.set_tagged_dates(key_2, {
+            "1001": original_tagged_at,
+            "1002": original_tagged_at,
+        })
+
+        # Library [1/3]: empty preview. Sibling items stay foreign and are
+        # preserved in the shared collection, so this rule's cleanup must not
+        # touch the other rule's timers.
         deleterr_instance.media_cleaner.process_leaving_soon.return_value = []
         deleterr_instance.media_server.get_library.return_value = MagicMock()
-        # After process_leaving_soon clears the collection, _get_death_row_items
-        # returns empty (collection is now empty)
-        deleterr_instance._get_death_row_items = MagicMock(return_value=[])
+        deleterr_instance._get_death_row_items = MagicMock(
+            return_value=[plex_derek, plex_manhunt]
+        )
 
         deleterr_instance._process_library_leaving_soon(
             library_1, [], "show",
             death_row_plex_items=[plex_derek, plex_manhunt],
+            foreign_plex_items=[plex_derek, plex_manhunt],
         )
 
-        # State entries must still exist after library [1/3]'s cleanup
-        tagged_dates = deleterr_instance.state_manager.get_tagged_dates("TV Shows")
+        tagged_dates = deleterr_instance.state_manager.get_tagged_dates(key_2)
         assert "1001" in tagged_dates, "Derek's state entry was wiped by cleanup"
         assert "1002" in tagged_dates, "Manhunt's state entry was wiped by cleanup"
         assert tagged_dates["1001"] == original_tagged_at
         assert tagged_dates["1002"] == original_tagged_at
+        assert deleterr_instance.state_manager.get_tagged_dates(key_1) == {}
 
     def test_second_library_entry_does_not_re_notify(self, deleterr_instance):
         """With state preserved, the second library entry's dedup prevents re-notification.
@@ -1596,35 +1610,43 @@ class TestDuplicateLibraryNameStatePreservation:
         plex_derek = self._make_plex_item(1001, "Derek")
         plex_manhunt = self._make_plex_item(1002, "Manhunt (2019)")
 
-        # Seed state
-        deleterr_instance.state_manager.set_tagged_dates("TV Shows", {
-            "1001": original_tagged_at,
-            "1002": original_tagged_at,
-        })
-
-        # --- Library [1/3]: empty preview, death row items passed for preservation ---
         library_1 = {
             "name": "TV Shows",
             "sonarr": "Sonarr-1",
             "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
         }
-        deleterr_instance.media_cleaner.process_leaving_soon.return_value = []
-        deleterr_instance.media_server.get_library.return_value = MagicMock()
-        deleterr_instance._get_death_row_items = MagicMock(return_value=[])
-
-        deleterr_instance._process_library_leaving_soon(
-            library_1, [], "show",
-            death_row_plex_items=[plex_derek, plex_manhunt],
-        )
-
-        deleterr_instance.notifications.send_leaving_soon.reset_mock()
-
-        # --- Library [2/3]: tags the same items ---
         library_2 = {
             "name": "TV Shows",
             "sonarr": "Sonarr-2",
             "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
         }
+        deleterr_instance.config.settings["libraries"] = [library_1, library_2]
+        from app.state import leaving_soon_state_key
+
+        key_2 = leaving_soon_state_key(
+            library_2, deleterr_instance.config.settings["libraries"]
+        )
+        deleterr_instance.state_manager.set_tagged_dates(key_2, {
+            "1001": original_tagged_at,
+            "1002": original_tagged_at,
+        })
+
+        # --- Library [1/3]: sibling items are foreign and stay in the collection ---
+        deleterr_instance.media_cleaner.process_leaving_soon.return_value = []
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance._get_death_row_items = MagicMock(
+            return_value=[plex_derek, plex_manhunt]
+        )
+
+        deleterr_instance._process_library_leaving_soon(
+            library_1, [], "show",
+            death_row_plex_items=[plex_derek, plex_manhunt],
+            foreign_plex_items=[plex_derek, plex_manhunt],
+        )
+
+        deleterr_instance.notifications.send_leaving_soon.reset_mock()
+
+        # --- Library [2/3]: tags the same items ---
         preview_items = [
             {"title": "Derek", "tvdbId": 101, "year": 2013,
              "statistics": {"sizeOnDisk": 2330000000, "episodeFileCount": 14}},
@@ -1646,7 +1668,7 @@ class TestDuplicateLibraryNameStatePreservation:
         )
 
         # State timestamps must NOT have been overwritten
-        tagged_dates = deleterr_instance.state_manager.get_tagged_dates("TV Shows")
+        tagged_dates = deleterr_instance.state_manager.get_tagged_dates(key_2)
         assert tagged_dates["1001"] == original_tagged_at
         assert tagged_dates["1002"] == original_tagged_at
 
@@ -2344,4 +2366,107 @@ class TestMultiRuleLeavingSoonState:
         assert "100" not in deleterr_instance.state_manager.get_tagged_dates(
             "Movies::radarr=Radarr HD"
         )
+
+    def test_sibling_owned_title_is_not_retagged_from_another_collection(
+        self, deleterr_instance
+    ):
+        """A sibling timer owns the Plex title even when this rule reads a different collection."""
+        now = datetime.now()
+        rule_a = {
+            "id": "movies-long",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon Long"},
+                "duration": "7d",
+            },
+            "max_actions_per_run": 10,
+        }
+        rule_b = {
+            "id": "movies-short",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon Short"},
+                "duration": "3d",
+            },
+            "max_actions_per_run": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [rule_a, rule_b]
+        deleterr_instance.config.settings["dry_run"] = False
+        deleterr_instance.state_manager.set_tagged_dates(
+            "movies-long", {"100": (now - timedelta(days=4)).isoformat()}
+        )
+
+        plex_100 = self._make_plex_item(100, "Shared Movie")
+        # Rule B's own collection is empty; the sibling timer is the ownership signal.
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[])
+        media = {
+            "id": 1,
+            "title": "Shared Movie",
+            "tmdbId": 100,
+            "year": 2024,
+            "sizeOnDisk": 1000,
+        }
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[media])
+        media_instance = MagicMock()
+        media_instance.get_movies.return_value = [media]
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, **kwargs: plex_100 if kwargs.get("tmdb_id") == 100 else None
+        )
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+
+        with patch(
+            "app.media_cleaner.library_meets_disk_space_threshold", return_value=True
+        ):
+            _space, deleted, preview, _saved, _prior, _foreign = (
+                deleterr_instance._process_death_row(rule_b, media_instance, "movie")
+            )
+
+        assert deleted == []
+        assert preview == []
+        assert deleterr_instance.state_manager.get_tagged_dates("movies-short") == {}
+        assert "100" in deleterr_instance.state_manager.get_tagged_dates("movies-long")
+
+    def test_saved_item_timer_is_removed_after_it_leaves_death_row(
+        self, deleterr_instance
+    ):
+        """A saved title that left the collection must not keep an expired timer."""
+        library = {
+            "id": "movies-long",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon"},
+                "duration": "7d",
+            },
+        }
+        sibling = {
+            "id": "movies-short",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon"},
+                "duration": "3d",
+            },
+        }
+        deleterr_instance.config.settings["libraries"] = [library, sibling]
+        deleterr_instance.config.settings["dry_run"] = False
+        deleterr_instance.state_manager.set_tagged_dates(
+            "movies-long", {"100": "2026-03-01T00:00:00"}
+        )
+        plex_saved = self._make_plex_item(100, "Saved Movie")
+        deleterr_instance.media_cleaner.process_leaving_soon.return_value = []
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[])
+
+        deleterr_instance._process_library_leaving_soon(
+            library,
+            [],
+            "movie",
+            death_row_plex_items=[plex_saved],
+            foreign_plex_items=[],
+        )
+
+        assert deleterr_instance.state_manager.get_tagged_dates("movies-long") == {}
 

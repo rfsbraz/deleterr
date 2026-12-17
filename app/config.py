@@ -916,10 +916,18 @@ class Config:
 
     def validate_leaving_soon_state_keys(self):
         """Reject colliding Leaving Soon state keys across library rules."""
-        from app.state import find_leaving_soon_state_key_collisions
+        from app.state import (
+            StateManager,
+            find_ambiguous_leaving_soon_migrations,
+            find_leaving_soon_state_key_collisions,
+        )
 
         libraries = self.settings.get("libraries", [])
         errors = find_leaving_soon_state_key_collisions(libraries)
+        if errors:
+            self.log_and_exit(errors[0])
+        state = StateManager().load().get("leaving_soon", {})
+        errors = find_ambiguous_leaving_soon_migrations(libraries, state)
         if errors:
             self.log_and_exit(errors[0])
         return True

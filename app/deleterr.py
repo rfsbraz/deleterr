@@ -927,6 +927,14 @@ class Deleterr:
                 for item in foreign_from_collection
                 if item.ratingKey in candidate_by_plex_key
             }
+            # Sibling timers own the Plex title even when this rule reads a
+            # different collection or label and therefore never sees it on
+            # this rule's death row.
+            foreign_media_ids.update(
+                media.get("id")
+                for plex_key, media in candidate_by_plex_key.items()
+                if str(plex_key) in sibling_owned_keys
+            )
             waiting_ids = {m.get("id") for m in waiting_media_items}
             new_candidates = [
                 m for m in all_deletion_candidates
@@ -1407,13 +1415,13 @@ class Deleterr:
         # Clean up stale entries in THIS rule's state bucket only. active_keys are items
         # this rule still owns on death row (exclude foreign siblings that share the
         # Plex collection but live in a different state bucket).
+        # Keep timers only for items this rule still owns on the confirmed
+        # post-update death row. Pre-rewrite items that were saved and removed
+        # must drop their timers; otherwise a later sibling tag can be deleted
+        # by this rule's expired clock. A failed Plex read skips cleanup.
         active_keys = {
             key for key in actually_tagged_keys if key not in foreign_keys
         }
-        if death_row_plex_items:
-            for item in death_row_plex_items:
-                if getattr(item, "ratingKey", None) not in foreign_keys:
-                    active_keys.add(item.ratingKey)
         if death_row_read_failed:
             logger.warning(
                 "Skipping leaving_soon state cleanup for '%s' because the death-row "

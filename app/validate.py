@@ -312,6 +312,7 @@ RULE_FIELDS = {
         ("need unique 'id'", "id"),
         ("reuse the same 'id'", "id"),
         ("state key", "id"),
+        ("would be adopted", "id"),
         ("", "id"),
     ],
     "validate_radarr_exclusions": [("", "exclude.radarr")],

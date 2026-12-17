@@ -12,6 +12,7 @@ from app.state import (
     find_leaving_soon_state_key_collisions,
     leaving_soon_state_key,
     previous_leaving_soon_state_keys,
+    find_ambiguous_leaving_soon_migrations,
 )
 
 
@@ -535,6 +536,36 @@ class TestLeavingSoonStateKeyCollisions:
         errors = find_leaving_soon_state_key_collisions(libraries)
         assert errors
         assert any("unique 'id'" in e for e in errors)
+
+    def test_two_rules_cannot_adopt_the_same_live_fingerprint(self):
+        """A fingerprint bucket must not be claimed by two newly id'd rules."""
+        hd_a = {
+            "id": "movies-hd-a",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"duration": "7d"},
+        }
+        hd_b = {
+            "id": "movies-hd-b",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"duration": "3d"},
+        }
+        uhd = {
+            "name": "Movies",
+            "radarr": "Radarr 4K",
+            "leaving_soon": {"duration": "14d"},
+        }
+        libraries = [hd_a, hd_b, uhd]
+        fingerprint = "Movies::radarr=Radarr"
+        assert previous_leaving_soon_state_keys(hd_a, libraries) == []
+        assert previous_leaving_soon_state_keys(hd_b, libraries) == []
+        errors = find_ambiguous_leaving_soon_migrations(
+            libraries, {fingerprint: {"100": "2026-03-01T00:00:00"}}
+        )
+        assert errors
+        assert fingerprint in errors[0]
+        assert find_ambiguous_leaving_soon_migrations(libraries, {}) == []
 
 
 class TestMultiRuleStateIsolation:
