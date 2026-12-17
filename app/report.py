@@ -9,6 +9,7 @@ changes a decision, and the report is only built when it is asked for.
 import json
 import os
 import secrets
+import stat
 import sys
 import tempfile
 from datetime import datetime
@@ -39,6 +40,33 @@ def target_problem(target, config_path):
     return None
 
 
+def _same_inode(left, right):
+    return left.st_dev == right.st_dev and left.st_ino == right.st_ino
+
+
+def _dir_is_or_under(dir_fd, ancestor):
+    """True when the bound directory is ancestor or sits inside it."""
+    fd = os.dup(dir_fd)
+    try:
+        while True:
+            current = os.fstat(fd)
+            if _same_inode(current, ancestor):
+                return True
+            parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            try:
+                parent_stat = os.fstat(parent)
+            except Exception:
+                os.close(parent)
+                raise
+            if _same_inode(parent_stat, current):
+                os.close(parent)
+                return False
+            os.close(fd)
+            fd = parent
+    finally:
+        os.close(fd)
+
+
 class ReportTarget:
     """A --report-json destination bound to the directory we checked.
 
@@ -49,13 +77,26 @@ class ReportTarget:
 
     def __init__(self, target):
         self.target = target
+        self._dir_fd = None
+        self._name = None
+        self._mode = 0o666
+        self._preserve_mode = False
+        self._bound_path = None
         if target == "-":
-            self._dir_fd = None
-            self._name = None
             return
+        # Resolve once. O_NOFOLLOW refuses a parent that became a symlink after
+        # resolve, so a later path walk cannot retarget the bound directory.
         resolved = Path(target).resolve()
         self._name = resolved.name
-        self._dir_fd = os.open(resolved.parent, os.O_RDONLY | os.O_DIRECTORY)
+        self._bound_path = resolved
+        self._dir_fd = os.open(resolved.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            existing = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and stat.S_ISREG(existing.st_mode):
+            self._mode = stat.S_IMODE(existing.st_mode)
+            self._preserve_mode = True
 
     def close(self):
         if self._dir_fd is not None:
@@ -68,14 +109,57 @@ class ReportTarget:
     def __exit__(self, *exc):
         self.close()
 
+    def bound_problem(self, target, config_path):
+        """Validate the already-bound directory and filename. No second resolve of target."""
+        config_file = Path(config_path).resolve()
+        # Path check uses the one resolve from bind time, not a fresh walk of target.
+        if self._bound_path == config_file or config_file.parent in self._bound_path.parents:
+            return f"--report-json {target} is the config file or inside its folder, pick another path"
+        config_parent = config_file.parent
+        if config_parent.exists() and _dir_is_or_under(self._dir_fd, config_parent.stat()):
+            return f"--report-json {target} is the config file or inside its folder, pick another path"
+        try:
+            entry = os.stat(self._name, dir_fd=self._dir_fd)
+        except FileNotFoundError:
+            entry = None
+        if entry is not None and stat.S_ISDIR(entry.st_mode):
+            return f"--report-json {target} is a folder, give a file path"
+        if entry is not None and config_file.exists() and _same_inode(entry, config_file.stat()):
+            return f"--report-json {target} is the config file or inside its folder, pick another path"
+        if entry is not None and not os.access(self._name, os.W_OK, dir_fd=self._dir_fd):
+            return f"--report-json {target} is not writable"
+        if not self._can_replace():
+            return f"--report-json {target} cannot be written: Permission denied"
+        return None
+
+    def _can_replace(self):
+        tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(
+                tmp_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=self._dir_fd,
+            )
+        except OSError:
+            return False
+        os.close(fd)
+        try:
+            os.unlink(tmp_name, dir_fd=self._dir_fd)
+        except OSError:
+            pass
+        return True
+
     def write_text(self, text):
         if self.target == "-":
             sys.stdout.write(text)
             return
         tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
+        fd = os.open(tmp_name, flags, self._mode, dir_fd=self._dir_fd)
         try:
+            if self._preserve_mode:
+                os.fchmod(fd, self._mode)
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 out.write(text)
             # renameat into the bound directory: replaces a final symlink in place
@@ -91,12 +175,19 @@ class ReportTarget:
 
 def prepare_target(target, config_path):
     """Validate the path and bind it. Returns (ReportTarget, None) or (None, error)."""
+    if target == "-":
+        return ReportTarget("-"), None
+    # Keep the same first-pass messages, then bind once and re-check that bound fd.
     if problem := target_problem(target, config_path):
         return None, problem
     try:
-        return ReportTarget(target), None
+        sink = ReportTarget(target)
     except OSError as err:
         return None, f"--report-json {target} cannot be written: {err.strerror}"
+    if problem := sink.bound_problem(target, config_path):
+        sink.close()
+        return None, problem
+    return sink, None
 
 
 def _title(media):

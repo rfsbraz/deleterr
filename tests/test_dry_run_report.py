@@ -681,6 +681,74 @@ class TestCommand:
 
         assert json.loads((cli.tmp / "r.json").read_text())["failed_libraries"] == [{"name": "Films", "message": "boom"}]
 
+    def test_swap_to_the_config_during_preparation_is_refused(self, cli, monkeypatch, capsys):
+        import app.report as report_mod
+
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = cli.tmp / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        real_problem = report_mod.target_problem
+
+        def swap_after_check(path, config_path):
+            problem = real_problem(path, config_path)
+            target.unlink()
+            target.symlink_to(config)
+            return problem
+
+        monkeypatch.setattr(report_mod, "target_problem", swap_after_check)
+
+        assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+
+        assert "config" in capsys.readouterr().err
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        deleterr.Deleterr.assert_not_called()
+
+    def test_parent_swap_to_the_config_folder_during_preparation_is_refused(self, cli, monkeypatch, capsys):
+        import app.report as report_mod
+
+        config_dir = cli.tmp / "config"
+        config_dir.mkdir()
+        config = config_dir / "settings.yaml"
+        config.write_text("keep: me\n", encoding="utf-8")
+        outdir = cli.tmp / "outdir"
+        outdir.mkdir()
+        target = outdir / "report.json"
+        real_problem = report_mod.target_problem
+
+        def swap_parent_after_check(path, config_path):
+            problem = real_problem(path, config_path)
+            real_outdir = cli.tmp / "outdir_real"
+            outdir.rename(real_outdir)
+            outdir.symlink_to(config_dir)
+            return problem
+
+        monkeypatch.setattr(report_mod, "target_problem", swap_parent_after_check)
+
+        assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+
+        assert "--report-json" in capsys.readouterr().err
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not (config_dir / "report.json").exists()
+        deleterr.Deleterr.assert_not_called()
+
+    def test_a_writable_report_in_a_read_only_folder_fails_before_the_scan(self, cli, capsys):
+        folder = cli.tmp / "locked"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o666)
+        folder.chmod(0o555)
+        try:
+            assert cli("--dry-run", "--report-json", str(target)) == 2
+            assert "cannot be written" in capsys.readouterr().err
+            assert target.read_text(encoding="utf-8") == "old report\n"
+            deleterr.Deleterr.assert_not_called()
+            deleterr.load_config.assert_not_called()
+        finally:
+            folder.chmod(0o755)
+
 
 def test_the_static_preflight_logs_nothing(tmp_path):
     from app.validate import static_issues
