@@ -103,10 +103,15 @@ def previous_leaving_soon_state_keys(library: dict, libraries: list | None = Non
     name = library.get("name", "Unknown")
     fingerprint = _rule_fingerprint(library)
     peers = _leaving_soon_peers(library, libs)
+    in_use = {
+        leaving_soon_state_key(lib, libs)
+        for lib in libs
+        if isinstance(lib, dict) and lib.get("leaving_soon")
+    }
     candidates = []
-    if fingerprint != current:
+    if fingerprint != current and fingerprint not in in_use:
         candidates.append(fingerprint)
-    if name != current and len(peers) <= 1:
+    if name != current and len(peers) <= 1 and name not in in_use:
         candidates.append(name)
     return candidates
 
@@ -195,6 +200,13 @@ class StateManager:
         self._state_file = state_file
         self._backup_file = state_file + ".bak"
         self._rejected = []
+        self._memory = None
+
+    def begin_memory_session(self):
+        """Keep subsequent reads and writes in memory so a dry run can share
+        adopted timers across sibling rules without touching the state file."""
+        if self._memory is None:
+            self._memory = self.load()
 
     def load(self) -> dict:
         """Load state from file, falling back to the backup, then to empty state.
@@ -203,6 +215,8 @@ class StateManager:
         read state too). A file that could not be used is copied aside by the next
         save, before it is replaced.
         """
+        if self._memory is not None:
+            return self._memory
         rejected = []
         for path in (self._state_file, self._backup_file):
             try:
@@ -246,6 +260,9 @@ class StateManager:
 
     def save(self, state: dict):
         """Atomically save state to file and to its backup (write to temp, then rename)."""
+        if self._memory is not None:
+            self._memory = state
+            return
         try:
             self._keep_rejected()
             self._write(self._state_file, state)

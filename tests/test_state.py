@@ -450,6 +450,21 @@ class TestLeavingSoonStateKey:
             "Movies",
         ]
 
+    def test_previous_keys_skip_buckets_owned_by_another_rule(self):
+        movies = {
+            "id": "movies-hd",
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"duration": "7d"},
+        }
+        tv = {
+            "id": "Movies",
+            "name": "TV",
+            "radarr": "Radarr",
+            "leaving_soon": {"duration": "7d"},
+        }
+        assert "Movies" not in previous_leaving_soon_state_keys(movies, [movies, tv])
+
     def test_previous_keys_omit_shared_name_while_siblings_exist(self):
         standard = {
             "name": "TV Shows",
@@ -612,6 +627,25 @@ class TestMultiRuleStateIsolation:
         assert tagged == {"200": "2026-03-02T00:00:00"}
         assert state_manager.get_tagged_dates("TV Shows") == tagged
         assert state_manager.get_tagged_dates(fingerprint) == {}
+
+    def test_memory_session_shares_adoptions_without_writing(self, state_manager, state_file):
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": STATE_VERSION,
+                    "leaving_soon": {"Movies": {"100": "2026-03-01T00:00:00"}},
+                },
+                f,
+            )
+        before = open(state_file, "rb").read()
+        state_manager.begin_memory_session()
+        adopted = state_manager.adopt_legacy_entries(
+            "movies-7d", "Movies", {"100"}, persist=True
+        )
+        assert adopted == {"100": "2026-03-01T00:00:00"}
+        assert state_manager.get_tagged_dates("movies-7d") == adopted
+        assert state_manager.get_tagged_dates("Movies") == {}
+        assert open(state_file, "rb").read() == before
 
     def test_resolve_tagged_dates_dry_run_does_not_persist(self, state_manager, state_file):
         with open(state_file, "w", encoding="utf-8") as f:

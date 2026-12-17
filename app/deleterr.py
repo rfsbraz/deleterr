@@ -162,12 +162,23 @@ class Deleterr:
 
         items_to_delete = []
         seen_keys = set()
+        self._death_row_read_failed = False
 
         # Get items from collection (presence of config = enabled)
         collection_config = leaving_soon_config.get("collection")
         if collection_config is not None:
             collection_name = collection_config.get("name", "Leaving Soon")
-            collection = self.media_server.get_collection(plex_library, collection_name)
+            try:
+                collection = self.media_server.get_collection(plex_library, collection_name)
+            except Exception as e:
+                collection = None
+                self._death_row_read_failed = True
+                logger.error(
+                    f"Failed to look up collection '{collection_name}' in library '{library.get('name')}': {e}. "
+                    "Items in this collection will NOT be deleted on this run."
+                )
+                if self.report is not None:
+                    raise
             if collection:
                 try:
                     for item in collection.items():
@@ -175,6 +186,7 @@ class Deleterr:
                             items_to_delete.append(item)
                             seen_keys.add(item.ratingKey)
                 except Exception as e:
+                    self._death_row_read_failed = True
                     logger.error(
                         f"Failed to read items from collection '{collection_name}' in library '{library.get('name')}': {e}. "
                         "Items in this collection will NOT be deleted on this run."
@@ -186,9 +198,21 @@ class Deleterr:
         labels_config = leaving_soon_config.get("labels")
         if labels_config is not None:
             label_name = labels_config.get("name", "leaving-soon")
-            # A report must not show a failed label lookup as an empty death row.
-            options = {"raise_errors": True} if self.report is not None else {}
-            labeled_items = self.media_server.get_items_with_label(plex_library, label_name, **options)
+            # A failed label lookup must not look like an empty death row, or
+            # cleanup would erase this rule's timers.
+            try:
+                labeled_items = self.media_server.get_items_with_label(
+                    plex_library, label_name, raise_errors=True
+                )
+            except Exception as e:
+                self._death_row_read_failed = True
+                labeled_items = []
+                logger.error(
+                    f"Failed to read labeled items '{label_name}' in library '{library.get('name')}': {e}. "
+                    "Labeled items will NOT be deleted on this run."
+                )
+                if self.report is not None:
+                    raise
             for item in labeled_items:
                 if item.ratingKey not in seen_keys:
                     items_to_delete.append(item)
@@ -201,6 +225,13 @@ class Deleterr:
         return leaving_soon_state_key(
             library, self.config.settings.get("libraries", [])
         )
+
+    def _leaving_soon_persist(self, is_dry_run):
+        """Whether state writes should land. Dry-run memory sessions persist in
+        RAM so sibling rules see each other's adopted timers without writing disk."""
+        if not is_dry_run:
+            return True
+        return isinstance(getattr(self.state_manager, "_memory", None), dict)
 
     def _resolve_leaving_soon_tagged_dates(self, library, state_key, persist=True):
         """Load this rule's timers, adopting from previous keys when identity changed."""
@@ -494,6 +525,10 @@ class Deleterr:
         leaving_soon_config = library.get("leaving_soon", {})
         duration_str = leaving_soon_config.get("duration") if leaving_soon_config else None
         is_dry_run = self.config.settings.get("dry_run", True)
+        if is_dry_run:
+            begin = getattr(self.state_manager, "begin_memory_session", None)
+            if callable(begin):
+                begin()
         state_key = self._leaving_soon_state_key(library)
 
         # Ownership comes from per-rule timers, not from Radarr/Sonarr instance membership.
@@ -502,7 +537,7 @@ class Deleterr:
         # fingerprint after a sibling is removed, or before an explicit id was set).
         # Dry runs simulate adoption in memory so the preview matches a real run.
         tagged_dates = self._resolve_leaving_soon_tagged_dates(
-            library, state_key, persist=not is_dry_run
+            library, state_key, persist=self._leaving_soon_persist(is_dry_run)
         )
         own_timer_keys = set(tagged_dates.keys())
         sibling_owned_keys = self._sibling_owned_rating_keys(library, state_key)
@@ -621,7 +656,13 @@ class Deleterr:
         # stays foreign so the shared Plex collection is preserved for siblings.
         newly_claimed = []
         for item in unowned_death_row:
+            key = str(item.ratingKey)
             if item.ratingKey in candidate_by_plex_key:
+                newly_claimed.append(item)
+            elif key in legacy_claimable and item.ratingKey in universe_plex_keys:
+                # v1 leftover that this rule managed but is no longer a candidate
+                # (watched, excluded, or no longer past threshold). Claim so it can
+                # be reported as saved and leave the shared collection.
                 newly_claimed.append(item)
             else:
                 foreign_from_collection.append(item)
@@ -635,7 +676,7 @@ class Deleterr:
                         state_key,
                         legacy_name,
                         own_rating_keys=to_claim,
-                        persist=not is_dry_run,
+                        persist=self._leaving_soon_persist(is_dry_run),
                     )
                     for key, ts in adopted.items():
                         tagged_dates.setdefault(key, ts)
@@ -1215,6 +1256,10 @@ class Deleterr:
             return
 
         is_dry_run = self.config.settings.get("dry_run", True)
+        if is_dry_run:
+            begin = getattr(self.state_manager, "begin_memory_session", None)
+            if callable(begin):
+                begin()
         library_name = library.get("name", "Unknown")
         state_key = self._leaving_soon_state_key(library)
 
@@ -1225,7 +1270,7 @@ class Deleterr:
         earliest_tagged_at = None
         if duration_str_for_date:
             tagged_dates = self._resolve_leaving_soon_tagged_dates(
-                library, state_key, persist=not is_dry_run
+                library, state_key, persist=self._leaving_soon_persist(is_dry_run)
             )
             for ts_str in tagged_dates.values():
                 try:
@@ -1291,6 +1336,7 @@ class Deleterr:
         # death row while Plex shows it empty, the duration clock is reset every run,
         # and nothing is ever deleted. Plex is the source of truth here.
         current_death_row = self._get_death_row_items(library, plex_library)
+        death_row_read_failed = getattr(self, "_death_row_read_failed", False)
         actually_tagged_keys = {item.ratingKey for item in current_death_row}
 
         # Record tagged timestamps for duration enforcement (only for items that
@@ -1346,7 +1392,14 @@ class Deleterr:
             for item in death_row_plex_items:
                 if getattr(item, "ratingKey", None) not in foreign_keys:
                     active_keys.add(item.ratingKey)
-        self.state_manager.cleanup_library(state_key, active_keys)
+        if death_row_read_failed:
+            logger.warning(
+                "Skipping leaving_soon state cleanup for '%s' because the death-row "
+                "read failed; timers are kept until Plex can be read again",
+                library_name,
+            )
+        else:
+            self.state_manager.cleanup_library(state_key, active_keys)
 
         # Determine which items to notify about
         if not self.notifications.is_leaving_soon_enabled():
