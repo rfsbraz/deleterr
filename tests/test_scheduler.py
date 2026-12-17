@@ -26,8 +26,8 @@ class TestSchedulePresets:
         assert SCHEDULE_PRESETS["daily"] == "0 3 * * *"
 
     def test_weekly_preset(self):
-        """Weekly preset runs on Sunday at 3 AM."""
-        assert SCHEDULE_PRESETS["weekly"] == "0 3 * * 0"
+        """Weekly preset uses 'sun' for day_of_week (Sunday at 3 AM)."""
+        assert SCHEDULE_PRESETS["weekly"] == "0 3 * * sun"
 
     def test_monthly_preset(self):
         """Monthly preset runs on the 1st at 3 AM."""
@@ -185,7 +185,7 @@ class TestSchedulerIntegration:
 
         expressions = [
             "0 0 * * *",      # Midnight daily
-            "0 3 * * 0",      # Sunday 3am
+            "0 3 * * 0",      # Monday 3am (APScheduler: 0=Monday, not Sunday)
             "0 */4 * * *",    # Every 4 hours
             "30 2 * * 1-5",   # Weekdays at 2:30am
             "0 0 1,15 * *",   # 1st and 15th of month
@@ -646,6 +646,75 @@ class TestScheduleInterval:
         # Every minute from 00:00-10:59 and 14:00-22:59. The lunch break
         # (10:59 to 14:00) is 3 hours and 1 minute, longer than overnight.
         assert schedule_interval_seconds("* 0-10,14-22 * * *") == 3 * 60 * 60 + 60
+
+class TestWeeklyScheduleDayOfWeek:
+    """Tests for the weekly schedule day-of-week.
+
+    APScheduler's CronTrigger uses ISO weekday numbers where 0=Monday, 6=Sunday.
+    Standard cron uses 0=Sunday, 6=Saturday.
+    The weekly preset "0 3 * * sun" runs on Sunday in APScheduler.
+    """
+
+    def test_weekly_preset_runs_on_sunday(self):
+        """Weekly preset '0 3 * * sun' runs on Sunday in APScheduler."""
+        from datetime import datetime, date
+        from zoneinfo import ZoneInfo
+
+        from app.scheduler import SCHEDULE_PRESETS
+
+        # The weekly preset uses "0 3 * * sun"
+        cron_expr = SCHEDULE_PRESETS["weekly"]
+        assert cron_expr == "0 3 * * sun"
+
+        # Parse it as APScheduler would
+        parts = cron_expr.split()
+        minute, hour, day, month, day_of_week = parts
+
+        trigger = CronTrigger(
+            minute=minute,
+            hour=hour,
+            day=day,
+            month=month,
+            day_of_week=day_of_week,
+            timezone="UTC",
+        )
+
+        # Find the next fire time from a known Saturday (2026-11-28 is Saturday)
+        # It should fire on Sunday 2026-11-29
+        start = datetime(2026, 11, 28, 0, 0, tzinfo=ZoneInfo("UTC"))
+        next_fire = trigger.get_next_fire_time(None, start)
+
+        assert next_fire is not None, "Should have a next fire time"
+
+        next_fire_date = next_fire.date()
+
+        # 2026-11-29 is Sunday
+        expected_sunday = date(2026, 11, 29)
+
+        # The preset fires on Sunday
+        assert next_fire_date == expected_sunday, (
+            f"Weekly preset fires on {next_fire_date}, expected Sunday {expected_sunday}"
+        )
+
+    def test_weekly_preset_uses_sunday_not_monday(self):
+        """Verify the weekly preset correctly uses Sunday.
+
+        The preset should use 'sun' or '6' for Sunday.
+        """
+        from app.scheduler import SCHEDULE_PRESETS
+
+        # The preset definition
+        weekly_expr = SCHEDULE_PRESETS["weekly"]
+
+        # The preset should use 'sun' or '6' for Sunday
+        parts = weekly_expr.split()
+        day_of_week = parts[4]
+
+        # Sunday in APScheduler can be 'sun' or '6'
+        assert day_of_week in ("sun", "6"), (
+            f"Weekly preset day_of_week={day_of_week!r} should be 'sun' or '6' for Sunday"
+        )
+
 
 class TestStartupFailureStatus:
     def test_hang_on_error_records_a_failed_status(self, tmp_path, monkeypatch):

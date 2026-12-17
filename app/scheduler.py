@@ -27,7 +27,7 @@ MISFIRE_GRACE_SECONDS = 6 * 60 * 60
 SCHEDULE_PRESETS = {
     "hourly": "0 * * * *",      # Every hour at minute 0
     "daily": "0 3 * * *",       # Daily at 3 AM
-    "weekly": "0 3 * * 0",      # Sunday at 3 AM
+    "weekly": "0 3 * * sun",    # Sunday at 3 AM
     "monthly": "0 3 1 * *",     # First day of month at 3 AM
 }
 

@@ -431,7 +431,7 @@ scheduler:
 ```yaml
 scheduler:
   enabled: true
-  schedule: "0 3 * * 0"  # Sunday at 3 AM
+  schedule: "0 3 * * sun"  # Sunday at 3 AM
   timezone: "UTC"
   run_on_startup: true
 ```
