@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>
+    Deleterr is a self-hosted Plex library cleaner that removes media through Radarr and Sonarr based on watch history and your rules. It supports Leaving Soon notifications so users get warned before content is deleted. For support, open an issue at https://github.com/rfsbraz/deleterr/issues.
+  </Profile>
+  <Icon>https://raw.githubusercontent.com/rfsbraz/deleterr/main/templates/icon.png</Icon>
+  <WebPage>https://github.com/rfsbraz/deleterr</WebPage>
+  <DonateLink>https://buymeacoffee.com/rfsbraz</DonateLink>
+  <DonateText>Buy me a coffee</DonateText>
+</CommunityApplications>

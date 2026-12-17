@@ -1,4 +1,4 @@
-"""Parse and sanity-check the Unraid Community Applications template."""
+"""Parse and sanity-check Unraid Community Applications XML metadata."""
 
 from __future__ import annotations
 
@@ -10,12 +10,18 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO_ROOT / "templates" / "deleterr.xml"
+CA_PROFILE = REPO_ROOT / "ca_profile.xml"
 ICON = REPO_ROOT / "templates" / "icon.png"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 ENTRYPOINT = REPO_ROOT / "app" / "deleterr.py"
 
 RAW_BASE = "https://raw.githubusercontent.com/rfsbraz/deleterr/main"
 IMAGE = "rfsbraz/deleterr"
+PROJECT_URL = "https://github.com/rfsbraz/deleterr"
+SUPPORT_URL = "https://github.com/rfsbraz/deleterr/issues"
+ICON_URL = f"{RAW_BASE}/templates/icon.png"
+DONATE_LINK = "https://buymeacoffee.com/rfsbraz"
+DONATE_TEXT = "Buy me a coffee"
 
 REQUIRED_TAGS = (
     "Name",
@@ -50,11 +56,47 @@ KNOWN_RUNTIME_ENV = {
 
 PLACEHOLDER_SNIPPETS = (
     "YOUR_GITHUB_USERNAME",
+    "YOUR_REPO_NAME",
     "YOUR_PLUGIN_REPO",
     "YOUR_SUPPORT_TOPIC",
+    "YOUR_INVITE_CODE",
     "example-app",
     "container_name",
     "changeme",
+)
+
+# Documented public children of <CommunityApplications> in ca_profile.xml.
+# https://ca.unraid.net/submit/help/xml-field-reference
+CA_PROFILE_ALLOWED_TAGS = frozenset(
+    {
+        "Profile",
+        "Forum",
+        "WebPage",
+        "Icon",
+        "Discord",
+        "Facebook",
+        "Photo",
+        "Reddit",
+        "Twitter",
+        "Video",
+        "DonateLink",
+        "DonateText",
+    }
+)
+
+CA_PROFILE_URL_TAGS = frozenset(
+    {
+        "Forum",
+        "WebPage",
+        "Icon",
+        "Discord",
+        "Facebook",
+        "Photo",
+        "Reddit",
+        "Twitter",
+        "Video",
+        "DonateLink",
+    }
 )
 
 
@@ -64,6 +106,14 @@ def _tree() -> ET.ElementTree:
 
 def _root() -> ET.Element:
     return _tree().getroot()
+
+
+def _ca_profile_tree() -> ET.ElementTree:
+    return ET.parse(CA_PROFILE)
+
+
+def _ca_profile_root() -> ET.Element:
+    return _ca_profile_tree().getroot()
 
 
 def _text(root: ET.Element, tag: str) -> str:
@@ -113,7 +163,7 @@ def test_template_url_points_at_this_file():
 
 
 def test_icon_url_points_at_repo_png():
-    assert _text(_root(), "Icon") == f"{RAW_BASE}/templates/icon.png"
+    assert _text(_root(), "Icon") == ICON_URL
 
 
 def test_icon_png_exists_and_is_a_png():
@@ -128,8 +178,14 @@ def test_icon_png_exists_and_is_a_png():
 
 def test_support_and_project_urls():
     root = _root()
-    assert _text(root, "Support") == "https://github.com/rfsbraz/deleterr/issues"
-    assert _text(root, "Project") == "https://github.com/rfsbraz/deleterr"
+    assert _text(root, "Support") == SUPPORT_URL
+    assert _text(root, "Project") == PROJECT_URL
+
+
+def test_template_donation_metadata():
+    root = _root()
+    assert _text(root, "DonateLink") == DONATE_LINK
+    assert _text(root, "DonateText") == DONATE_TEXT
 
 
 def test_not_privileged_and_bridge_network():
@@ -387,6 +443,67 @@ def test_docker_run_preview_includes_volume_and_image():
     assert IMAGE in preview
     assert "LOG_LEVEL=INFO" in preview
     assert "TZ=UTC" in preview
+
+
+# --- ca_profile.xml (Community Apps portal repository metadata) ---
+
+
+def test_ca_profile_file_exists():
+    assert CA_PROFILE.is_file(), f"missing {CA_PROFILE.relative_to(REPO_ROOT)}"
+
+
+def test_ca_profile_is_well_formed_xml():
+    ET.parse(CA_PROFILE)
+
+
+def test_ca_profile_root_is_community_applications():
+    assert _ca_profile_root().tag == "CommunityApplications"
+
+
+def test_ca_profile_has_nonempty_profile():
+    profile = _text(_ca_profile_root(), "Profile")
+    assert profile
+    assert "deleterr" in profile.lower()
+    assert SUPPORT_URL in profile
+
+
+def test_ca_profile_has_no_starter_placeholders():
+    text = CA_PROFILE.read_text(encoding="utf-8")
+    for snippet in PLACEHOLDER_SNIPPETS:
+        assert snippet not in text, f"placeholder {snippet!r} still in ca_profile.xml"
+
+
+def test_ca_profile_children_are_documented_tags():
+    root = _ca_profile_root()
+    unknown = {child.tag for child in root} - CA_PROFILE_ALLOWED_TAGS
+    assert unknown == set(), f"unknown ca_profile tags: {sorted(unknown)}"
+
+
+def test_ca_profile_url_fields_are_http_urls():
+    root = _ca_profile_root()
+    for tag in CA_PROFILE_URL_TAGS:
+        child = root.find(tag)
+        if child is None:
+            continue
+        value = (child.text or "").strip()
+        if not value:
+            continue
+        assert value.startswith(("http://", "https://")), (
+            f"<{tag}> must be an http(s) URL, got {value!r}"
+        )
+
+
+def test_ca_profile_matches_template_icon_and_donation():
+    profile = _ca_profile_root()
+    template = _root()
+    assert _text(profile, "Icon") == _text(template, "Icon") == ICON_URL
+    assert _text(profile, "DonateLink") == _text(template, "DonateLink") == DONATE_LINK
+    assert _text(profile, "DonateText") == _text(template, "DonateText") == DONATE_TEXT
+
+
+def test_ca_profile_webpage_matches_project():
+    assert _text(_ca_profile_root(), "WebPage") == PROJECT_URL
+    assert _text(_root(), "Project") == PROJECT_URL
 
 
 if __name__ == "__main__":
