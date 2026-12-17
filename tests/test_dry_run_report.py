@@ -6,6 +6,7 @@ import logging
 import re
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,7 +15,7 @@ from app import deleterr, logger as app_logger
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
 from app.modules.plex import PlexMediaServer
-from app.report import DryRunReport
+from app.report import DryRunReport, ReportTarget, prepare_target, target_problem
 
 NOW = datetime.now()
 
@@ -701,3 +702,144 @@ def test_doc_examples_do_not_write_the_report_next_to_the_config():
     for doc in ("docs/cli.md", "README.md"):
         text = open(doc, encoding="utf-8").read()
         assert "--report-json report.json" not in text, doc
+
+
+class TestReportTargetBinding:
+    """The write stays on the path checked before the scan (#445)."""
+
+    def _report(self):
+        report = DryRunReport()
+        report.add_library(
+            {"name": "Films", "radarr": "Radarr Test"}, "movie", "Radarr Test",
+            [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 5}], [],
+        )
+        return report
+
+    def test_prepare_target_rejects_the_same_paths_as_before(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        for target in (str(config), str(config.parent / "report.json"), str(tmp_path)):
+            sink, problem = prepare_target(target, str(config))
+            assert sink is None
+            assert problem is not None
+            assert target_problem(target, str(config)) == problem
+
+    def test_a_plain_path_write_still_produces_valid_json(self, tmp_path):
+        target = tmp_path / "report.json"
+
+        self._report().write(str(target))
+
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_stdout_target_still_prints_json(self, capsys):
+        self._report().write("-")
+
+        assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+    def test_symlink_swapped_in_after_bind_does_not_overwrite_the_config(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+
+        target.symlink_to(config)
+        self._report().write(sink)
+        sink.close()
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not target.is_symlink()
+        assert json.loads(target.read_text())["libraries"][0]["would_delete"][0]["title"] == "Old Western"
+
+    def test_existing_report_swapped_for_a_symlink_after_bind_is_replaced_not_followed(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.symlink_to(config)
+            self._report().write(sink)
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert json.loads(target.read_text())["dry_run"] is True
+
+    def test_parent_directory_swapped_after_bind_cannot_redirect_the_write(self, tmp_path):
+        outdir = tmp_path / "outdir"
+        outdir.mkdir()
+        target = outdir / "report.json"
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        config = config_dir / "settings.yaml"
+        config.write_text("keep: me\n", encoding="utf-8")
+
+        with ReportTarget(str(target)) as sink:
+            real_outdir = tmp_path / "outdir_real"
+            outdir.rename(real_outdir)
+            outdir.symlink_to(config_dir)
+            self._report().write(sink)
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not (config_dir / "report.json").exists()
+        assert json.loads((real_outdir / "report.json").read_text())["libraries"][0]["name"] == "Films"
+
+    def test_cli_survives_a_symlink_swap_during_the_scan(self, cli_with_swap, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+
+        assert cli_with_swap(str(target), str(config), swap_to=config) == 0
+
+        assert config.read_text(encoding="utf-8") == "plex: {}\n"
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+
+@pytest.fixture
+def cli_with_swap(monkeypatch):
+    """Like TestCommand.cli, but the fake Deleterr can swap the report path mid-run."""
+    config = MagicMock()
+    config.settings = {"dry_run": False}
+
+    def fake_deleterr(cfg, report=None, swap=None):
+        if swap is not None:
+            path, link_to = swap
+            Path(path).unlink(missing_ok=True)
+            Path(path).symlink_to(link_to)
+        if report is not None:
+            report.add_library(
+                {"name": "Films", "radarr": "Radarr Test"}, "movie", "Radarr Test",
+                [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 5}], [],
+            )
+        return MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[])
+
+    monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+    monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+    monkeypatch.setattr(deleterr.logger, "route_console_to_stderr", MagicMock())
+    monkeypatch.setattr("app.validate.static_issues", MagicMock(return_value=[]))
+
+    def invoke(report_path, config_path, swap_to=None):
+        def side_effect(cfg, report=None):
+            return fake_deleterr(
+                cfg, report=report,
+                swap=(report_path, swap_to) if swap_to is not None else None,
+            )
+
+        monkeypatch.setattr(deleterr, "Deleterr", MagicMock(side_effect=side_effect))
+        monkeypatch.setattr(sys, "argv", [
+            "deleterr", "--config", config_path, "--dry-run", "--report-json", report_path,
+        ])
+        try:
+            deleterr.main()
+            return 0
+        except SystemExit as exit_info:
+            return exit_info.code
+
+    return invoke

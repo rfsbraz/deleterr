@@ -109,7 +109,7 @@ deleterr --dry-run --report-json /tmp/report.json --config settings.yaml
 deleterr --dry-run --report-json - --config settings.yaml
 ```
 
-Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. With Docker use `-`, since a file written inside the container goes away with it. The path must be writable, and it is checked before the scan starts. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
+Runs the normal cleanup once as a dry run and writes a JSON report. Use `-` to print it on stdout, with logs on stderr. With Docker use `-`, since a file written inside the container goes away with it. The path must be writable, and it is checked and bound before the scan starts, so a symlink swapped in afterward cannot redirect the write. A path that is the config file or inside the config folder is refused, so the report cannot overwrite your settings. `--report-json` only works together with `--dry-run`, and the run forces `dry_run: true` even if the file says otherwise.
 
 A report run never deletes or tags anything, does not take the instance lock and does not send notifications. It still writes its usual log files to `/config/logs`, even when the JSON goes to stdout, so that folder must be writable. `--validate` and `--inventory` write no log files and work with a read only `/config`. The normal dry-run log output is unchanged, and the report is built only when you ask for it. It exits with `1` if a library failed or the config has problems, and with `0` otherwise.
 

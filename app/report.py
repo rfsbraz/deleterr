@@ -8,6 +8,7 @@ changes a decision, and the report is only built when it is asked for.
 
 import json
 import os
+import secrets
 import sys
 import tempfile
 from datetime import datetime
@@ -36,6 +37,66 @@ def target_problem(target, config_path):
     except OSError as err:
         return f"--report-json {target} cannot be written: {err.strerror}"
     return None
+
+
+class ReportTarget:
+    """A --report-json destination bound to the directory we checked.
+
+    Holds the parent directory open from prepare time until close, so a symlink
+    or rename of that folder (or of the final path) between the check and the
+    write cannot redirect the report into another file such as the config.
+    """
+
+    def __init__(self, target):
+        self.target = target
+        if target == "-":
+            self._dir_fd = None
+            self._name = None
+            return
+        resolved = Path(target).resolve()
+        self._name = resolved.name
+        self._dir_fd = os.open(resolved.parent, os.O_RDONLY | os.O_DIRECTORY)
+
+    def close(self):
+        if self._dir_fd is not None:
+            os.close(self._dir_fd)
+            self._dir_fd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def write_text(self, text):
+        if self.target == "-":
+            sys.stdout.write(text)
+            return
+        tmp_name = f".deleterr_report_{secrets.token_hex(8)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(text)
+            # renameat into the bound directory: replaces a final symlink in place
+            # and never follows it into another file.
+            os.replace(tmp_name, self._name, src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd)
+        except Exception:
+            try:
+                os.unlink(tmp_name, dir_fd=self._dir_fd)
+            except OSError:
+                pass
+            raise
+
+
+def prepare_target(target, config_path):
+    """Validate the path and bind it. Returns (ReportTarget, None) or (None, error)."""
+    if problem := target_problem(target, config_path):
+        return None, problem
+    try:
+        return ReportTarget(target), None
+    except OSError as err:
+        return None, f"--report-json {target} cannot be written: {err.strerror}"
 
 
 def _title(media):
@@ -114,10 +175,15 @@ class DryRunReport:
         }
 
     def write(self, target):
-        """Write the report to a file, or to stdout when target is '-'."""
+        """Write the report to a file, or to stdout when target is '-'.
+
+        Prefer a ReportTarget from prepare_target() so the write stays bound to
+        the directory checked before the scan. A plain path string still works:
+        it is bound for the duration of this call.
+        """
         text = json.dumps(self.to_dict(), indent=2) + "\n"
-        if target == "-":
-            sys.stdout.write(text)
-        else:
-            with open(Path(target).resolve(), "w", encoding="utf-8") as out:
-                out.write(text)
+        if isinstance(target, ReportTarget):
+            target.write_text(text)
+            return
+        with ReportTarget(target) as bound:
+            bound.write_text(text)
