@@ -1868,25 +1868,29 @@ class MediaCleaner:
     def check_plex_tag_exclusions_on_full_item(self, media_data, plex_media_item, exclude):
         """Re-run Plex tag exclusions on the item's full metadata.
 
-        Only reloads when a tag-based exclusion is configured and the item is
-        still partial; reload() updates the shared Plex object in place, so
-        each item is fetched at most once per run. If the reload fails the
-        exclusions can't be verified, so the item is skipped (fail safe).
+        Library listings truncate tag lists (e.g. the first two collections).
+        The first exclusion pass may therefore miss a match. Reload when the
+        item is still partial; reload() updates the shared Plex object in
+        place, so each item is fetched at most once per run. Always re-check
+        the tag exclusions afterward: an earlier attribute access (such as
+        reading labels) can auto-reload the item mid-pass, leaving
+        isPartialObject() False without having re-evaluated truncated tags
+        (#453). If reload fails the exclusions can't be verified, so the
+        item is skipped (fail safe).
         """
         self._full_item_match = None
         if not any(exclude.get(key) for key in PLEX_TAG_EXCLUSION_KEYS):
             return True
         is_partial = getattr(plex_media_item, "isPartialObject", None)
-        if not callable(is_partial) or is_partial() is not True:
-            return True
-        try:
-            plex_media_item.reload()
-        except Exception as e:
-            logger.warning(
-                f"Could not load full Plex metadata for {media_data['title']}, "
-                f"skipping because exclusions can't be verified: {e}"
-            )
-            return False
+        if callable(is_partial) and is_partial() is True:
+            try:
+                plex_media_item.reload()
+            except Exception as e:
+                logger.warning(
+                    f"Could not load full Plex metadata for {media_data['title']}, "
+                    f"skipping because exclusions can't be verified: {e}"
+                )
+                return False
         for key, check in zip(PLEX_TAG_EXCLUSION_KEYS, PLEX_TAG_EXCLUSION_CHECKS):
             if not check(media_data, plex_media_item, exclude):
                 self._full_item_match = key
