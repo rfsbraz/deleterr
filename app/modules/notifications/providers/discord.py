@@ -8,7 +8,7 @@ import requests
 
 from app import logger
 from app.modules.notifications.base import BaseNotificationProvider
-from app.modules.notifications.models import DeletedItem, RunResult
+from app.modules.notifications.models import RunResult
 
 
 class DiscordProvider(BaseNotificationProvider):

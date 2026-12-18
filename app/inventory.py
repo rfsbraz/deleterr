@@ -110,7 +110,9 @@ def _check_references(settings, result):
         return
 
     # Plex looks a library up ignoring case and surrounding spaces, and so does the cleaner.
-    plex_names = {l["name"].lower().strip() for l in result["plex"]["libraries"]} if result["plex"] else None
+    plex_names = (
+        {lib["name"].lower().strip() for lib in result["plex"]["libraries"]} if result["plex"] else None
+    )
     arr = {key: {e["name"]: e for e in result[key]} for key in ARR}
     users = result["tautulli"]["users"] if result["tautulli"] else None
     # The cleaner passes the mapped value to Tautulli unchanged and Tautulli matches usernames, so compare exactly.

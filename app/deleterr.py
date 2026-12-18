@@ -28,7 +28,7 @@ from app.media_cleaner import (
 )
 from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
-from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, LibraryStats
+from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure
 from app.modules.tautulli import TautulliApiError
 from app.state import (
     StateManager,

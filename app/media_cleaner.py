@@ -1298,7 +1298,7 @@ class MediaCleaner:
         # Add labels to current preview items
         for item in plex_items:
             # Check if item already has the label
-            existing_labels = [l.tag.lower() for l in item.labels]
+            existing_labels = [label.tag.lower() for label in item.labels]
             if label_name.lower() not in existing_labels:
                 self.media_server.add_label(item, label_name)
                 logger.debug(f"Added label '{label_name}' to '{item.title}'")
@@ -2155,8 +2155,10 @@ def check_excluded_release_years(media_data, plex_media_item, exclude):
             and plex_media_item.year
             and plex_media_item.year >= datetime.now().year - exclude.get("release_years")
     ):
+        years = exclude.get("release_years", 0)
         logger.debug(
-            f"{media_data['title']} ({plex_media_item.year}) was released within the threshold years ({datetime.now().year} - {exclude.get('release_years', 0)} = {datetime.now().year - exclude.get('release_years', 0)}), skipping"
+            f"{media_data['title']} ({plex_media_item.year}) was released within the threshold years "
+            f"({datetime.now().year} - {years} = {datetime.now().year - years}), skipping"
         )
         return False
     return True

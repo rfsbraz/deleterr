@@ -91,9 +91,9 @@ class Seerr:
             # requests.Response is falsy for error statuses, so compare with None.
             status_code = e.response.status_code if e.response is not None else "unknown"
             if status_code == 401:
-                logger.warning(f"Seerr API authentication failed (HTTP 401): Check your API key")
+                logger.warning("Seerr API authentication failed (HTTP 401): Check your API key")
             elif status_code == 403:
-                logger.warning(f"Seerr API access denied (HTTP 403): API key may lack permissions")
+                logger.warning("Seerr API access denied (HTTP 403): API key may lack permissions")
             elif status_code == 404:
                 logger.debug(f"Seerr resource not found (HTTP 404): {endpoint}")
             elif isinstance(status_code, int) and status_code >= 500:

@@ -28,12 +28,12 @@ from app.utils import validate_units
 def env_constructor(loader, node):
     env_var = loader.construct_scalar(node)
     env_value = os.getenv(env_var)
-    
+
     if env_value is None:
         message = f"Environment variable '{env_var}' is not set."
         logger.error(message)
         raise ValueError(message)
-    
+
     return env_value
 
 
@@ -147,10 +147,10 @@ def load_config(config_file):
 def load_yaml(stream):
     class CustomLoader(yaml.SafeLoader):
         pass
-    
+
     CustomLoader.add_constructor('!env', env_constructor)
 
-    return Config(yaml.load(stream, Loader=CustomLoader))  
+    return Config(yaml.load(stream, Loader=CustomLoader))
 
 def test_radarr_connection(connection, config=None):
     name = connection["name"]
@@ -777,7 +777,9 @@ class Config:
                 and "apply_last_watch_threshold_to_collections" in library
         ):
             self.log_and_exit(
-                f"'apply_last_watch_threshold_to_collections' cannot be used when 'watch_status' is set in library '{library.get('name')}'. This would mean entire collections would be deleted when a single item in the collection meets the watch_status criteria."
+                f"'apply_last_watch_threshold_to_collections' cannot be used when 'watch_status' is set in "
+                f"library '{library.get('name')}'. This would mean entire collections would be deleted when a "
+                f"single item in the collection meets the watch_status criteria."
             )
 
     def validate_sort_configuration(self, library):

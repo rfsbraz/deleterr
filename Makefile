@@ -1,4 +1,4 @@
-.PHONY: build run clean test
+.PHONY: build run clean test lint unit integration
 
 GIT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD)
 GIT_COMMIT := $(shell git rev-parse HEAD)
@@ -14,6 +14,9 @@ run: build
 
 clean:
 	docker-compose down
+
+lint:
+	uv run ruff check app scripts
 
 test:
 	uv run coverage run -m pytest

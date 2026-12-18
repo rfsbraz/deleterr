@@ -146,7 +146,7 @@ def get_default_str(field_info: FieldInfo) -> str:
             if val == {}:
                 return "`{}`"
             return f"`{val}`"
-        except:
+        except Exception:
             return "`[]`"  # Assume list for default_factory
 
     default = field_info.default
@@ -216,7 +216,9 @@ def main():
 
 Complete reference for all Deleterr configuration options.
 
-Deleterr's **Leaving Soon** feature implements a "death row" pattern—items are first tagged to a Plex collection, users receive notifications, and deletion happens on the next run. See [Leaving Soon](#leaving-soon) and [Leaving Soon Notifications](#leaving-soon-notifications) for details.
+Deleterr's **Leaving Soon** feature implements a "death row" pattern—items are first tagged to a Plex collection,
+users receive notifications, and deletion happens on the next run. See [Leaving Soon](#leaving-soon) and
+[Leaving Soon Notifications](#leaving-soon-notifications) for details.
 
 !!! note "Auto-generated Documentation"
     This documentation is auto-generated from the [Pydantic schema](https://github.com/rfsbraz/deleterr/blob/main/app/schema.py).
@@ -393,7 +395,8 @@ justwatch:
 
 ## Seerr / Overseerr
 
-Optional. Connection settings for [Seerr](https://seerr.dev/) (or [Overseerr](https://overseerr.dev/)) request-based exclusions. The `overseerr` config key is still accepted for backward compatibility.
+Optional. Connection settings for [Seerr](https://seerr.dev/) (or [Overseerr](https://overseerr.dev/))
+request-based exclusions. The `overseerr` config key is still accepted for backward compatibility.
 
 {seerr_table}
 
@@ -409,7 +412,8 @@ seerr:
 
 Optional. Built-in scheduler as an alternative to external schedulers like Ofelia or system cron.
 
-When enabled, Deleterr runs as a long-lived process and executes cleanup on the configured schedule. When disabled (default), Deleterr runs once and exits, suitable for triggering via external schedulers.
+When enabled, Deleterr runs as a long-lived process and executes cleanup on the configured schedule.
+When disabled (default), Deleterr runs once and exits, suitable for triggering via external schedulers.
 
 {scheduler_table}
 
@@ -587,7 +591,9 @@ notifications:
 
 ### Leaving Soon Notifications
 
-User-facing notifications specifically for items scheduled for deletion. These are **separate** from the admin deletion notifications above - they're designed to alert your users about content they should watch before it's removed.
+User-facing notifications specifically for items scheduled for deletion. These are **separate** from the admin
+deletion notifications above - they're designed to alert your users about content they should watch before
+it's removed.
 
 !!! note
     Providers configured under `leaving_soon` do NOT inherit from the parent notification config. You must explicitly configure each provider you want to use.
@@ -1134,7 +1140,7 @@ libraries:
     schema_path = output_path.with_name("settings.schema.json")
     schema_path.write_text(render_json_schema(), encoding="utf-8")
     print(f"Generated {schema_path}")
-    print(f"Schema source: app/schema.py")
+    print("Schema source: app/schema.py")
 
 
 if __name__ == "__main__":

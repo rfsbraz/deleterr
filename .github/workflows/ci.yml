@@ -15,6 +15,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    # Skip on release-please PRs (code was already tested in the original PR)
+    if: ${{ !startsWith(github.head_ref || '', 'release-please--') }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          uv sync --locked --group dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run ruff
+        run: ruff check app scripts
+
   unit_tests:
     runs-on: ubuntu-latest
     # Skip on release-please PRs (code was already tested in the original PR)
