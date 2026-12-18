@@ -30,7 +30,7 @@ MAX_PAGES = 10_000
 # Bare list id, or an imdb.com URL whose path is exactly /list/ls….
 _BARE_LIST_ID = re.compile(r"^ls\d+$", re.IGNORECASE)
 _IMDB_LIST_PATH = re.compile(r"^/list/(ls\d+)/?$", re.IGNORECASE)
-_IMDB_LIST_HOSTS = frozenset({"imdb.com", "www.imdb.com"})
+_IMDB_LIST_HOSTS = frozenset({"imdb.com", "www.imdb.com", "m.imdb.com"})
 _TITLE_ID = re.compile(r"(tt)?\d+")
 
 
@@ -163,6 +163,9 @@ class Imdb:
                 has_next = page_info["hasNextPage"]
                 end_cursor = page_info.get("endCursor")
                 self._reject_repeated_cursor(seen_cursors, end_cursor, list_id)
+                self._reject_excess_edges(
+                    list_id, fetched_edges, expected_total
+                )
 
                 if not has_next:
                     self._reject_incomplete_terminal(
@@ -232,6 +235,15 @@ class Imdb:
         seen_cursors.add(end_cursor)
 
     @staticmethod
+    def _reject_excess_edges(list_id, fetched_edges, total):
+        """More edges than ``total`` is contradictory, even with a next page."""
+        if fetched_edges > total:
+            raise ImdbError(
+                f"IMDb list '{list_id}' returned contradictory pagination "
+                f"(fetched {fetched_edges} list entries but total is {total})"
+            )
+
+    @staticmethod
     def _reject_incomplete_terminal(list_id, fetched_edges, total, unique_count):
         """A terminal page must account for the full reported total."""
         if fetched_edges < total:
@@ -270,7 +282,8 @@ class Imdb:
                     f"IMDb list '{list_id}' returned a malformed edge "
                     f"at index {index} (invalid title id)"
                 )
-            page_ids.append(imdb_id)
+            # Normalize before dedupe and the cap so "123" and "tt123" are one title.
+            page_ids.append(_normalize_imdb_id(imdb_id))
         return page_ids
 
     @staticmethod
@@ -423,9 +436,10 @@ def extract_list_id(value):
 
     Accepts only:
       - a bare id matching ``^ls\\d+$`` (case-insensitive)
-      - an http(s) URL whose host is ``imdb.com`` or ``www.imdb.com`` and
-        whose path is exactly ``/list/ls…`` (optional trailing slash).
-        Query strings and fragments that IMDb URLs normally carry are fine.
+      - an http(s) URL whose host is ``imdb.com``, ``www.imdb.com``, or
+        ``m.imdb.com`` and whose path is exactly ``/list/ls…`` (optional
+        trailing slash). Query strings and fragments that IMDb URLs
+        normally carry are fine. Scheme-less URLs are rejected.
 
     Rejects path suffixes (``…/ls006405458extra``), embedded URLs, lookalike
     hosts, and prefixed junk before a real IMDb URL.

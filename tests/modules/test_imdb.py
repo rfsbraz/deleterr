@@ -21,6 +21,10 @@ from app.schema import ImdbExclusions
         ("https://imdb.com/list/ls006405458", "ls006405458"),
         ("http://www.imdb.com/list/ls000000001/?ref_=ttls_li_i", "ls000000001"),
         ("https://www.imdb.com/list/ls006405458/#fragment", "ls006405458"),
+        ("https://m.imdb.com/list/ls006405458/", "ls006405458"),
+        ("https://m.imdb.com/list/ls006405458", "ls006405458"),
+        ("https://mimdb.com/list/ls006405458/", None),
+        ("m.imdb.com/list/ls006405458/", None),
         ("ls006405458", "ls006405458"),
         ("LS006405458", "ls006405458"),
         ("https://www.imdb.com/title/tt0137523/", None),
@@ -856,6 +860,59 @@ def test_fetch_terminal_distinct_titles_below_total_raises_at_cap(mock_hash, moc
 
     with pytest.raises(ImdbError, match="incomplete"):
         imdb._fetch_list_items("ls006405458", 2)
+
+
+@pytest.mark.parametrize(
+    "ids, total, has_next, cap",
+    [
+        (["tt0000001", "tt0000002", "tt0000003"], 1, False, 100),
+        (["tt0000001", "tt0000002"], 0, False, 100),
+        (["tt0000001", "tt0000002", "tt0000003"], 1, True, 2),
+    ],
+)
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_edges_exceeding_total_raises(
+    mock_hash, mock_post, ids, total, has_next, cap
+):
+    """More edges than total must fail closed, including before the cap."""
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        ids,
+        has_next=has_next,
+        end_cursor="cursor-1" if has_next else None,
+        total=total,
+    )
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="contradictory pagination"):
+        imdb._fetch_list_items("ls006405458", cap)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_normalizes_ids_before_dedupe_and_cap(mock_hash, mock_post):
+    """Bare digits and tt-prefixed forms of the same title count once.
+
+    With cap 2, ["123", "tt123", "tt5"] must keep tt5 instead of spending
+    both slots on the two spellings of tt123.
+    """
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        ["123", "TT123", "tt5"],
+        has_next=False,
+        total=3,
+    )
+    mock_post.return_value = response
+
+    result = imdb.get_all_items_for_url(
+        "movie",
+        {"lists": ["ls006405458"], "max_items_per_list": 2},
+    )
+
+    assert list(result) == ["tt123", "tt5"]
 
 
 def test_process_imdb_item_list_indexes_by_imdb_id():
