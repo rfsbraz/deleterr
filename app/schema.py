@@ -15,7 +15,7 @@ import types
 import typing
 from dataclasses import dataclass
 from typing import Optional, Literal
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
 
 class PlexConfig(BaseModel):
@@ -323,8 +323,10 @@ class MdblistExclusions(BaseModel):
 class ImdbExclusions(BaseModel):
     """IMDb list exclusions. No API key required; lists must be public."""
 
-    max_items_per_list: int = Field(
+    # StrictInt rejects bools (Pydantic otherwise coerces True→1 / False→0).
+    max_items_per_list: StrictInt = Field(
         default=1000,
+        ge=1,
         description="Maximum items to fetch from each IMDb list",
     )
     lists: list[str] = Field(

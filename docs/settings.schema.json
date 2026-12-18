@@ -378,6 +378,7 @@
         "max_items_per_list": {
           "default": 1000,
           "description": "Maximum items to fetch from each IMDb list",
+          "minimum": 1,
           "title": "Max Items Per List",
           "type": "integer"
         },

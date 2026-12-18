@@ -194,10 +194,10 @@ class PlexLibraryIndex:
         self._build_indices()
 
     def _normalize_imdb_id(self, imdb_id: str) -> str:
-        """Normalize IMDB ID to include 'tt' prefix."""
+        """Normalize IMDB ID to include 'tt' prefix (lowercase)."""
         if not imdb_id:
             return ""
-        imdb_id = str(imdb_id).strip()
+        imdb_id = str(imdb_id).strip().lower()
         if imdb_id.startswith("tt"):
             return imdb_id
         # Add tt prefix if it's just digits
@@ -1901,9 +1901,9 @@ class MediaCleaner:
         if not imdb_id:
             return True
 
-        # Match both raw and tt-prefixed forms
-        candidates = {str(imdb_id).strip()}
-        text = str(imdb_id).strip()
+        # Match both raw and tt-prefixed forms (case-insensitive)
+        text = str(imdb_id).strip().lower()
+        candidates = {text}
         if text.startswith("tt"):
             candidates.add(text)
         elif text.isdigit():

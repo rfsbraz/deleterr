@@ -26,6 +26,14 @@ REQUEST_TIMEOUT = 30
 # Hard ceiling so a broken hasNextPage=true loop cannot run forever.
 MAX_PAGES = 10_000
 
+# Bare list id, or an imdb.com URL whose path is /list/ls….
+_BARE_LIST_ID = re.compile(r"^ls\d+$", re.IGNORECASE)
+_IMDB_LIST_URL = re.compile(
+    r"(?:https?://)?(?:www\.)?imdb\.com/list/(ls\d+)/?",
+    re.IGNORECASE,
+)
+_TITLE_ID = re.compile(r"(tt)?\d+")
+
 
 class ImdbError(Exception):
     """Raised when a configured IMDb list cannot be fetched.
@@ -97,13 +105,20 @@ class Imdb:
     def _fetch_list_items(self, list_id, max_items_per_list):
         """Fetch IMDb title ids from a public list, following pagination.
 
-        Continues until ``max_items_per_list`` is reached or the API reports
-        the end of the list. Malformed pages and stuck pagination raise
-        ``ImdbError`` so callers fail closed instead of treating a partial
-        fetch as a complete exclusion set.
+        Continues until ``max_items_per_list`` unique titles are reached or
+        the API reports the end of the list. Malformed pages and stuck
+        pagination raise ``ImdbError`` so callers fail closed instead of
+        treating a partial fetch as a complete exclusion set.
+
+        Legitimate duplicate titles within a list are kept as a single
+        exclusion entry. Completeness against ``total`` uses the number of
+        edges received (including duplicates), because IMDb's total counts
+        list entries rather than unique titles.
         """
         all_ids = []
         seen_ids = set()
+        seen_cursors = set()
+        fetched_edges = 0
         after = None
 
         try:
@@ -121,9 +136,24 @@ class Imdb:
                     response_json, list_id
                 )
                 page_ids = self._extract_page_ids(edges, list_id)
+                fetched_edges += len(page_ids)
+                # Deduplicate within the page first so duplicates cannot inflate
+                # the unique-title count toward the cap. In-page duplicates of a
+                # new title still count as one unique exclusion.
+                unique_page_ids = list(dict.fromkeys(page_ids))
 
-                new_ids = [imdb_id for imdb_id in page_ids if imdb_id not in seen_ids]
-                if page_ids and not new_ids:
+                new_ids = [
+                    imdb_id
+                    for imdb_id in unique_page_ids
+                    if imdb_id not in seen_ids
+                ]
+                has_next = page_info["hasNextPage"]
+                end_cursor = page_info.get("endCursor")
+
+                # A terminal page that only repeats earlier titles is valid
+                # (real lists include duplicates). The same on a continuing
+                # page means pagination is stuck.
+                if unique_page_ids and not new_ids and has_next:
                     raise ImdbError(
                         f"IMDb list '{list_id}' pagination stuck: "
                         f"page returned {len(page_ids)} title ids but none were new"
@@ -131,29 +161,25 @@ class Imdb:
                 all_ids.extend(new_ids)
                 seen_ids.update(new_ids)
 
-                has_next = page_info["hasNextPage"]
-                end_cursor = page_info.get("endCursor")
-
                 if len(all_ids) >= max_items_per_list:
                     break
-                if total is not None and len(all_ids) >= total:
-                    break
                 if not has_next:
-                    # Terminal page below the cap must still account for total.
-                    if (
-                        total is not None
-                        and len(all_ids) < total
-                        and len(all_ids) < max_items_per_list
+                    # Terminal page: total counts list entries (including
+                    # duplicate titles), so compare edge count — not unique
+                    # ids — against min(total, max_items_per_list).
+                    if total is not None and fetched_edges < min(
+                        total, max_items_per_list
                     ):
                         raise ImdbError(
                             f"IMDb list '{list_id}' incomplete: "
-                            f"fetched {len(all_ids)} of {total} titles "
+                            f"fetched {fetched_edges} of {total} list entries "
+                            f"({len(all_ids)} unique titles) "
                             f"but hasNextPage is false"
                         )
                     break
-                # hasNextPage is true but we cannot continue safely: treat as
-                # incomplete rather than returning a partial exclusion set.
-                if not end_cursor or not page_ids:
+                # hasNextPage is true: do not trust total alone to end the
+                # fetch (e.g. total=0 with hasNextPage=true).
+                if not end_cursor or not unique_page_ids:
                     raise ImdbError(
                         f"IMDb list '{list_id}' pagination incomplete: "
                         f"hasNextPage is true but "
@@ -161,11 +187,17 @@ class Imdb:
                         f"missing before reaching max_items_per_list "
                         f"({len(all_ids)} of {max_items_per_list})"
                     )
+                if end_cursor in seen_cursors:
+                    raise ImdbError(
+                        f"IMDb list '{list_id}' pagination stuck: "
+                        f"repeated endCursor {end_cursor!r}"
+                    )
+                seen_cursors.add(end_cursor)
 
                 after = end_cursor
                 logger.debug(
                     f"IMDb list {list_id}: fetched page {page + 1}, "
-                    f"{len(all_ids)} ids so far"
+                    f"{len(all_ids)} unique ids ({fetched_edges} edges) so far"
                 )
             else:
                 raise ImdbError(
@@ -204,10 +236,16 @@ class Imdb:
                     f"at index {index} (missing listItem)"
                 )
             imdb_id = list_item.get("id")
-            if not imdb_id or not isinstance(imdb_id, str):
+            if not isinstance(imdb_id, str):
                 raise ImdbError(
                     f"IMDb list '{list_id}' returned a malformed edge "
                     f"at index {index} (missing title id)"
+                )
+            imdb_id = imdb_id.strip().lower()
+            if not imdb_id or not _TITLE_ID.fullmatch(imdb_id):
+                raise ImdbError(
+                    f"IMDb list '{list_id}' returned a malformed edge "
+                    f"at index {index} (invalid title id)"
                 )
             page_ids.append(imdb_id)
         return page_ids
@@ -271,11 +309,13 @@ class Imdb:
             )
 
         total = search.get("total")
-        if total is not None and not isinstance(total, int):
-            raise ImdbError(
-                f"IMDb list '{list_id}' returned malformed pagination "
-                "(total must be an integer when present)"
-            )
+        if total is not None:
+            # bool is a subclass of int; reject True/False and negatives.
+            if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+                raise ImdbError(
+                    f"IMDb list '{list_id}' returned malformed pagination "
+                    "(total must be a non-negative integer when present)"
+                )
 
         return edges, page_info, total
 
@@ -343,17 +383,21 @@ class Imdb:
 
 
 def extract_list_id(value):
-    """Extract an IMDb list id (ls…) from a URL or bare id.
+    """Extract an IMDb list id (ls…) from a bare id or imdb.com list URL.
 
-    Examples:
-        https://www.imdb.com/list/ls006405458/ -> ls006405458
-        https://imdb.com/list/ls006405458 -> ls006405458
-        ls006405458 -> ls006405458
+    Accepts only:
+      - a bare id matching ``^ls\\d+$`` (case-insensitive)
+      - an imdb.com URL whose path contains ``/list/ls…``
+
+    Other URLs that happen to contain ``ls`` + digits (for example a Trakt
+    list named ``specials2024``) are rejected.
     """
     if value is None:
         return None
     text = str(value).strip()
-    match = re.search(r"(ls\d+)", text, re.IGNORECASE)
+    if _BARE_LIST_ID.fullmatch(text):
+        return text.lower()
+    match = _IMDB_LIST_URL.search(text)
     if match:
         return match.group(1).lower()
     return None
@@ -371,7 +415,7 @@ def _process_imdb_item_list(items, list_items, source):
 def _normalize_imdb_id(imdb_id):
     if not imdb_id:
         return None
-    text = str(imdb_id).strip()
+    text = str(imdb_id).strip().lower()
     if text.startswith("tt"):
         return text
     if text.isdigit():

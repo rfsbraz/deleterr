@@ -1871,6 +1871,11 @@ def test_check_mdblist_items(media_data, mdblist_items, expected, media_cleaner)
         ({"title": "movie4", "imdbId": "tt0137523"}, {}, True),
         ({"title": "movie5"}, {"tt0137523": {"imdb": {}, "list": "ls1"}}, True),
         ({"title": "movie6", "imdbId": "tt0137523"}, None, True),
+        (
+            {"title": "movie7", "imdbId": "TT0137523"},
+            {"tt0137523": {"imdb": {"id": "tt0137523"}, "list": "ls1"}},
+            False,
+        ),
     ],
 )
 def test_check_imdb_items(media_data, imdb_items, expected, media_cleaner):

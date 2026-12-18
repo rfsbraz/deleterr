@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from pydantic import ValidationError
 
 from app.modules.imdb import (
     FALLBACK_LIST_HASH,
@@ -10,6 +11,7 @@ from app.modules.imdb import (
     _process_imdb_item_list,
     extract_list_id,
 )
+from app.schema import ImdbExclusions
 
 
 @pytest.mark.parametrize(
@@ -22,6 +24,9 @@ from app.modules.imdb import (
         ("LS006405458", "ls006405458"),
         ("https://www.imdb.com/title/tt0137523/", None),
         ("https://mdblist.com/lists/user/list", None),
+        # Unanchored ls\d+ must not match non-IMDb URLs or suffix junk.
+        ("https://trakt.tv/users/foo/lists/specials2024", None),
+        ("ls006405458extra", None),
         ("not-a-list", None),
         ("", None),
         (None, None),
@@ -385,6 +390,24 @@ def test_nonpositive_or_noninteger_max_items_raises(bad_limit):
         )
 
 
+@pytest.mark.parametrize("bad_limit", [True, False])
+def test_imdb_exclusions_schema_rejects_bool_max_items(bad_limit):
+    """Pydantic must not coerce True→1 / False→0 for max_items_per_list."""
+    with pytest.raises(ValidationError):
+        ImdbExclusions(max_items_per_list=bad_limit, lists=["ls006405458"])
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1])
+def test_imdb_exclusions_schema_rejects_nonpositive_max_items(bad_limit):
+    with pytest.raises(ValidationError):
+        ImdbExclusions(max_items_per_list=bad_limit, lists=["ls006405458"])
+
+
+def test_imdb_exclusions_schema_accepts_positive_max_items():
+    cfg = ImdbExclusions(max_items_per_list=100, lists=["ls006405458"])
+    assert cfg.max_items_per_list == 100
+
+
 @patch("app.modules.imdb.requests.post")
 @patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
 def test_fetch_malformed_edge_title_id_raises(mock_hash, mock_post):
@@ -433,7 +456,7 @@ def test_fetch_repeated_page_without_new_ids_raises(mock_hash, mock_post):
 @patch("app.modules.imdb.requests.post")
 @patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
 def test_fetch_terminal_page_below_reported_total_raises(mock_hash, mock_post):
-    """hasNextPage false with fewer titles than total must fail closed."""
+    """hasNextPage false with fewer edges than total must fail closed."""
     imdb = Imdb()
     response = MagicMock()
     response.status_code = 200
@@ -449,6 +472,197 @@ def test_fetch_terminal_page_below_reported_total_raises(mock_hash, mock_post):
         imdb._fetch_list_items("ls006405458", 100)
 
 
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_accepts_legitimate_duplicate_titles(mock_hash, mock_post):
+    """A list entry that repeats a title must still succeed as one exclusion.
+
+    Real list ls005526372 returned 1039 edges / 1038 unique titles (tt1637688
+    twice). Completeness must use edge count vs total, not unique ids.
+    """
+    imdb = Imdb()
+    total_edges = 1039
+    unique_count = 1038
+    pages = []
+    # 10 full pages of 100 unique ids, then a final page with 39 edges where
+    # one title (tt1637688) appears twice → 38 new + 1 duplicate = 39 edges.
+    for page_index in range(10):
+        start = page_index * 100
+        ids = [f"tt{i:07d}" for i in range(start, start + 100)]
+        response = MagicMock(status_code=200)
+        response.json.return_value = _graphql_page(
+            ids,
+            has_next=True,
+            end_cursor=f"cursor-{page_index}",
+            total=total_edges,
+        )
+        pages.append(response)
+
+    # Final page: 37 new titles + tt1637688 (already on page 0 as tt001637688?
+    # Use the real duplicate id across pages: first occurrence early, second here.
+    # Place first occurrence as tt1637688 on page 0 by overwriting one slot.
+    pages[0].json.return_value = _graphql_page(
+        ["tt1637688"] + [f"tt{i:07d}" for i in range(1, 100)],
+        has_next=True,
+        end_cursor="cursor-0",
+        total=total_edges,
+    )
+    final_ids = [f"tt{i:07d}" for i in range(1000, 1037)] + [
+        "tt1637688",
+        f"tt{1037:07d}",
+    ]
+    assert len(final_ids) == 39
+    final = MagicMock(status_code=200)
+    final.json.return_value = _graphql_page(
+        final_ids,
+        has_next=False,
+        end_cursor="cursor-final",
+        total=total_edges,
+    )
+    pages.append(final)
+    mock_post.side_effect = pages
+
+    result = imdb._fetch_list_items("ls005526372", 5000)
+
+    assert len(result) == unique_count
+    assert "tt1637688" in result
+    assert mock_post.call_count == 11
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_in_page_duplicates_do_not_inflate_unique_count(mock_hash, mock_post):
+    """Duplicates within one page must not count multiple times toward the cap."""
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000001", "tt0000001", "tt0000002"],
+        has_next=False,
+        total=4,
+    )
+    mock_post.return_value = response
+
+    result = imdb._fetch_list_items("ls006405458", 100)
+
+    assert result == ["tt0000001", "tt0000002"]
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_terminal_page_of_only_duplicates_ok(mock_hash, mock_post):
+    """A final page that only repeats an earlier title must still succeed."""
+    imdb = Imdb()
+    first = MagicMock(status_code=200)
+    first.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=True,
+        end_cursor="cursor-1",
+        total=3,
+    )
+    second = MagicMock(status_code=200)
+    second.json.return_value = _graphql_page(
+        ["tt0000001"],
+        has_next=False,
+        end_cursor="cursor-2",
+        total=3,
+    )
+    mock_post.side_effect = [first, second]
+
+    result = imdb._fetch_list_items("ls006405458", 100)
+
+    assert result == ["tt0000001", "tt0000002"]
+    assert mock_post.call_count == 2
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_total_zero_with_has_next_raises(mock_hash, mock_post):
+    """total alone must not confirm end when hasNextPage is true."""
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        [],
+        has_next=True,
+        end_cursor=None,
+        total=0,
+    )
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="pagination incomplete"):
+        imdb._fetch_list_items("ls006405458", 100)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_whitespace_title_id_raises(mock_hash, mock_post):
+    """Whitespace-only title ids must fail closed, not count as empty."""
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "data": {
+            "list": {
+                "titleListItemSearch": {
+                    "total": 1,
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "edges": [{"listItem": {"id": "   "}}],
+                }
+            }
+        }
+    }
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="invalid title id"):
+        imdb._fetch_list_items("ls006405458", 100)
+
+
+@pytest.mark.parametrize("bad_total", [True, False, -1, -5, 1.5, "10"])
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_invalid_total_raises(mock_hash, mock_post, bad_total):
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "data": {
+            "list": {
+                "titleListItemSearch": {
+                    "total": bad_total,
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "edges": [],
+                }
+            }
+        }
+    }
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="total must be a non-negative integer"):
+        imdb._fetch_list_items("ls006405458", 100)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_repeated_end_cursor_raises(mock_hash, mock_post):
+    """A repeating endCursor must fail closed even if page content differs."""
+    imdb = Imdb()
+    first = MagicMock(status_code=200)
+    first.json.return_value = _graphql_page(
+        [f"tt{i:07d}" for i in range(100)],
+        has_next=True,
+        end_cursor="same-cursor",
+        total=200,
+    )
+    second = MagicMock(status_code=200)
+    second.json.return_value = _graphql_page(
+        [f"tt{i:07d}" for i in range(100, 200)],
+        has_next=True,
+        end_cursor="same-cursor",
+        total=200,
+    )
+    mock_post.side_effect = [first, second]
+
+    with pytest.raises(ImdbError, match="repeated endCursor"):
+        imdb._fetch_list_items("ls006405458", 500)
+
+
 def test_process_imdb_item_list_indexes_by_imdb_id():
     items = {}
     _process_imdb_item_list(items, ["tt0137523", "0111161", "tt0000001"], "ls1")
@@ -457,6 +671,12 @@ def test_process_imdb_item_list_indexes_by_imdb_id():
     assert "tt0111161" in items
     assert "tt0000001" in items
     assert items["tt0137523"]["list"] == "ls1"
+
+
+def test_process_imdb_item_list_normalizes_uppercase():
+    items = {}
+    _process_imdb_item_list(items, ["TT0137523"], "ls1")
+    assert "tt0137523" in items
 
 
 @patch("app.modules.imdb.requests.get")
