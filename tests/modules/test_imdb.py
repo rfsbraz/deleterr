@@ -931,6 +931,25 @@ def test_process_imdb_item_list_normalizes_uppercase():
     assert "tt0137523" in items
 
 
+@patch("app.modules.imdb.requests.post")
+@patch("app.modules.imdb.requests.get")
+def test_public_requests_verify_tls_when_ssl_verify_disabled(mock_get, mock_post):
+    """Local ssl_verify=false must not disable TLS for IMDb or GitHub."""
+    imdb = Imdb(ssl_verify=False)
+    hash_response = MagicMock()
+    hash_response.text = "ab" * 32
+    hash_response.raise_for_status = MagicMock()
+    mock_get.return_value = hash_response
+
+    page = MagicMock(status_code=200)
+    page.json.return_value = _graphql_page([], has_next=False, total=0)
+    mock_post.return_value = page
+
+    assert imdb._fetch_list_items("ls006405458", 10) == []
+    assert mock_get.call_args.kwargs["verify"] is True
+    assert mock_post.call_args.kwargs["verify"] is True
+
+
 @patch("app.modules.imdb.requests.get")
 def test_list_hash_falls_back_when_remote_hash_unavailable(mock_get):
     mock_get.side_effect = requests.exceptions.ConnectionError("offline")

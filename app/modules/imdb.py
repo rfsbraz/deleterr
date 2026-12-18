@@ -59,7 +59,9 @@ class Imdb:
             response = requests.get(
                 LIST_HASH_URL,
                 timeout=REQUEST_TIMEOUT,
-                verify=self.ssl_verify,
+                # Public GitHub endpoint: always verify TLS, even when local
+                # services are configured with ssl_verify: false.
+                verify=True,
             )
             response.raise_for_status()
             hash_value = response.text.strip()
@@ -378,7 +380,9 @@ class Imdb:
             },
             json=payload,
             timeout=REQUEST_TIMEOUT,
-            verify=self.ssl_verify,
+            # Public IMDb endpoint: always verify TLS, even when local
+            # services are configured with ssl_verify: false.
+            verify=True,
         )
         if response.status_code >= 400:
             raise ImdbError(

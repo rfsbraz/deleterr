@@ -70,6 +70,41 @@ def media_cleaner(standard_config):
     return MediaCleaner(standard_config)
 
 
+@patch("app.modules.imdb.requests.post")
+@patch("app.modules.imdb.requests.get")
+def test_imdb_verifies_tls_when_local_ssl_verify_is_false(
+    mock_get, mock_post, standard_config, mock_plex_server
+):
+    """ssl_verify false stays on local Plex and does not apply to IMDb."""
+    standard_config.settings["ssl_verify"] = False
+    cleaner = MediaCleaner(standard_config)
+
+    session = mock_plex_server.call_args.kwargs["session"]
+    assert session.verify is False
+
+    hash_response = MagicMock()
+    hash_response.text = "ab" * 32
+    hash_response.raise_for_status = MagicMock()
+    mock_get.return_value = hash_response
+    page = MagicMock(status_code=200)
+    page.json.return_value = {
+        "data": {
+            "list": {
+                "titleListItemSearch": {
+                    "total": 0,
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "edges": [],
+                }
+            }
+        }
+    }
+    mock_post.return_value = page
+
+    assert cleaner.imdb._fetch_list_items("ls006405458", 10) == []
+    assert mock_get.call_args.kwargs["verify"] is True
+    assert mock_post.call_args.kwargs["verify"] is True
+
+
 @pytest.fixture(autouse=True)
 def mock_plex_server():
     with patch("app.media_cleaner.PlexServer", return_value=MagicMock()) as mock_plex:

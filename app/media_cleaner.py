@@ -461,8 +461,9 @@ class MediaCleaner:
         else:
             self.mdblist = None
 
-        # IMDb list exclusions need no API key (public GraphQL lists)
-        self.imdb = Imdb(ssl_verify=ssl_verify)
+        # Public IMDb and GitHub calls always verify TLS. Do not pass the
+        # local-service ssl_verify setting through.
+        self.imdb = Imdb()
 
         # Initialize Seerr if configured
         seerr_config = config.settings.get("seerr", {})
