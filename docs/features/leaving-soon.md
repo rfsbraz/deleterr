@@ -246,7 +246,7 @@ libraries:
 
 1. Confirm items were tagged in a previous run
 2. Check that items still match deletion criteria
-3. Verify `action_mode: "delete"` is set
+3. Verify `action_mode` is set to `"delete"` or `"delete_unmonitor"`
 4. Look for exclusion rules that might be protecting the content
 5. Check whether someone removed the item from the Leaving Soon collection or removed its Leaving Soon label
 

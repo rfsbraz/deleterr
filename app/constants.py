@@ -17,7 +17,10 @@ VALID_INSTANCE_TYPES = ["radarr", "sonarr"]
 VALID_SORT_ORDERS = ["asc", "desc"]
 
 # Valid action modes
-VALID_ACTION_MODES = ["delete"]
+VALID_ACTION_MODES = ["delete", "delete_unmonitor"]
+
+# Unmonitors the item and deletes only its files. The Radarr/Sonarr entry stays.
+ACTION_DELETE_UNMONITOR = "delete_unmonitor"
 
 SETTINGS_PER_ACTION = {
     "add_list_exclusion_on_delete": ["delete"],

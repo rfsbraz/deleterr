@@ -144,7 +144,7 @@ exclude:
 
 ## Post-Deletion: Update Status
 
-When `update_status` is enabled, Deleterr marks deleted media in Seerr so it can be requested again:
+When `update_status` is enabled, Deleterr removes deleted media from Seerr so it can be requested again right away. This also removes its old requests from Seerr.
 
 ```yaml
 exclude:
@@ -153,7 +153,9 @@ exclude:
     update_status: true
 ```
 
-Without this, deleted media still shows as "available" in Seerr and users can't re-request it.
+Without this, deleted media still shows as "available" in Seerr, and users can't re-request it until Plex has scanned the library and Seerr's Availability Sync job has run (by default once a day). The old requests stay.
+
+This also applies to `action_mode: "delete_unmonitor"`. A new request then monitors the existing Radarr or Sonarr entry again. See [Action Modes](../features/action-modes.md).
 
 ## Full Example
 
