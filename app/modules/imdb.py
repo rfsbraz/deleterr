@@ -112,12 +112,18 @@ class Imdb:
         Legitimate duplicate titles within a list are kept as a single
         exclusion entry. Completeness against ``total`` uses the number of
         edges received (including duplicates), because IMDb's total counts
-        list entries rather than unique titles.
+        list entries rather than unique titles. The first page's ``total``
+        is kept; a later page that reports a different total fails closed.
+        Stopping at ``max_items_per_list`` is valid when that total stays
+        consistent and the list continues past the cap. A terminal page is
+        checked for completeness before the cap, so a short final page
+        cannot succeed just because the unique-title cap was reached.
         """
         all_ids = []
         seen_ids = set()
         seen_cursors = set()
         fetched_edges = 0
+        expected_total = None
         after = None
 
         try:
@@ -133,6 +139,9 @@ class Imdb:
 
                 edges, page_info, total = self._parse_list_page(
                     response_json, list_id
+                )
+                expected_total = self._require_stable_total(
+                    expected_total, total, list_id
                 )
                 page_ids = self._extract_page_ids(edges, list_id)
                 fetched_edges += len(page_ids)
@@ -155,12 +164,12 @@ class Imdb:
                 end_cursor = page_info.get("endCursor")
                 self._reject_repeated_cursor(seen_cursors, end_cursor, list_id)
 
-                if len(all_ids) >= max_items_per_list:
-                    break
                 if not has_next:
                     self._reject_incomplete_terminal(
-                        list_id, fetched_edges, total, len(all_ids)
+                        list_id, fetched_edges, expected_total, len(all_ids)
                     )
+                    break
+                if len(all_ids) >= max_items_per_list:
                     break
                 # hasNextPage is true: do not trust total alone to end the
                 # fetch (e.g. total=0 with hasNextPage=true).
@@ -197,6 +206,18 @@ class Imdb:
             ) from e
 
         return all_ids[:max_items_per_list]
+
+    @staticmethod
+    def _require_stable_total(expected_total, total, list_id):
+        """Keep the first page's total and reject a later page that changes it."""
+        if expected_total is None:
+            return total
+        if total != expected_total:
+            raise ImdbError(
+                f"IMDb list '{list_id}' returned inconsistent pagination "
+                f"(total changed from {expected_total} to {total})"
+            )
+        return expected_total
 
     @staticmethod
     def _reject_repeated_cursor(seen_cursors, end_cursor, list_id):

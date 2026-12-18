@@ -807,6 +807,57 @@ def test_fetch_terminal_page_below_full_total_raises_despite_cap(mock_hash, mock
         imdb._fetch_list_items("ls006405458", 2)
 
 
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_changed_total_on_later_page_raises(mock_hash, mock_post):
+    """A later page must not replace the first page's total.
+
+    Two titles with total=3, then an empty terminal page with total=0, used
+    to succeed and drop the third title from the exclusion set.
+    """
+    imdb = Imdb()
+    first = MagicMock(status_code=200)
+    first.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=True,
+        end_cursor="cursor-1",
+        total=3,
+    )
+    second = MagicMock(status_code=200)
+    second.json.return_value = _graphql_page(
+        [],
+        has_next=False,
+        end_cursor=None,
+        total=0,
+    )
+    mock_post.side_effect = [first, second]
+
+    with pytest.raises(ImdbError, match="total changed from 3 to 0"):
+        imdb._fetch_list_items("ls006405458", 100)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_terminal_distinct_titles_below_total_raises_at_cap(mock_hash, mock_post):
+    """A short terminal page must fail even when unique titles hit the cap.
+
+    Two distinct titles, total=3, hasNextPage false, and cap=2 used to return
+    those two titles because the cap check ran before completeness.
+    """
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=False,
+        end_cursor=None,
+        total=3,
+    )
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="incomplete"):
+        imdb._fetch_list_items("ls006405458", 2)
+
+
 def test_process_imdb_item_list_indexes_by_imdb_id():
     items = {}
     _process_imdb_item_list(items, ["tt0137523", "0111161", "tt0000001"], "ls1")
