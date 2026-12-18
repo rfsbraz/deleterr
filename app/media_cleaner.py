@@ -10,6 +10,7 @@ from pyarr.exceptions import PyarrResourceNotFound, PyarrServerError
 
 from app import logger
 from app.constants import COLLECTION_GROUP_KEY
+from app.inclusions import InclusionIndex
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
@@ -1602,21 +1603,17 @@ class MediaCleaner:
                     )
                     self.watched_collections = self.watched_collections | item_collections
 
-        unmatched = 0
-        for media_data in sort_media(all_data, library_config.get("sort", {}), activity_data, plex_guid_item_pair):
-            plex_media_item = self.get_plex_item(
-                plex_guid_item_pair,
-                title=media_data["title"],
-                year=media_data["year"],
-                alternate_titles=[t["title"] for t in media_data["alternateTitles"]],
-                imdb_id=media_data.get("imdbId"),
-                tvdb_id=media_data.get("tvdbId"),
-                tmdb_id=media_data.get("tmdbId"),
-                index=plex_index,
-                original_title=media_data.get("originalTitle"),
-                path=media_data.get("path"),  # Used for filename matching as last resort
-            )
+        inclusions = InclusionIndex(library_config.get("include"), plex_library, radarr_instance, sonarr_instance)
+        candidates = (
+            (media_data, self._find_plex_item(plex_guid_item_pair, plex_index, media_data))
+            for media_data in sort_media(all_data, library_config.get("sort", {}), activity_data, plex_guid_item_pair)
+        )
+        if inclusions:
+            # Force-included titles come first, so the run limits reach them before the sort order.
+            candidates = sorted(candidates, key=lambda candidate: inclusions.match(*candidate) is None)
 
+        unmatched = 0
+        for media_data, plex_media_item in candidates:
             if plex_media_item is None:
                 if not media_data.get("movieFileId", {}) and media_data.get("statistics", {}).get("episodeFileCount", 0) == 0:
                     logger.debug(
@@ -1653,6 +1650,7 @@ class MediaCleaner:
                     mdblist_items=mdblist_items,
                     imdb_items=imdb_items,
                     plex_library_key=plex_library.key,
+                    inclusion=inclusions.match(media_data, plex_media_item),
             ):
                 continue
 
@@ -1664,6 +1662,20 @@ class MediaCleaner:
         logger.info(f"Found {len(all_data)} items, {unmatched} unmatched")
         if keep_collections_together:
             yield from self._keep_collections_together(library_config, qualified)
+
+    def _find_plex_item(self, plex_guid_item_pair, plex_index, media_data):
+        return self.get_plex_item(
+            plex_guid_item_pair,
+            title=media_data["title"],
+            year=media_data["year"],
+            alternate_titles=[t["title"] for t in media_data["alternateTitles"]],
+            imdb_id=media_data.get("imdbId"),
+            tvdb_id=media_data.get("tvdbId"),
+            tmdb_id=media_data.get("tmdbId"),
+            index=plex_index,
+            original_title=media_data.get("originalTitle"),
+            path=media_data.get("path"),  # Used for filename matching as last resort
+        )
 
     def _keep_collections_together(self, library_config, qualified):
         """Yield qualifying movies, dropping any whose Plex collection is not fully qualifying (#425).
@@ -1748,8 +1760,11 @@ class MediaCleaner:
             mdblist_items=None,
             imdb_items=None,
             plex_library_key=None,
+            inclusion=None,
     ):
-        if not self.check_watched_status(
+        if inclusion:
+            logger.info(f"{media_data['title']} is {inclusion.detail}, so the watch and age thresholds do not apply")
+        elif not self.check_watched_status(
                 library,
                 activity_data,
                 media_data,
@@ -1757,8 +1772,7 @@ class MediaCleaner:
                 last_watched_threshold,
         ):
             return False
-
-        if not self.check_collections(
+        elif not self.check_collections(
                 apply_last_watch_threshold_to_collections,
                 media_data,
                 plex_media_item,
@@ -1768,7 +1782,7 @@ class MediaCleaner:
         if not self.check_exclusions(library, media_data, plex_media_item, radarr_instance, sonarr_instance, plex_library_key=plex_library_key):
             return False
 
-        if not self.check_added_date(media_data, plex_media_item, added_at_threshold):
+        if not inclusion and not self.check_added_date(media_data, plex_media_item, added_at_threshold):
             return False
 
         if not self.check_trakt_movies(media_data, trakt_movies):
@@ -1781,7 +1795,7 @@ class MediaCleaner:
             return False
 
         if self.report is not None:
-            self._record_matched(library, activity_data, media_data, plex_media_item)
+            self._record_matched(library, activity_data, media_data, plex_media_item, inclusion)
         return True
 
     def check_watched_status(
@@ -2025,8 +2039,12 @@ class MediaCleaner:
             self.report.kept(self._report_library, media_data, rule, detail)
         return False
 
-    def _record_matched(self, library, activity_data, media_data, plex_media_item):
+    def _record_matched(self, library, activity_data, media_data, plex_media_item, inclusion=None):
         """Record the conditions that made a title a candidate, for the dry run report."""
+        if inclusion:
+            condition = {"rule": inclusion.rule, "value": inclusion.value, "detail": inclusion.detail}
+            self.report.matched(self._report_library, media_data, [condition])
+            return
         conditions = []
         threshold = library.get("last_watched_threshold")
         watched = find_watched_data(plex_media_item, activity_data)

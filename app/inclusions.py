@@ -1,0 +1,89 @@
+# encoding: utf-8
+"""Force-delete rules: the titles a library's include section marks for deletion (#464).
+
+A marked title becomes a candidate without the watch and age thresholds.
+Exclusions are still checked, so they still keep it.
+"""
+
+from dataclasses import dataclass
+from typing import Optional
+
+from app import logger
+
+SOURCES = {
+    "include.plex_labels": "label",
+    "include.radarr.tags": "Radarr tag",
+    "include.sonarr.tags": "Sonarr tag",
+}
+
+
+@dataclass(frozen=True)
+class Inclusion:
+    """The include rule that marked a title, and its label or tag as the config spells it."""
+
+    rule: str
+    value: str
+
+    @property
+    def detail(self) -> str:
+        return f"included by {SOURCES[self.rule]} '{self.value}'"
+
+
+class InclusionIndex:
+    """The titles a library's include section marks, looked up once per scan.
+
+    Falsy when nothing is marked. An absent or empty include makes no Plex or Arr call.
+    A lookup that fails marks nothing, so a failure never causes a deletion.
+    """
+
+    def __init__(self, include, plex_library, radarr_instance=None, sonarr_instance=None):
+        include = include or {}
+        self._by_rating_key = {}
+        for label in include.get("plex_labels") or []:
+            for item in _labelled(plex_library, label):
+                self._by_rating_key.setdefault(item.ratingKey, Inclusion("include.plex_labels", label))
+        self._by_tag_id = {}
+        for name, instance in (("radarr", radarr_instance), ("sonarr", sonarr_instance)):
+            tags = (include.get(name) or {}).get("tags") or []
+            if instance is not None and tags:
+                self._by_tag_id.update(_tag_ids(name, instance, tags))
+
+    def __bool__(self) -> bool:
+        return bool(self._by_rating_key or self._by_tag_id)
+
+    def match(self, media_data: dict, plex_item) -> Optional[Inclusion]:
+        """The Inclusion that marks this title, or None. A Plex label wins over a Radarr or Sonarr tag."""
+        if plex_item is not None and plex_item.ratingKey in self._by_rating_key:
+            return self._by_rating_key[plex_item.ratingKey]
+        tag_ids = set(media_data.get("tags") or ())
+        return next((inclusion for tag_id, inclusion in self._by_tag_id.items() if tag_id in tag_ids), None)
+
+
+def _labelled(plex_library, label):
+    """Plex matches the label without case and filters on the server, so truncated tag lists do not matter."""
+    try:
+        return list(plex_library.search(label=label))
+    except Exception as e:
+        logger.warning(
+            f"Could not search Plex for label '{label}': {e}. "
+            "No title is force-included by that label this run."
+        )
+        return []
+
+
+def _tag_ids(name, instance, tags):
+    """Each configured tag that exists on the instance, by tag id, in the configured order."""
+    try:
+        known = {str(tag["label"]).lower(): tag["id"] for tag in instance.get_tags()}
+    except Exception as e:
+        logger.warning(
+            f"Could not read the {name.capitalize()} tags: {e}. "
+            f"No title is force-included by include.{name}.tags this run."
+        )
+        return {}
+    found = {}
+    for tag in tags:
+        tag_id = known.get(str(tag).lower())
+        if tag_id is not None:
+            found.setdefault(tag_id, Inclusion(f"include.{name}.tags", tag))
+    return found
