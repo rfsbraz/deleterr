@@ -195,6 +195,8 @@ If you clear every Leaving Soon marker while a duration batch is still waiting, 
 
 To keep the item permanently, add an [exclusion](exclusions.md). The most direct option is a Plex label listed under `exclude.plex_labels`.
 
+An item marked by an [`include`](force-delete.md) label or tag skips the watch rules, so watching it does not save it. Remove its `include` label or tag before the next run to keep it.
+
 ## Tips
 
 ### Adjust Thresholds for Your Schedule

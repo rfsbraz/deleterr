@@ -60,6 +60,7 @@ nav:
     - Leaving Soon: features/leaving-soon.md
     - Notifications: features/notifications.md
     - Exclusions: features/exclusions.md
+    - Force Delete: features/force-delete.md
     - Keep Collections Together: features/collections.md
     - Sorting & Prioritization: features/sorting.md
     - Disk Thresholds: features/disk-thresholds.md

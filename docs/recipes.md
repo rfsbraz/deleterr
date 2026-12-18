@@ -69,6 +69,23 @@ libraries:
       plex_labels: ["keep"]
 ```
 
+### "Delete anything I label remove in Plex, even if it was watched or added recently"
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    include:
+      plex_labels: ["remove"]
+    exclude:
+      plex_labels: ["keep"]
+```
+
+A title with the `remove` label skips the watch and age rules and goes first. A `keep` label still wins over `remove`. To save a title, remove its `remove` label before the next run. See [Force Delete](features/force-delete.md).
+
 ### "Keep anything released in the last three years, and everything from Studio Ghibli"
 
 ```yaml

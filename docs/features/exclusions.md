@@ -14,6 +14,9 @@ Exclusions protect media from deletion. If any exclusion rule matches an item, t
 !!! note "Full Plex metadata"
     Plex library listings only include some tags per item (for example, the first two genres or collections). When tag-based exclusions (`genres`, `collections`, `plex_labels`, `actors`, `directors`, `writers`, `producers`) are configured and nothing matched on the listing, Deleterr re-checks those exclusions against the item's full metadata before deciding. If loading full metadata fails, the item is skipped rather than deleted.
 
+!!! note "Force delete"
+    `include` does the opposite of `exclude`: it marks titles for deletion with a Plex label or a Radarr or Sonarr tag. When a title matches both, the exclusion wins. See [Force Delete](force-delete.md).
+
 All exclusions are configured under the `exclude` key inside a library block:
 
 ```yaml
