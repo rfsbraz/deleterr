@@ -42,7 +42,7 @@ class _RuleChecker(Config):
         raise _RuleFailure(msg)
 
 
-GLOBAL_RULES = ("validate_notifications",)
+GLOBAL_RULES = ("validate_notifications", "validate_leaving_soon_state_keys")
 
 # The per-library rules that need no network. Tag and profile names are checked by --inventory.
 LIBRARY_RULES = (
@@ -308,6 +308,13 @@ RULE_FIELDS = {
         ("Invalid Seerr request_status", "exclude.seerr.request_status"), ("must be", "exclude.seerr.{q}"),
     ],
     "validate_leaving_soon": [("", "leaving_soon.duration")],
+    "validate_leaving_soon_state_keys": [
+        ("need unique 'id'", "id"),
+        ("reuse the same 'id'", "id"),
+        ("state key", "id"),
+        ("would be adopted", "id"),
+        ("", "id"),
+    ],
     "validate_radarr_exclusions": [("", "exclude.radarr")],
     "validate_sonarr_exclusions": [("Invalid Sonarr status", "exclude.sonarr.status"), ("", "exclude.sonarr")],
 }

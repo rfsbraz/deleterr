@@ -30,7 +30,11 @@ from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, LibraryStats
 from app.modules.tautulli import TautulliApiError
-from app.state import StateManager
+from app.state import (
+    StateManager,
+    leaving_soon_state_key,
+    previous_leaving_soon_state_keys,
+)
 from app.utils import print_readable_freed_space
 
 # Lock file for single instance detection
@@ -158,12 +162,23 @@ class Deleterr:
 
         items_to_delete = []
         seen_keys = set()
+        self._death_row_read_failed = False
 
         # Get items from collection (presence of config = enabled)
         collection_config = leaving_soon_config.get("collection")
         if collection_config is not None:
             collection_name = collection_config.get("name", "Leaving Soon")
-            collection = self.media_server.get_collection(plex_library, collection_name)
+            try:
+                collection = self.media_server.get_collection(plex_library, collection_name)
+            except Exception as e:
+                collection = None
+                self._death_row_read_failed = True
+                logger.error(
+                    f"Failed to look up collection '{collection_name}' in library '{library.get('name')}': {e}. "
+                    "Items in this collection will NOT be deleted on this run."
+                )
+                if self.report is not None:
+                    raise
             if collection:
                 try:
                     for item in collection.items():
@@ -171,6 +186,7 @@ class Deleterr:
                             items_to_delete.append(item)
                             seen_keys.add(item.ratingKey)
                 except Exception as e:
+                    self._death_row_read_failed = True
                     logger.error(
                         f"Failed to read items from collection '{collection_name}' in library '{library.get('name')}': {e}. "
                         "Items in this collection will NOT be deleted on this run."
@@ -182,9 +198,21 @@ class Deleterr:
         labels_config = leaving_soon_config.get("labels")
         if labels_config is not None:
             label_name = labels_config.get("name", "leaving-soon")
-            # A report must not show a failed label lookup as an empty death row.
-            options = {"raise_errors": True} if self.report is not None else {}
-            labeled_items = self.media_server.get_items_with_label(plex_library, label_name, **options)
+            # A failed label lookup must not look like an empty death row, or
+            # cleanup would erase this rule's timers.
+            try:
+                labeled_items = self.media_server.get_items_with_label(
+                    plex_library, label_name, raise_errors=True
+                )
+            except Exception as e:
+                self._death_row_read_failed = True
+                labeled_items = []
+                logger.error(
+                    f"Failed to read labeled items '{label_name}' in library '{library.get('name')}': {e}. "
+                    "Labeled items will NOT be deleted on this run."
+                )
+                if self.report is not None:
+                    raise
             for item in labeled_items:
                 if item.ratingKey not in seen_keys:
                     items_to_delete.append(item)
@@ -192,7 +220,72 @@ class Deleterr:
 
         return items_to_delete
 
-    def _filter_by_duration(self, library_name, death_row_plex_items, duration_str, is_dry_run=False):
+    def _leaving_soon_state_key(self, library):
+        """State bucket key for this library rule's leaving-soon timers."""
+        return leaving_soon_state_key(
+            library, self.config.settings.get("libraries", [])
+        )
+
+    def _leaving_soon_persist(self, is_dry_run):
+        """Whether state writes should land. Dry-run memory sessions persist in
+        RAM so sibling rules see each other's adopted timers without writing disk."""
+        if not is_dry_run:
+            return True
+        return isinstance(getattr(self.state_manager, "_memory", None), dict)
+
+    def _resolve_leaving_soon_tagged_dates(self, library, state_key, persist=True):
+        """Load this rule's timers, adopting from previous keys when identity changed."""
+        previous = previous_leaving_soon_state_keys(
+            library, self.config.settings.get("libraries", [])
+        )
+        resolve = getattr(self.state_manager, "resolve_tagged_dates", None)
+        if callable(resolve):
+            tagged = resolve(
+                state_key, previous_keys=previous, persist=persist
+            )
+            # Real StateManager returns a dict. MagicMock auto-attrs used in unit
+            # tests return another mock — fall back to get_tagged_dates there.
+            if isinstance(tagged, dict):
+                return tagged
+        tagged = self.state_manager.get_tagged_dates(state_key)
+        return tagged if isinstance(tagged, dict) else {}
+
+    def _sibling_owned_rating_keys(self, library, state_key):
+        """Rating keys already claimed in other rules' Leaving Soon state buckets.
+
+        Sibling timers are resolved from previous keys first so ownership does
+        not depend on which rule runs first after an identity change (for
+        example a sibling that just gained an explicit ``id``).
+        """
+        libraries = self.config.settings.get("libraries", [])
+        library_name = library.get("name", "Unknown")
+        is_dry_run = self.config.settings.get("dry_run", True)
+        persist = self._leaving_soon_persist(is_dry_run)
+        owned = set()
+        for peer in libraries:
+            if peer is library:
+                continue
+            if peer.get("name") != library_name or not peer.get("leaving_soon"):
+                continue
+            peer_key = leaving_soon_state_key(peer, libraries)
+            if peer_key == state_key:
+                continue
+            owned.update(
+                self._resolve_leaving_soon_tagged_dates(
+                    peer, peer_key, persist=persist
+                ).keys()
+            )
+        return owned
+
+    def _filter_by_duration(
+        self,
+        state_key,
+        death_row_plex_items,
+        duration_str,
+        is_dry_run=False,
+        log_name=None,
+        tagged_dates=None,
+    ):
         """
         Filter death row items by checking if their leaving_soon duration has elapsed.
 
@@ -200,14 +293,18 @@ class Deleterr:
         are not yet eligible for deletion.
 
         Args:
-            library_name: Library name for state lookup
+            state_key: Per-rule state key for tagged-date lookup
             death_row_plex_items: List of Plex items in death row
             duration_str: Duration string like '7d' or '24h'
             is_dry_run: Log untracked items instead of recording them in state
+            log_name: Label used in log messages (defaults to state_key)
+            tagged_dates: Optional preloaded {rating_key: timestamp} map (dry-run
+                adoption simulation). Falls back to loading ``state_key``.
 
         Returns:
             tuple: (eligible_items, skipped_count)
         """
+        log_name = log_name or state_key
         try:
             duration = parse_leaving_soon_duration(duration_str)
         except ValueError:
@@ -215,7 +312,8 @@ class Deleterr:
             return death_row_plex_items, 0
 
         tolerance = min(DURATION_TOLERANCE, duration / 2)
-        tagged_dates = self.state_manager.get_tagged_dates(library_name)
+        if tagged_dates is None:
+            tagged_dates = self.state_manager.get_tagged_dates(state_key)
         now = datetime.now()
 
         eligible = []
@@ -245,9 +343,10 @@ class Deleterr:
                     key_str,
                 )
                 self.state_manager.set_tagged_dates(
-                    library_name,
+                    state_key,
                     {key_str: now.isoformat()},
                 )
+                tagged_dates[key_str] = now.isoformat()
                 skipped += 1
                 continue
 
@@ -276,7 +375,7 @@ class Deleterr:
                 logger.info(
                     "Item '%s' in leaving_soon for library '%s' — %s remaining before deletion",
                     getattr(item, "title", "Unknown"),
-                    library_name,
+                    log_name,
                     time_remaining,
                 )
                 skipped += 1
@@ -285,7 +384,7 @@ class Deleterr:
             logger.info(
                 "%d items in leaving_soon for library '%s' waiting for duration to elapse (duration: %s)",
                 skipped,
-                library_name,
+                log_name,
                 duration_str,
             )
 
@@ -394,7 +493,8 @@ class Deleterr:
             tuple: (saved_space, deleted_items, preview_candidates, saved_plex_items,
                     all_death_row_plex_items)
                 preview_candidates is None when all death row items are waiting for
-                duration to elapse (signals caller to skip collection/state updates).
+                duration to elapse, or when the Plex library or death-row read failed
+                (signals caller to skip collection/state updates).
         """
         from app.media_cleaner import library_meets_disk_space_threshold
 
@@ -429,57 +529,121 @@ class Deleterr:
             logger.error(f"Failed to get Plex library '{library_name}': {e}")
             if self.report is not None:
                 raise  # a report must not show an unreadable library as an empty scan
-            return 0, [], [], [], [], []
+            # preview=None skips the collection rewrite. An empty preview would
+            # clear a waiting batch if Plex recovers before the update.
+            return 0, [], None, [], [], []
 
         # Get death row items (items tagged on previous run)
         all_death_row_plex_items = self._get_death_row_items(library, plex_library)
+        if getattr(self, "_death_row_read_failed", False):
+            # An unreadable collection/label lookup must not look like an empty
+            # death row. Continuing would treat waiting items as cleared, tag a
+            # replacement batch, and — if Plex recovers for the update — wipe
+            # the original timers. preview=None skips the collection rewrite.
+            logger.error(
+                "Skipping leaving_soon processing for library '%s' because the "
+                "death-row read failed; waiting items and timers are left unchanged",
+                library_name,
+            )
+            return 0, [], None, [], all_death_row_plex_items, []
 
-        # Filter out items whose leaving_soon duration hasn't elapsed yet
         leaving_soon_config = library.get("leaving_soon", {})
         duration_str = leaving_soon_config.get("duration") if leaving_soon_config else None
-        duration_waiting_items = []
-        if duration_str and all_death_row_plex_items:
-            death_row_plex_items, skipped_count = self._filter_by_duration(
-                library_name, all_death_row_plex_items, duration_str,
-                is_dry_run=self.config.settings.get("dry_run", True),
-            )
-            # Track items still waiting for duration to elapse
-            eligible_keys = {item.ratingKey for item in death_row_plex_items}
-            duration_waiting_items = [
-                item for item in all_death_row_plex_items
-                if item.ratingKey not in eligible_keys
-            ]
-        else:
-            death_row_plex_items = all_death_row_plex_items
+        is_dry_run = self.config.settings.get("dry_run", True)
+        if is_dry_run:
+            begin = getattr(self.state_manager, "begin_memory_session", None)
+            if callable(begin):
+                begin()
+        state_key = self._leaving_soon_state_key(library)
 
-        # Distinguish items this entry OWNS (in its media universe) from FOREIGN items tagged by
-        # a sibling library entry sharing the same Plex library/collection name. Death-row state
-        # is keyed by library name, so two entries with the same name (e.g. "TV Shows" split by
-        # series_type) share state; without this distinction a sibling's items get misclassified.
+        # Ownership comes from per-rule timers, not from Radarr/Sonarr instance membership.
+        # Same-instance rules sharing a Plex library must not treat each other's tagged
+        # items as their own. Also adopt timers from previous keys (v1 library name,
+        # fingerprint after a sibling is removed, or before an explicit id was set).
+        # Dry runs simulate adoption in memory so the preview matches a real run.
+        tagged_dates = self._resolve_leaving_soon_tagged_dates(
+            library, state_key, persist=self._leaving_soon_persist(is_dry_run)
+        )
+        own_timer_keys = set(tagged_dates.keys())
+        sibling_owned_keys = self._sibling_owned_rating_keys(library, state_key)
+
+        # Claim unassigned v1 library-name timers that no sibling owns yet. For
+        # multi-rule upgrades the claim is finalized after the candidate scan so
+        # only items this rule still matches are adopted.
+        libraries = self.config.settings.get("libraries", [])
+        sibling_rules = [
+            lib for lib in libraries
+            if lib.get("name") == library_name and lib.get("leaving_soon")
+        ]
+        legacy_name = library_name
+        legacy_claimable = {}
+        if state_key != legacy_name:
+            legacy_bucket = self.state_manager.get_tagged_dates(legacy_name)
+            legacy_claimable = {
+                key: ts
+                for key, ts in legacy_bucket.items()
+                if key not in sibling_owned_keys and key not in own_timer_keys
+            }
+
+        own_death_row = []
+        foreign_from_collection = []
+        unowned_death_row = []
+        if len(sibling_rules) <= 1:
+            # Sole rule for this Plex library: every death-row item is ours.
+            # Foreign separation only applies when multiple leaving_soon rules share it.
+            own_death_row = list(all_death_row_plex_items)
+        else:
+            for item in all_death_row_plex_items:
+                key = str(item.ratingKey)
+                if key in own_timer_keys:
+                    own_death_row.append(item)
+                elif key in sibling_owned_keys:
+                    foreign_from_collection.append(item)
+                else:
+                    unowned_death_row.append(item)
+
+        # Universe is still used for saved-item reporting / sole-rule fallbacks below.
         universe_ids = self._get_universe_ids(library, media_instance, media_type, all_data)
         universe_plex_keys = {
             item.ratingKey for item in all_death_row_plex_items
             if self._is_universe_member(item, universe_ids)
         }
 
-        # If all death row items are this entry's own and still waiting for duration, skip the
-        # expensive candidate scan. The collection/state are already correct from the previous
-        # run. A sibling's waiting items must not stop this entry from tagging its own batch.
-        # With keep_collections_together the scan is needed to tag the rest of a partly tagged collection.
+        # Duration applies only to this rule's own timed items so sibling timers are
+        # never recorded into or read from this rule's state bucket.
+        duration_waiting_items = []
+        if duration_str and own_death_row:
+            death_row_plex_items, skipped_count = self._filter_by_duration(
+                state_key, own_death_row, duration_str,
+                is_dry_run=is_dry_run,
+                log_name=library_name,
+                tagged_dates=tagged_dates,
+            )
+            eligible_keys = {item.ratingKey for item in death_row_plex_items}
+            duration_waiting_items = [
+                item for item in own_death_row
+                if item.ratingKey not in eligible_keys
+            ]
+        else:
+            death_row_plex_items = list(own_death_row)
+
+        # If every owned item is still waiting and nothing is unowned, skip the
+        # expensive candidate scan. Unowned items need the scan to decide whether
+        # this rule should claim them (or treat them as foreign).
         if (
             duration_str
             and not library.get("keep_collections_together")
-            and all_death_row_plex_items
+            and own_death_row
             and not death_row_plex_items
-            and all(item.ratingKey in universe_plex_keys for item in all_death_row_plex_items)
+            and not unowned_death_row
         ):
             logger.info(
                 "All %d death row items in library '%s' are waiting for duration to elapse "
                 "- skipping candidate scan",
-                len(all_death_row_plex_items),
+                len(own_death_row),
                 library_name,
             )
-            return 0, [], None, [], all_death_row_plex_items, []
+            return 0, [], None, [], all_death_row_plex_items, foreign_from_collection
 
         death_row_keys = {item.ratingKey for item in death_row_plex_items}
 
@@ -511,6 +675,54 @@ class Deleterr:
             if plex_item:
                 candidate_by_plex_key[plex_item.ratingKey] = media_item
 
+        # Unowned death-row items that match this rule's candidates become ours
+        # (including items without external IDs resolved by title/year). Claim any
+        # leftover v1 library-name timers for those keys. Everything else unowned
+        # stays foreign so the shared Plex collection is preserved for siblings.
+        newly_claimed = []
+        for item in unowned_death_row:
+            key = str(item.ratingKey)
+            if item.ratingKey in candidate_by_plex_key:
+                newly_claimed.append(item)
+            elif key in legacy_claimable and item.ratingKey in universe_plex_keys:
+                # v1 leftover that this rule managed but is no longer a candidate
+                # (watched, excluded, or no longer past threshold). Claim so it can
+                # be reported as saved and leave the shared collection.
+                newly_claimed.append(item)
+            else:
+                foreign_from_collection.append(item)
+
+        if newly_claimed:
+            claim_keys = {str(item.ratingKey) for item in newly_claimed}
+            if legacy_claimable:
+                to_claim = claim_keys & set(legacy_claimable.keys())
+                if to_claim:
+                    adopted = self.state_manager.adopt_legacy_entries(
+                        state_key,
+                        legacy_name,
+                        own_rating_keys=to_claim,
+                        persist=self._leaving_soon_persist(is_dry_run),
+                    )
+                    for key, ts in adopted.items():
+                        tagged_dates.setdefault(key, ts)
+            own_death_row.extend(newly_claimed)
+            if duration_str:
+                claimed_eligible, _ = self._filter_by_duration(
+                    state_key, newly_claimed, duration_str,
+                    is_dry_run=is_dry_run,
+                    log_name=library_name,
+                    tagged_dates=tagged_dates,
+                )
+                death_row_plex_items.extend(claimed_eligible)
+                claimed_eligible_keys = {item.ratingKey for item in claimed_eligible}
+                duration_waiting_items.extend(
+                    item for item in newly_claimed
+                    if item.ratingKey not in claimed_eligible_keys
+                )
+            else:
+                death_row_plex_items.extend(newly_claimed)
+            death_row_keys = {item.ratingKey for item in death_row_plex_items}
+
         # Items to delete = intersection of death row AND current candidates
         items_to_delete = []
         held_media = []
@@ -527,19 +739,23 @@ class Deleterr:
         saved_space = 0
         deleted_items = []
         saved_plex_items = []
-        is_dry_run = self.config.settings.get("dry_run", True)
 
-        own_plex_keys = set(candidate_by_plex_key.keys()) | universe_plex_keys
+        own_rating_keys = {item.ratingKey for item in own_death_row}
+        # Sole-rule configs without sibling timers still treat universe/candidate
+        # membership as owned so saved-item detection keeps working.
+        if len(sibling_rules) <= 1:
+            own_plex_keys = set(candidate_by_plex_key.keys()) | universe_plex_keys | own_rating_keys
+        else:
+            own_plex_keys = own_rating_keys | {
+                key for key in candidate_by_plex_key if str(key) in tagged_dates
+            }
 
         # Log death row status and identify saved items.
-        # An item is "saved" only if it is OWN (in this entry's universe), has a state entry (was
-        # tagged under this library name), and is NOT being deleted - i.e. it was eligible when
-        # tagged but is now protected (watched, excluded, no longer past threshold). FOREIGN items
-        # belonging to a sibling entry must NOT be reported as saved: the sibling may still be
-        # deleting them in this same run, which previously produced contradictory
-        # "Saved from Deletion" + "Deleted" notifications for the same titles.
+        # An item is "saved" only if it is OWN (this rule's timer), and is NOT being
+        # deleted - i.e. it was eligible when tagged but is now protected (watched,
+        # excluded, no longer past threshold). FOREIGN items belonging to a sibling
+        # entry must NOT be reported as saved.
         if death_row_plex_items:
-            tagged_dates = self.state_manager.get_tagged_dates(library_name)
             delete_keys = {k for k in candidate_by_plex_key if candidate_by_plex_key[k] in items_to_delete}
             held_ids = {id(m) for m in held_media}
             held_keys = {k for k, m in candidate_by_plex_key.items() if id(m) in held_ids}
@@ -632,7 +848,7 @@ class Deleterr:
                     media_item = candidate_by_plex_key[plex_item.ratingKey]
                     if media_item in deleted_items:
                         deleted_rating_keys.append(plex_item.ratingKey)
-            self.state_manager.remove_items(library_name, deleted_rating_keys)
+            self.state_manager.remove_items(state_key, deleted_rating_keys)
 
         # Build the list of items that should be in the leaving_soon collection:
         # 1. Items still waiting for duration to elapse (must stay in collection)
@@ -647,37 +863,29 @@ class Deleterr:
 
         deleted_ids = {m.get("id") for m in deleted_items}
 
-        # Distinguish items this entry owns from items tagged by another library entry
-        # sharing the same Plex library/collection name.
-        #
-        # An item is OWN if it belongs to this entry's media universe (everything the entry
-        # manages, BEFORE deletion rules are applied). Own items that are not current deletion
-        # candidates have been "saved" since tagging (watched, excluded, or no longer past
-        # threshold) and must LEAVE the collection - they are no longer leaving soon.
-        #
-        # An item is FOREIGN if it is NOT in this entry's universe; it was tagged by a sibling
-        # library entry and must be PRESERVED so that entry doesn't lose its items.
-        #
-        # Using candidate membership alone (the previous heuristic) wrongly treated own saved
-        # items as foreign and preserved them forever, causing the collection to grow without
-        # bound across runs.
+        # Ownership is based on this rule's state timers (plus items newly claimed
+        # from unassigned legacy buckets). Own items that are not current deletion
+        # candidates have been "saved" since tagging and leave the collection.
+        # Sibling-owned (foreign) items stay in the shared Plex collection.
         # (own_plex_keys is computed above, right after items_to_delete.)
 
         # Get media items for duration-waiting Plex items that are still deletion candidates
         # (they need to stay in the collection until their duration elapses).
         waiting_media_items = []
-        foreign_plex_items = []
         if duration_waiting_items:
             waiting_media_items = [
                 candidate_by_plex_key[item.ratingKey]
                 for item in duration_waiting_items
                 if item.ratingKey in candidate_by_plex_key
             ]
-            # Foreign waiting items belong to another library entry, not this one.
-            foreign_plex_items = [
-                item for item in duration_waiting_items
-                if item.ratingKey not in own_plex_keys
-            ]
+
+        # Sibling timers own the Plex title even when this rule reads a different
+        # collection or label. Group expansion must not pull those titles in.
+        sibling_media_ids = {
+            media.get("id")
+            for plex_key, media in candidate_by_plex_key.items()
+            if str(plex_key) in sibling_owned_keys
+        }
 
         # A collection that is only partly eligible or tagged is held as a whole: its
         # eligible members stay on death row and its untagged members join them.
@@ -686,20 +894,31 @@ class Deleterr:
             waiting_media_items = waiting_media_items + retry_items
             held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
             held_groups.discard(None)
+            # A group with a sibling-owned member cannot be completed by this rule.
+            # Leave the rest of that group untagged rather than re-tagging the sibling.
+            conflicting_groups = {
+                media.get(COLLECTION_GROUP_KEY)
+                for media in all_deletion_candidates
+                if media.get("id") in sibling_media_ids and media.get(COLLECTION_GROUP_KEY)
+            }
+            if conflicting_groups:
+                logger.debug(
+                    "Deferring %d collection group(s) in library '%s' that include a sibling-owned title",
+                    len(conflicting_groups),
+                    library_name,
+                )
+            held_groups -= conflicting_groups
             listed = {id(m) for m in waiting_media_items}
             waiting_media_items = waiting_media_items + [
                 m for m in all_deletion_candidates
                 if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
                 and m.get("id") not in deleted_ids
+                and m.get("id") not in sibling_media_ids
             ]
 
-        # Preserve eligible (duration elapsed) items from other entries too. Own eligible
-        # items that aren't current candidates are saved and intentionally dropped here.
-        foreign_eligible = [
-            item for item in death_row_plex_items
-            if item.ratingKey not in own_plex_keys
-        ]
-        foreign_plex_items.extend(foreign_eligible)
+        # Sibling-tagged items still share the Plex collection/labels and must be preserved
+        # there even though each rule keeps its own state bucket.
+        foreign_plex_items = list(foreign_from_collection)
 
         if foreign_plex_items:
             logger.debug(
@@ -711,9 +930,7 @@ class Deleterr:
         # When duration is configured and this entry has items on death row (waiting or just
         # deleted), don't add new candidates. This ensures the current batch is fully processed
         # before a new batch enters. Only check own items - foreign items don't block new batches.
-        own_in_death_row = any(
-            item.ratingKey in candidate_by_plex_key for item in all_death_row_plex_items
-        )
+        own_in_death_row = bool(death_row_plex_items or duration_waiting_items)
         on_death_row_ids = {m.get("id") for m in items_to_delete + waiting_media_items}
         held_by_duration = 0
         if duration_str and own_in_death_row:
@@ -728,11 +945,24 @@ class Deleterr:
                     len(waiting_media_items),
                 )
         else:
-            # No duration, empty own death row, or only foreign items - add new candidates
+            # No duration, empty own death row, or only foreign items - add new candidates.
+            # Never re-tag sibling-owned (foreign) items: that would write a second timer
+            # and let this rule treat them as saved/deleted while the sibling still needs them.
+            foreign_media_ids = {
+                candidate_by_plex_key[item.ratingKey].get("id")
+                for item in foreign_from_collection
+                if item.ratingKey in candidate_by_plex_key
+            }
+            # Sibling timers own the Plex title even when this rule reads a
+            # different collection or label and therefore never sees it on
+            # this rule's death row.
+            foreign_media_ids.update(sibling_media_ids)
             waiting_ids = {m.get("id") for m in waiting_media_items}
             new_candidates = [
                 m for m in all_deletion_candidates
-                if m.get("id") not in deleted_ids and m.get("id") not in waiting_ids
+                if m.get("id") not in deleted_ids
+                and m.get("id") not in waiting_ids
+                and m.get("id") not in foreign_media_ids
             ]
             if library.get("keep_collections_together"):
                 # Retained members count against the batch. An oversized new collection
@@ -1066,8 +1296,7 @@ class Deleterr:
             media_type: 'movie' or 'show'
             saved_plex_items: List of Plex items that were saved from death row
             death_row_plex_items: List of Plex items that were on death row before processing.
-                                  Used to preserve state entries during cleanup when multiple
-                                  library entries share the same Plex library name.
+                                  Used when counting newly tagged items for this rule.
             foreign_plex_items: List of Plex items in the collection/labels that belong to
                                 another library entry sharing the same Plex library name.
                                 These must be preserved through collection/label updates.
@@ -1079,7 +1308,12 @@ class Deleterr:
             return
 
         is_dry_run = self.config.settings.get("dry_run", True)
+        if is_dry_run:
+            begin = getattr(self.state_manager, "begin_memory_session", None)
+            if callable(begin):
+                begin()
         library_name = library.get("name", "Unknown")
+        state_key = self._leaving_soon_state_key(library)
 
         # Compute deletion date from duration or schedule
         # Use the earliest tagged_at from state so existing items show a stable date
@@ -1087,7 +1321,9 @@ class Deleterr:
         duration_str_for_date = leaving_soon_config.get("duration")
         earliest_tagged_at = None
         if duration_str_for_date:
-            tagged_dates = self.state_manager.get_tagged_dates(library_name)
+            tagged_dates = self._resolve_leaving_soon_tagged_dates(
+                library, state_key, persist=self._leaving_soon_persist(is_dry_run)
+            )
             for ts_str in tagged_dates.values():
                 try:
                     ts = datetime.fromisoformat(ts_str)
@@ -1138,7 +1374,7 @@ class Deleterr:
             return
 
         # Capture existing state keys BEFORE recording new tagged timestamps (for dedup)
-        existing_keys = set(self.state_manager.get_tagged_dates(library_name).keys())
+        existing_keys = set(self.state_manager.get_tagged_dates(state_key).keys())
 
         # Process leaving_soon - tag preview items for next run
         resolved_plex_items = self.media_cleaner.process_leaving_soon(
@@ -1152,10 +1388,14 @@ class Deleterr:
         # death row while Plex shows it empty, the duration clock is reset every run,
         # and nothing is ever deleted. Plex is the source of truth here.
         current_death_row = self._get_death_row_items(library, plex_library)
+        death_row_read_failed = getattr(self, "_death_row_read_failed", False)
         actually_tagged_keys = {item.ratingKey for item in current_death_row}
 
         # Record tagged timestamps for duration enforcement (only for items that
-        # genuinely landed on death row in Plex).
+        # genuinely landed on death row in Plex and belong to this rule).
+        foreign_keys = {
+            getattr(item, "ratingKey", None) for item in (foreign_plex_items or [])
+        }
         tagged_items = {}
         failed_to_tag = 0
         if preview:
@@ -1163,6 +1403,8 @@ class Deleterr:
             for i, item in enumerate(preview):
                 plex_item = resolved_plex_items[i] if i < len(resolved_plex_items) else None
                 if plex_item is None:
+                    continue
+                if plex_item.ratingKey in foreign_keys:
                     continue
                 if plex_item.ratingKey in actually_tagged_keys:
                     tagged_items[str(plex_item.ratingKey)] = now_iso
@@ -1176,11 +1418,12 @@ class Deleterr:
                 }
                 added = sum(1 for key in tagged_items if key not in prior_keys)
                 self.items_tagged = getattr(self, "items_tagged", 0) + added
-                self.state_manager.set_tagged_dates(library_name, tagged_items)
+                self.state_manager.set_tagged_dates(state_key, tagged_items)
                 logger.debug(
-                    "Recorded tagged timestamps for %d items in library '%s'",
+                    "Recorded tagged timestamps for %d items in library '%s' (state key '%s')",
                     len(tagged_items),
                     library_name,
+                    state_key,
                 )
             if failed_to_tag:
                 logger.warning(
@@ -1191,28 +1434,24 @@ class Deleterr:
                     library_name,
                 )
 
-        # Clean up stale state entries (items removed from the collection/labels).
-        # active_keys = what is actually tagged in Plex now + items that were on death
-        # row before this entry ran (siblings sharing the same Plex library name).
-        active_keys = set(actually_tagged_keys)
-        # Preserve state for items that were on death row before this library entry
-        # processed them. This prevents a library entry from wiping state that belongs
-        # to another library entry sharing the same Plex library name.
-        if death_row_plex_items:
-            for item in death_row_plex_items:
-                active_keys.add(item.ratingKey)
-        # Never clean up with an empty active set: state is keyed by Plex library name,
-        # so an entry that tagged nothing this run (e.g. the daily half of a split
-        # "TV Shows" library) would otherwise wipe a sibling entry's timestamps and
-        # reset its duration clock every run.
-        if active_keys:
-            self.state_manager.cleanup_library(library_name, active_keys)
-        else:
-            logger.debug(
-                "Skipping leaving_soon state cleanup for library '%s' - nothing is tagged "
-                "this run (avoids wiping a sibling entry's shared state)",
+        # Clean up stale entries in THIS rule's state bucket only. active_keys are items
+        # this rule still owns on death row (exclude foreign siblings that share the
+        # Plex collection but live in a different state bucket).
+        # Keep timers only for items this rule still owns on the confirmed
+        # post-update death row. Pre-rewrite items that were saved and removed
+        # must drop their timers; otherwise a later sibling tag can be deleted
+        # by this rule's expired clock. A failed Plex read skips cleanup.
+        active_keys = {
+            key for key in actually_tagged_keys if key not in foreign_keys
+        }
+        if death_row_read_failed:
+            logger.warning(
+                "Skipping leaving_soon state cleanup for '%s' because the death-row "
+                "read failed; timers are kept until Plex can be read again",
                 library_name,
             )
+        else:
+            self.state_manager.cleanup_library(state_key, active_keys)
 
         # Determine which items to notify about
         if not self.notifications.is_leaving_soon_enabled():

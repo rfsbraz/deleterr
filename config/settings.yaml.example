@@ -150,6 +150,7 @@ libraries:
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
   - name: "TV Shows"
+    # id: "tv-shows-standard"  # Set a unique id when multiple leaving_soon rules share this Plex library and would otherwise collide (same instance/series_type)
     action_mode: delete
     last_watched_threshold: 365
     added_at_threshold: 180

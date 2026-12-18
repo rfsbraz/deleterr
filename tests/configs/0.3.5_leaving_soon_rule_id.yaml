@@ -1,0 +1,64 @@
+# Config file for testing optional library rule id used for Leaving Soon state keying.
+# Validates that id is accepted alongside existing leaving_soon settings without breaking
+# single-rule-per-library configs that omit it.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  # Existing single-rule style: no id required
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 30
+    added_at_threshold: 90
+    max_actions_per_run: 10
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+
+  # Two rules targeting the same Plex library with explicit ids
+  - name: "TV Shows"
+    id: "tv-shows-standard"
+    sonarr: "Sonarr"
+    series_type: standard
+    action_mode: "delete"
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+
+  - name: "TV Shows"
+    id: "tv-shows-daily"
+    sonarr: "Sonarr"
+    series_type: daily
+    action_mode: "delete"
+    last_watched_threshold: 90
+    added_at_threshold: 30
+    leaving_soon:
+      duration: "3d"
+      batch_size: 5
+      collection:
+        name: "Leaving Soon"

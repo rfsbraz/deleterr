@@ -68,6 +68,43 @@ With `duration` set, a new batch only enters once the current one is cleared. Th
 
 Deleterr remembers when each item was tagged in `/config/.deleterr_state.json` and keeps a copy in `/config/.deleterr_state.json.bak` after every save. If the state file is damaged, Deleterr reads the copy instead. If neither can be read, it logs an error and starts over, so the timers restart and items can be announced again. The unreadable file is kept as `.deleterr_state.json.reset-<date>` when the new state is first saved.
 
+Timers are stored per library **rule**, not only per Plex library name. A single rule for a library keeps using the library name as its state key (same as older Deleterr versions). When two or more rules target the same Plex library (for example two `TV Shows` entries split by `series_type`), each rule gets an isolated state bucket so one rule's timers and cleanup cannot affect the other.
+
+Ownership of items on the shared Leaving Soon collection comes from those per-rule timers (not from “everything in this Radarr/Sonarr instance”). That way two rules on the same instance do not treat each other’s tagged titles as their own.
+
+Deleterr derives a default key from the Radarr/Sonarr instance and `series_type` when those differ. If two rules would still share the same key (same instance and `series_type`, or an `id` that collides with another rule’s key), set unique `id` values — startup rejects colliding keys. List position is never used as a state key, so reordering `libraries` cannot swap timers between rules.
+
+```yaml
+libraries:
+  - name: "TV Shows"
+    id: "tv-shows-standard"   # required when fingerprints would collide; optional otherwise
+    sonarr: "Sonarr"
+    series_type: standard
+    action_mode: "delete"
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+
+  - name: "TV Shows"
+    id: "tv-shows-daily"
+    sonarr: "Sonarr"
+    series_type: daily
+    action_mode: "delete"
+    leaving_soon:
+      duration: "3d"
+      batch_size: 5
+      collection:
+        name: "Leaving Soon"
+```
+
+When you remove a sibling rule (or keep a sole rule with an explicit `id`), Deleterr adopts timers from the previous key into the current one so clocks are not reset. Sibling ownership is resolved from those previous keys as well, so a rule that has not run yet still keeps its items after an `id` change. Dry runs simulate that adoption in memory without writing the state file.
+
+If two rules would both adopt the same previous key and that bucket still has timers, startup stops. Move the timers to exactly one rule's state key and remove the old key first. A title already timed by a sibling is not tagged again, even when the rules use different collection or label names. With `keep_collections_together`, a group that includes a sibling-owned movie is not expanded into this rule's batch. Once a saved title leaves this rule's death row, its timer is removed so a later sibling warning cannot be cut short by the old clock.
+
+If Plex cannot be read when Leaving Soon starts, including the initial library lookup, Deleterr leaves the current collection, labels, and timers unchanged for that run. A later successful read does not replace a waiting batch.
+
 If `duration` is not set, Deleterr will try to derive the deletion date from the scheduler interval. If neither is available, notifications will use the generic "next cleanup cycle" text.
 
 ### Collection Settings

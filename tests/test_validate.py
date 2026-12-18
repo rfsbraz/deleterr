@@ -901,6 +901,22 @@ RULE_PATHS = [
     ("seerr grace period", lambda s: (_seerr(s), s["libraries"][0].update(exclude={"seerr": {"protect_unwatched_requesters": {"min_request_age_days": 9, "max_protection_days": 3}}})),
      "libraries[0].exclude.seerr.protect_unwatched_requesters.min_request_age_days"),
     ("webhook method", lambda s: s.update(notifications={"webhook": {"url": "http://hook.invalid", "method": "GET"}}), "notifications.webhook.method"),
+    (
+        "leaving soon colliding keys",
+        lambda s: (
+            s["libraries"][0].update(leaving_soon={"duration": "7d"}),
+            s["libraries"].insert(
+                1,
+                {
+                    "name": "Films",
+                    "radarr": "Radarr Test",
+                    "action_mode": "delete",
+                    "leaving_soon": {"duration": "3d"},
+                },
+            ),
+        ),
+        "id",
+    ),
 ]
 
 
