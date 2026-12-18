@@ -153,29 +153,14 @@ class Imdb:
 
                 has_next = page_info["hasNextPage"]
                 end_cursor = page_info.get("endCursor")
-
-                # Reject a repeated nonempty cursor on every path, including
-                # the terminal page (hasNextPage false).
-                if end_cursor:
-                    if end_cursor in seen_cursors:
-                        raise ImdbError(
-                            f"IMDb list '{list_id}' pagination stuck: "
-                            f"repeated endCursor {end_cursor!r}"
-                        )
-                    seen_cursors.add(end_cursor)
+                self._reject_repeated_cursor(seen_cursors, end_cursor, list_id)
 
                 if len(all_ids) >= max_items_per_list:
                     break
                 if not has_next:
-                    # Terminal page: compare edge count to the full reported
-                    # total. Reaching the unique-title cap already exited above.
-                    if total is not None and fetched_edges < total:
-                        raise ImdbError(
-                            f"IMDb list '{list_id}' incomplete: "
-                            f"fetched {fetched_edges} of {total} list entries "
-                            f"({len(all_ids)} unique titles) "
-                            f"but hasNextPage is false"
-                        )
+                    self._reject_incomplete_terminal(
+                        list_id, fetched_edges, total, len(all_ids)
+                    )
                     break
                 # hasNextPage is true: do not trust total alone to end the
                 # fetch (e.g. total=0 with hasNextPage=true).
@@ -214,6 +199,29 @@ class Imdb:
         return all_ids[:max_items_per_list]
 
     @staticmethod
+    def _reject_repeated_cursor(seen_cursors, end_cursor, list_id):
+        """Reject a repeated nonempty cursor, including on the terminal page."""
+        if not end_cursor:
+            return
+        if end_cursor in seen_cursors:
+            raise ImdbError(
+                f"IMDb list '{list_id}' pagination stuck: "
+                f"repeated endCursor {end_cursor!r}"
+            )
+        seen_cursors.add(end_cursor)
+
+    @staticmethod
+    def _reject_incomplete_terminal(list_id, fetched_edges, total, unique_count):
+        """A terminal page must account for the full reported total."""
+        if fetched_edges < total:
+            raise ImdbError(
+                f"IMDb list '{list_id}' incomplete: "
+                f"fetched {fetched_edges} of {total} list entries "
+                f"({unique_count} unique titles) "
+                f"but hasNextPage is false"
+            )
+
+    @staticmethod
     def _extract_page_ids(edges, list_id):
         """Require every edge to carry a usable title id."""
         page_ids = []
@@ -248,8 +256,9 @@ class Imdb:
     def _parse_list_page(response_json, list_id):
         """Validate one GraphQL list page and return edges, pageInfo, total.
 
-        A missing or null connection, edges, or pageInfo is an error. An
-        explicitly empty ``edges`` list with ``hasNextPage: false`` is valid.
+        A missing or null connection, edges, pageInfo, or total is an error.
+        ``total`` must be a non-negative integer on every page, including 0
+        for an explicitly empty list.
         """
         data = response_json.get("data")
         if not isinstance(data, dict):
@@ -302,15 +311,7 @@ class Imdb:
                 "(hasNextPage must be a boolean)"
             )
 
-        total = search.get("total")
-        if total is not None:
-            # bool is a subclass of int; reject True/False and negatives.
-            if isinstance(total, bool) or not isinstance(total, int) or total < 0:
-                raise ImdbError(
-                    f"IMDb list '{list_id}' returned malformed pagination "
-                    "(total must be a non-negative integer when present)"
-                )
-
+        total = _require_non_negative_total(search, list_id)
         return edges, page_info, total
 
     def _graphql_payload(self, list_id, first, after=None):
@@ -374,6 +375,26 @@ class Imdb:
                 f"IMDb list '{list_id}' is private and cannot be accessed"
             )
         raise ImdbError(f"IMDb GraphQL error for list '{list_id}': {message}")
+
+
+def _require_non_negative_total(search, list_id):
+    """Require ``total`` on every page, including 0 for an empty list.
+
+    ``bool`` is a subclass of ``int``, so True/False are rejected explicitly.
+    A missing or null total must not skip the completeness check.
+    """
+    if "total" not in search:
+        raise ImdbError(
+            f"IMDb list '{list_id}' returned malformed pagination "
+            "(missing total)"
+        )
+    total = search["total"]
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        raise ImdbError(
+            f"IMDb list '{list_id}' returned malformed pagination "
+            "(total must be a non-negative integer)"
+        )
+    return total
 
 
 def extract_list_id(value):
