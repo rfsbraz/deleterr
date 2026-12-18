@@ -1,6 +1,8 @@
 # encoding: utf-8
 """Unit tests for leaving_soon feature in MediaCleaner and notifications."""
 
+from datetime import datetime, timedelta
+
 import pytest
 from unittest.mock import MagicMock, patch, call
 
@@ -2167,6 +2169,140 @@ class TestDeathRowDeletionErrorHandling:
         deleterr_instance.media_cleaner._update_seerr_status.assert_not_called()
         # State must be kept so the show is retried on the next run
         deleterr_instance.state_manager.remove_items.assert_not_called()
+
+    def _elapsed_tagged_dates(self, plex_items):
+        elapsed = (datetime.now() - timedelta(days=30)).isoformat()
+        return {str(item.ratingKey): elapsed for item in plex_items}
+
+    def _run_duration_death_row(self, deleterr_instance, library, media_instance, media_type, plex_items, media_items, find_item):
+        """Death row whose duration has already elapsed, so deletion is attempted."""
+        deleterr_instance.state_manager.get_tagged_dates.return_value = self._elapsed_tagged_dates(plex_items)
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance.media_server.get_collection.return_value = MagicMock()
+        deleterr_instance._get_death_row_items = MagicMock(return_value=plex_items)
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=media_items)
+        deleterr_instance.media_server.find_item.side_effect = find_item
+        with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+            return deleterr_instance._process_death_row(library, media_instance, media_type)
+
+    def test_duration_keeps_movie_when_radarr_delete_fails(self, deleterr_instance):
+        """Radarr raising during a duration delete must not drop the movie from Leaving Soon."""
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "preview_next": 5,
+        }
+        plex_item = MagicMock(ratingKey=1001, title="Movie A")
+        movie = {"id": 101, "title": "Movie A", "tmdbId": 550, "sizeOnDisk": 1000}
+        radarr_instance = deleterr_instance.radarr["Radarr"]
+        radarr_instance.del_movie.side_effect = Exception("Radarr 500")
+
+        def find_item(lib, tmdb_id=None, **kwargs):
+            return plex_item if tmdb_id == 550 else None
+
+        _, deleted, preview, *_ = self._run_duration_death_row(
+            deleterr_instance, library, radarr_instance, "movie",
+            [plex_item], [movie], find_item,
+        )
+
+        assert deleted == []
+        assert [item["title"] for item in preview] == ["Movie A"]
+        deleterr_instance.state_manager.remove_items.assert_not_called()
+
+    def test_duration_keeps_only_the_movie_whose_delete_failed(self, deleterr_instance):
+        """A movie that did delete leaves the collection. The one that failed stays, with its date."""
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "preview_next": 5,
+        }
+        plex_a = MagicMock(ratingKey=1001, title="Movie A")
+        plex_b = MagicMock(ratingKey=1002, title="Movie B")
+        movie_a = {"id": 101, "title": "Movie A", "tmdbId": 550, "sizeOnDisk": 1000}
+        movie_b = {"id": 102, "title": "Movie B", "tmdbId": 551, "sizeOnDisk": 2000}
+        radarr_instance = deleterr_instance.radarr["Radarr"]
+        radarr_instance.del_movie.side_effect = [Exception("Radarr 500"), None]
+
+        def find_item(lib, tmdb_id=None, **kwargs):
+            return {550: plex_a, 551: plex_b}.get(tmdb_id)
+
+        _, deleted, preview, *_ = self._run_duration_death_row(
+            deleterr_instance, library, radarr_instance, "movie",
+            [plex_a, plex_b], [movie_a, movie_b], find_item,
+        )
+
+        assert [item["title"] for item in deleted] == ["Movie B"]
+        assert [item["title"] for item in preview] == ["Movie A"]
+        removed = deleterr_instance.state_manager.remove_items.call_args.args[1]
+        assert removed == [1002]
+
+    def test_duration_keeps_show_when_sonarr_delete_fails(self, deleterr_instance):
+        """Sonarr raising during a duration delete must not drop the show from Leaving Soon."""
+        library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "preview_next": 5,
+        }
+        plex_item = MagicMock(ratingKey=2001, title="Show A")
+        show = {
+            "id": 201, "title": "Show A", "tvdbId": 81189,
+            "statistics": {"sizeOnDisk": 5000, "episodeFileCount": 10},
+        }
+        sonarr_instance = deleterr_instance.sonarr["Sonarr"]
+        deleterr_instance.media_cleaner.delete_series.side_effect = Exception("Sonarr 500")
+
+        def find_item(lib, tvdb_id=None, **kwargs):
+            return plex_item if tvdb_id == 81189 else None
+
+        _, deleted, preview, *_ = self._run_duration_death_row(
+            deleterr_instance, library, sonarr_instance, "show",
+            [plex_item], [show], find_item,
+        )
+
+        assert deleted == []
+        assert [item["title"] for item in preview] == ["Show A"]
+        deleterr_instance.media_cleaner._update_seerr_status.assert_not_called()
+        deleterr_instance.state_manager.remove_items.assert_not_called()
+
+    def test_duration_keeps_show_when_delete_series_returns_false(self, deleterr_instance):
+        """An episode file in use (delete_series returns False) must leave the show on death row."""
+        library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            "preview_next": 5,
+        }
+        plex_a = MagicMock(ratingKey=2001, title="Stuck Show")
+        plex_b = MagicMock(ratingKey=2002, title="Show B")
+        show_a = {
+            "id": 201, "title": "Stuck Show", "tvdbId": 81189,
+            "statistics": {"sizeOnDisk": 5000, "episodeFileCount": 10},
+        }
+        show_b = {
+            "id": 202, "title": "Show B", "tvdbId": 81190,
+            "statistics": {"sizeOnDisk": 3000, "episodeFileCount": 5},
+        }
+        sonarr_instance = deleterr_instance.sonarr["Sonarr"]
+        deleterr_instance.media_cleaner.delete_series.side_effect = [False, True]
+
+        def find_item(lib, tvdb_id=None, **kwargs):
+            return {81189: plex_a, 81190: plex_b}.get(tvdb_id)
+
+        _, deleted, preview, *_ = self._run_duration_death_row(
+            deleterr_instance, library, sonarr_instance, "show",
+            [plex_a, plex_b], [show_a, show_b], find_item,
+        )
+
+        assert [item["title"] for item in deleted] == ["Show B"]
+        assert [item["title"] for item in preview] == ["Stuck Show"]
+        deleterr_instance.media_cleaner._update_seerr_status.assert_called_once_with(
+            library, show_b, "tv"
+        )
+        removed = deleterr_instance.state_manager.remove_items.call_args.args[1]
+        assert removed == [2002]
 
 
 class TestSharedCollectionPreservation:
