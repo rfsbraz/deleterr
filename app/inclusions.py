@@ -51,6 +51,16 @@ class InclusionIndex:
     def __bool__(self) -> bool:
         return bool(self._by_rating_key or self._by_tag_id)
 
+    def first(self, candidates):
+        """(media_data, plex_item) pairs with marked titles first, each group in its sort order.
+
+        Marked titles go first so the run limits reach them before the sort order.
+        With nothing marked, the pairs pass through unchanged and unread.
+        """
+        if not self:
+            return candidates
+        return sorted(candidates, key=lambda candidate: self.match(*candidate) is None)
+
     def match(self, media_data: dict, plex_item) -> Optional[Inclusion]:
         """The Inclusion that marks this title, or None. A Plex label wins over a Radarr or Sonarr tag."""
         if plex_item is not None and plex_item.ratingKey in self._by_rating_key:

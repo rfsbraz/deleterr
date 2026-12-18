@@ -1604,13 +1604,10 @@ class MediaCleaner:
                     self.watched_collections = self.watched_collections | item_collections
 
         inclusions = InclusionIndex(library_config.get("include"), plex_library, radarr_instance, sonarr_instance)
-        candidates = (
+        candidates = inclusions.first(
             (media_data, self._find_plex_item(plex_guid_item_pair, plex_index, media_data))
             for media_data in sort_media(all_data, library_config.get("sort", {}), activity_data, plex_guid_item_pair)
         )
-        if inclusions:
-            # Force-included titles come first, so the run limits reach them before the sort order.
-            candidates = sorted(candidates, key=lambda candidate: inclusions.match(*candidate) is None)
 
         unmatched = 0
         for media_data, plex_media_item in candidates:
