@@ -104,6 +104,18 @@ def _arr_lists(instance):
     )
 
 
+def _reference_list(reference, where, kind, values, have, fold):
+    """Record each string in a configured list. A value that is not a list records nothing."""
+    if not isinstance(values, list):
+        return
+    have_set = None if have is None else {item.lower() if fold else item for item in have}
+    for position, value in enumerate(values):
+        if not isinstance(value, str):
+            continue
+        probe = value.lower() if fold else value
+        reference(f"{where}[{position}]", kind, value, None if have_set is None else probe in have_set)
+
+
 def _check_references(settings, result):
     libraries = settings.get("libraries")
     if not isinstance(libraries, list):
@@ -136,22 +148,15 @@ def _check_references(settings, result):
             if isinstance(instance, str):
                 reference(f"{base}.{key}", "arr_instance", instance, instance in arr[key])
             known = (arr[key].get(instance) if isinstance(instance, str) else None) or {"tags": None, "quality_profiles": None}
-            exclusions = _dig(library, "exclude", key)
-            if not isinstance(exclusions, dict):
-                continue
-            for field, kind, have, fold in (
-                ("tags", f"{key}_tag", known["tags"], True),
-                ("quality_profiles", f"{key}_quality_profile", known["quality_profiles"], False),
-            ):
-                values = exclusions.get(field)
-                values = values if isinstance(values, list) else []
-                have_set = None if have is None else {h.lower() if fold else h for h in have}
-                for position, value in enumerate(values):
-                    if not isinstance(value, str):
-                        continue
-                    probe = value.lower() if fold else value
-                    reference(f"{base}.exclude.{key}.{field}[{position}]", kind, value,
-                              None if have_set is None else probe in have_set)
+            for section_name in ("exclude", "include"):
+                section = _dig(library, section_name, key)
+                if not isinstance(section, dict):
+                    continue
+                fields = [("tags", f"{key}_tag", known["tags"], True)]
+                if section_name == "exclude":
+                    fields.append(("quality_profiles", f"{key}_quality_profile", known["quality_profiles"], False))
+                for field, kind, have, fold in fields:
+                    _reference_list(reference, f"{base}.{section_name}.{key}.{field}", kind, section.get(field), have, fold)
 
         # Startup renames the old 'overseerr' key to 'seerr', and 'seerr' wins when both are set.
         exclude = library.get("exclude")
