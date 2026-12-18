@@ -38,6 +38,7 @@ from app.schema import (
     Exclusions,
     TraktExclusions,
     MdblistExclusions,
+    ImdbExclusions,
     JustWatchExclusions,
     RadarrExclusions,
     SonarrExclusions,
@@ -467,7 +468,7 @@ deletes **incrementally**, and stops the instant the target is met.
   never double-counted.
 - **Immediate hard delete.** Bypasses the Leaving Soon grace period entirely and
   deletes right away.
-- **Protections honored.** Exclusions, genres, Trakt/mdblist lists,
+- **Protections honored.** Exclusions, genres, Trakt/mdblist/IMDb lists,
   `last_watched_threshold` and `added_at_threshold` are all still respected, and
   each library's `sort` order is used to pick what goes first. Only
   `max_actions_per_run` and the per-library disk gate are overridden.
@@ -837,6 +838,21 @@ exclude:
       - "https://mdblist.com/lists/username/listname"
 ```
 
+### IMDb Exclusions
+
+Exclude media appearing on public [IMDb](https://www.imdb.com/) lists. No API key required. Accepts list URLs or bare `ls…` ids.
+
+{imdb_exclusions_table}
+
+```yaml
+exclude:
+  imdb:
+    max_items_per_list: 1000
+    lists:
+      - "https://www.imdb.com/list/ls006405458/"
+      - "ls005526372"
+```
+
 ### JustWatch Exclusions
 
 Exclude based on streaming availability. `available_on` and `not_available_on` are mutually exclusive.
@@ -1122,6 +1138,7 @@ libraries:
         exclusions_table=exclusions_table,
         trakt_exclusions_table=generate_table(TraktExclusions, "trakt."),
         mdblist_exclusions_table=generate_table(MdblistExclusions, "mdblist."),
+        imdb_exclusions_table=generate_table(ImdbExclusions, "imdb."),
         justwatch_exclusions_table=generate_table(JustWatchExclusions, "justwatch."),
         radarr_exclusions_table=generate_table(RadarrExclusions, "radarr."),
         sonarr_exclusions_table=generate_table(SonarrExclusions, "sonarr."),

@@ -137,6 +137,11 @@ libraries:
             "https://trakt.tv/movies/collected/yearly",
             "https://trakt.tv/users/justin/lists/imdb-top-rated-movies"
           ]
+      # imdb:  # Exclude media on public IMDb lists (no API key required)
+      #   max_items_per_list: 1000
+      #   lists:
+      #     - "https://www.imdb.com/list/ls006405458/"
+      #     - "ls005526372"
       # justwatch:  # Exclude media based on streaming availability
       #   country: "US"  # Override global country setting
       #   available_on: ["netflix", "disneyplus", "amazon"]  # Keep if available on these

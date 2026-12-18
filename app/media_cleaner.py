@@ -13,6 +13,7 @@ from app.constants import COLLECTION_GROUP_KEY
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
+from app.modules.imdb import Imdb
 from app.modules.mdblist import Mdblist
 from app.modules.trakt import Trakt
 from app.utils import parse_size_to_bytes, print_readable_freed_space
@@ -460,6 +461,9 @@ class MediaCleaner:
         else:
             self.mdblist = None
 
+        # IMDb list exclusions need no API key (public GraphQL lists)
+        self.imdb = Imdb(ssl_verify=ssl_verify)
+
         # Initialize Seerr if configured
         seerr_config = config.settings.get("seerr", {})
         if seerr_config.get("url") and seerr_config.get("api_key"):
@@ -518,6 +522,12 @@ class MediaCleaner:
         if not mdblist_config or not self.mdblist:
             return {}
         return self.mdblist.get_all_items_for_url(media_type, mdblist_config)
+
+    def get_imdb_items(self, media_type, library):
+        imdb_config = library.get("exclude", {}).get("imdb", {})
+        if not imdb_config or not imdb_config.get("lists"):
+            return {}
+        return self.imdb.get_all_items_for_url(media_type, imdb_config)
 
     def get_plex_library(self, library):
         return self.plex.library.section(library.get("name"))
@@ -592,7 +602,7 @@ class MediaCleaner:
         in the order the library's ``sort`` config produces.
 
         Reuses :meth:`process_library_rules` unchanged, so exclusions, genres,
-        Trakt/mdblist lists, ``last_watched_threshold`` and ``added_at_threshold``
+        Trakt/mdblist/IMDb lists, ``last_watched_threshold`` and ``added_at_threshold``
         are all honored. Neither ``max_actions_per_run`` nor the per-library disk
         gate is applied - the caller (on-demand cleanup) decides how many to consume.
 
@@ -613,6 +623,7 @@ class MediaCleaner:
         if media_type == "movie":
             trakt_items = self.get_trakt_items("movie", library)
             mdblist_items = self.get_mdblist_items("movie", library)
+            imdb_items = self.get_imdb_items("movie", library)
             activity = self.get_movie_activity(library, plex_library)
             self.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             media_data = media_instance.get_movies()
@@ -623,6 +634,7 @@ class MediaCleaner:
             media_data = self.filter_shows(library, all_data)
             trakt_items = self.get_trakt_items("show", library)
             mdblist_items = self.get_mdblist_items("show", library)
+            imdb_items = self.get_imdb_items("show", library)
             activity = self.get_show_activity(library, plex_library)
             self.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             instance_kwargs = {"sonarr_instance": media_instance}
@@ -630,7 +642,7 @@ class MediaCleaner:
         return list(
             self.process_library_rules(
                 library, plex_library, media_data, activity, trakt_items,
-                mdblist_items=mdblist_items, **instance_kwargs
+                mdblist_items=mdblist_items, imdb_items=imdb_items, **instance_kwargs
             )
         )
 
@@ -678,6 +690,10 @@ class MediaCleaner:
         if mdblist_items:
             logger.info(f"Got {len(mdblist_items)} mdblist items to exclude")
 
+        imdb_items = self.get_imdb_items("show", library)
+        if imdb_items:
+            logger.info(f"Got {len(imdb_items)} imdb items to exclude")
+
         show_activity = self.get_show_activity(library, plex_library)
         logger.info(f"Got {len(show_activity)} items in tautulli activity")
         self.guard_empty_watch_activity(library, show_activity, plex_library.totalSize)
@@ -692,6 +708,7 @@ class MediaCleaner:
             max_actions_per_run,
             preview_next,
             mdblist_items=mdblist_items,
+            imdb_items=imdb_items,
         )
 
     def process_shows(
@@ -705,6 +722,7 @@ class MediaCleaner:
             max_actions_per_run,
             preview_next=0,
             mdblist_items=None,
+            imdb_items=None,
     ):
         """
         Process shows for deletion.
@@ -714,6 +732,8 @@ class MediaCleaner:
         """
         if mdblist_items is None:
             mdblist_items = {}
+        if imdb_items is None:
+            imdb_items = {}
 
         saved_space = 0
         actions_performed = 0
@@ -723,7 +743,8 @@ class MediaCleaner:
         try:
             for sonarr_show in self.process_library_rules(
                     library, plex_library, all_show_data, show_activity, trakt_items,
-                    sonarr_instance=sonarr_instance, mdblist_items=mdblist_items
+                    sonarr_instance=sonarr_instance, mdblist_items=mdblist_items,
+                    imdb_items=imdb_items,
             ):
                 if max_actions_per_run and actions_performed >= max_actions_per_run:
                     # Continue collecting preview candidates after hitting the limit
@@ -852,6 +873,10 @@ class MediaCleaner:
         if mdblist_movies:
             logger.info(f"Got {len(mdblist_movies)} mdblist items to exclude")
 
+        imdb_movies = self.get_imdb_items("movie", library)
+        if imdb_movies:
+            logger.info(f"Got {len(imdb_movies)} imdb items to exclude")
+
         movie_activity = self.get_movie_activity(library, movies_library)
         self.guard_empty_watch_activity(library, movie_activity, movies_library.totalSize)
 
@@ -864,6 +889,7 @@ class MediaCleaner:
             max_actions_per_run,
             preview_next,
             mdblist_items=mdblist_movies,
+            imdb_items=imdb_movies,
         )
 
     def process_movies(
@@ -876,6 +902,7 @@ class MediaCleaner:
             max_actions_per_run,
             preview_next=0,
             mdblist_items=None,
+            imdb_items=None,
     ):
         """
         Process movies for deletion.
@@ -885,6 +912,8 @@ class MediaCleaner:
         """
         if mdblist_items is None:
             mdblist_items = {}
+        if imdb_items is None:
+            imdb_items = {}
 
         saved_space = 0
         actions_performed = 0
@@ -896,7 +925,8 @@ class MediaCleaner:
         try:
             candidates = self.process_library_rules(
                 library, movies_library, all_movie_data, movie_activity, trakt_movies,
-                radarr_instance=radarr_instance, mdblist_items=mdblist_items
+                radarr_instance=radarr_instance, mdblist_items=mdblist_items,
+                imdb_items=imdb_items,
             )
             grouped = library.get("keep_collections_together")
             if grouped:
@@ -1499,7 +1529,8 @@ class MediaCleaner:
 
     def process_library_rules(
             self, library_config, plex_library, all_data, activity_data, trakt_movies,
-            radarr_instance=None, sonarr_instance=None, mdblist_items=None
+            radarr_instance=None, sonarr_instance=None, mdblist_items=None,
+            imdb_items=None,
     ):
         # One immutable snapshot serves collection protection, sorting and rules.
         activity_data = WatchActivityIndex(activity_data)
@@ -1619,6 +1650,7 @@ class MediaCleaner:
                     radarr_instance,
                     sonarr_instance,
                     mdblist_items=mdblist_items,
+                    imdb_items=imdb_items,
                     plex_library_key=plex_library.key,
             ):
                 continue
@@ -1713,6 +1745,7 @@ class MediaCleaner:
             radarr_instance=None,
             sonarr_instance=None,
             mdblist_items=None,
+            imdb_items=None,
             plex_library_key=None,
     ):
         if not self.check_watched_status(
@@ -1741,6 +1774,9 @@ class MediaCleaner:
             return False
 
         if not self.check_mdblist_items(media_data, mdblist_items):
+            return False
+
+        if not self.check_imdb_items(media_data, imdb_items):
             return False
 
         if self.report is not None:
@@ -1854,6 +1890,33 @@ class MediaCleaner:
                 f"{media_data['title']} found in mdblist list {mdblist_items[media_id]['list']}, skipping"
             )
             return self._rejected(media_data, "exclude.mdblist", f"on list {mdblist_items[media_id]['list']}")
+
+        return True
+
+    def check_imdb_items(self, media_data, imdb_items):
+        if not imdb_items:
+            return True
+
+        imdb_id = media_data.get("imdbId")
+        if not imdb_id:
+            return True
+
+        # Match both raw and tt-prefixed forms
+        candidates = {str(imdb_id).strip()}
+        text = str(imdb_id).strip()
+        if text.startswith("tt"):
+            candidates.add(text)
+        elif text.isdigit():
+            candidates.add(f"tt{text}")
+
+        for key in candidates:
+            if key in imdb_items:
+                logger.debug(
+                    f"{media_data['title']} found in imdb list {imdb_items[key]['list']}, skipping"
+                )
+                return self._rejected(
+                    media_data, "exclude.imdb", f"on list {imdb_items[key]['list']}"
+                )
 
         return True
 

@@ -320,6 +320,25 @@ class MdblistExclusions(BaseModel):
     )
 
 
+class ImdbExclusions(BaseModel):
+    """IMDb list exclusions. No API key required; lists must be public."""
+
+    max_items_per_list: int = Field(
+        default=1000,
+        description="Maximum items to fetch from each IMDb list",
+    )
+    lists: list[str] = Field(
+        default_factory=list,
+        description="IMDb list URLs or list IDs (ls…) to exclude. Lists must be public",
+        json_schema_extra={
+            "example": [
+                "https://www.imdb.com/list/ls006405458/",
+                "ls006405458",
+            ]
+        },
+    )
+
+
 class JustWatchExclusions(BaseModel):
     """JustWatch streaming availability exclusions."""
 
@@ -541,6 +560,10 @@ class Exclusions(BaseModel):
     mdblist: Optional[MdblistExclusions] = Field(
         default=None,
         description="Mdblist list exclusions",
+    )
+    imdb: Optional[ImdbExclusions] = Field(
+        default=None,
+        description="IMDb list exclusions (public lists; no API key required)",
     )
     justwatch: Optional[JustWatchExclusions] = Field(
         default=None,

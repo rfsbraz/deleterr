@@ -60,7 +60,7 @@ Alert your users via Email, Discord, Slack, or Telegram about content that's exp
 
 ### Smart Exclusions
 
-Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, and more.
+Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, IMDb lists, and more.
 
 [Learn more about Exclusions](features/exclusions.md)
 

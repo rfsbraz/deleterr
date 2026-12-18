@@ -303,6 +303,7 @@ def test_process_library(
         mock_get_config_value.return_value,
         mock_get_config_value.return_value,  # preview_next defaults to max_actions_per_run
         mdblist_items={},
+        imdb_items={},
     )
     assert result == (5, [{"title": "Show"}], [])
 
@@ -362,7 +363,7 @@ def test_process_shows(mock_process_show, mock_process_library_rules, standard_c
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
     )
     mock_process_show.assert_called_once()
     saved_space, deleted_items, preview_candidates = result
@@ -403,7 +404,7 @@ def test_process_shows_with_delay(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
     )
     mock_process_show.assert_called_once()
     mock_sleep.assert_called_once_with(10)
@@ -447,7 +448,7 @@ def test_process_shows_max_actions(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
     )
     assert mock_process_show.call_count == 10
     # Returns 3-tuple (saved_space, deleted_items, preview_candidates) - preview is empty when preview_next=0 (default)
@@ -994,7 +995,7 @@ def test_process_movies(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, movies_library, radarr_instance.get_movies(), movie_activity, trakt_movies,
-        radarr_instance=radarr_instance, mdblist_items={}
+        radarr_instance=radarr_instance, mdblist_items={}, imdb_items={}
     )
     assert mock_process_movie.call_count == max_actions_per_run
     assert mock_sleep.call_count == max_actions_per_run
@@ -1573,6 +1574,7 @@ def test_is_movie_actionable(
     media_cleaner_instance.check_collections = MagicMock(return_value=collections)
     media_cleaner_instance.check_trakt_movies = MagicMock(return_value=trakt_movies)
     media_cleaner_instance.check_mdblist_items = MagicMock(return_value=True)
+    media_cleaner_instance.check_imdb_items = MagicMock(return_value=True)
     media_cleaner_instance.check_added_date = MagicMock(return_value=added_date)
     media_cleaner_instance.check_exclusions = MagicMock(return_value=exclusions)
 
@@ -1845,6 +1847,34 @@ def test_check_trakt_movies(media_data, trakt_movies, expected, media_cleaner):
 )
 def test_check_mdblist_items(media_data, mdblist_items, expected, media_cleaner):
     result = media_cleaner.check_mdblist_items(media_data, mdblist_items)
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    "media_data, imdb_items, expected",
+    [
+        (
+            {"title": "movie1", "imdbId": "tt0137523"},
+            {"tt0137523": {"imdb": {"id": "tt0137523"}, "list": "ls1"}},
+            False,
+        ),
+        (
+            {"title": "movie2", "imdbId": "0137523"},
+            {"tt0137523": {"imdb": {"id": "tt0137523"}, "list": "ls1"}},
+            False,
+        ),
+        (
+            {"title": "movie3", "imdbId": "tt9999999"},
+            {"tt0137523": {"imdb": {"id": "tt0137523"}, "list": "ls1"}},
+            True,
+        ),
+        ({"title": "movie4", "imdbId": "tt0137523"}, {}, True),
+        ({"title": "movie5"}, {"tt0137523": {"imdb": {}, "list": "ls1"}}, True),
+        ({"title": "movie6", "imdbId": "tt0137523"}, None, True),
+    ],
+)
+def test_check_imdb_items(media_data, imdb_items, expected, media_cleaner):
+    result = media_cleaner.check_imdb_items(media_data, imdb_items)
     assert result == expected
 
 
@@ -3122,6 +3152,7 @@ class TestGuardEmptyWatchActivity:
         media_cleaner.get_plex_library = MagicMock(return_value=plex_library)
         media_cleaner.get_trakt_items = MagicMock(return_value={})
         media_cleaner.get_mdblist_items = MagicMock(return_value={})
+        media_cleaner.get_imdb_items = MagicMock(return_value={})
         media_cleaner.get_movie_activity = MagicMock(return_value={})
         media_cleaner.get_show_activity = MagicMock(return_value={})
         media_cleaner.process_library_rules = MagicMock(return_value=iter([{"title": "x"}]))

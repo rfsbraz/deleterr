@@ -97,6 +97,30 @@ def test_process_radarr_mdblist_failure_skips_library(radarr_mock, sonarr_mock, 
 
 @patch("app.deleterr.DSonarr")
 @patch("app.modules.radarr.DRadarr")
+def test_process_radarr_imdb_failure_skips_library(radarr_mock, sonarr_mock, deleterr):
+    """An IMDb outage must skip the library (no deletions) instead of failing open."""
+    from app.modules.imdb import ImdbError
+
+    deleterr.radarr = {"Radarr1": MagicMock()}
+    deleterr.config.settings = {
+        "libraries": [{"radarr": "Radarr1"}],
+    }
+    deleterr.media_cleaner.process_library_movies = MagicMock(
+        side_effect=ImdbError("Failed to fetch IMDb list 'ls006405458'")
+    )
+    deleterr.run_result = MagicMock()
+    failed_before = deleterr.libraries_failed
+    processed_before = deleterr.libraries_processed
+
+    deleterr.process_radarr()
+
+    assert deleterr.libraries_failed == failed_before + 1
+    assert deleterr.libraries_processed == processed_before
+    deleterr.run_result.add_deleted.assert_not_called()
+
+
+@patch("app.deleterr.DSonarr")
+@patch("app.modules.radarr.DRadarr")
 def test_process_radarr_empty_watch_data_skips_library(radarr_mock, sonarr_mock, deleterr):
     """Unusable watch data must skip the library (no deletions) instead of crashing."""
     from app.media_cleaner import WatchDataError
