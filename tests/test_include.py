@@ -8,6 +8,7 @@ import pytest
 
 from app.config import Config
 from app.deleterr import Deleterr
+from app.inclusions import InclusionIndex
 from app.media_cleaner import MediaCleaner
 from app.modules.radarr import DRadarr
 from app.modules.sonarr import DSonarr
@@ -359,6 +360,16 @@ class TestExistingConfigsAreUnchanged:
         assert titles(films["would_delete"]) == ["Another Old", "Dusty Comedy", "Old Western"]
         plex_library.search.assert_not_called()
         arr.get_tags.assert_not_called()
+
+    @pytest.mark.parametrize("include", [None, {}, {"plex_labels": []}])
+    def test_no_include_rules_never_read_the_plex_item(self, include):
+        class BarePlexItem:
+            def __getattr__(self, name):
+                raise AssertionError(f"read {name}")
+
+        index = InclusionIndex(include, MagicMock())
+
+        assert index.match({"tags": [1]}, BarePlexItem()) is None
 
     def test_a_label_nobody_has_changes_nothing(self):
         library = movies_library(include={"plex_labels": ["nobody-has-this"]})

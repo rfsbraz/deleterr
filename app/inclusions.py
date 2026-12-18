@@ -63,6 +63,8 @@ class InclusionIndex:
 
     def match(self, media_data: dict, plex_item) -> Optional[Inclusion]:
         """The Inclusion that marks this title, or None. A Plex label wins over a Radarr or Sonarr tag."""
+        if not self:
+            return None
         if plex_item is not None and plex_item.ratingKey in self._by_rating_key:
             return self._by_rating_key[plex_item.ratingKey]
         tag_ids = set(media_data.get("tags") or ())
