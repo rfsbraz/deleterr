@@ -399,6 +399,49 @@
       "title": "ImdbExclusions",
       "type": "object"
     },
+    "Inclusions": {
+      "description": "Force-delete rules that mark media for deletion. Exclusions still win.",
+      "properties": {
+        "plex_labels": {
+          "default": [],
+          "description": "Plex labels that mark a title for deletion (case-insensitive)",
+          "example": [
+            "remove"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Plex Labels",
+          "type": "array"
+        },
+        "radarr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RadarrInclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Radarr tags that mark a movie for deletion (movies only)"
+        },
+        "sonarr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SonarrInclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sonarr tags that mark a show for deletion (TV shows only)"
+        }
+      },
+      "title": "Inclusions",
+      "type": "object"
+    },
     "JustWatchExclusions": {
       "description": "JustWatch streaming availability exclusions.",
       "properties": {
@@ -872,6 +915,18 @@
           "$ref": "#/$defs/Exclusions",
           "description": "Exclusion rules to protect media"
         },
+        "include": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Inclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Force-delete rules. Titles with a matching Plex label or Radarr/Sonarr tag become deletion candidates without last_watched_threshold, added_at_threshold, watch_status or apply_last_watch_threshold_to_collections, and come first. Exclusions still win"
+        },
         "leaving_soon": {
           "anyOf": [
             {
@@ -1163,6 +1218,25 @@
       "title": "RadarrExclusions",
       "type": "object"
     },
+    "RadarrInclusions": {
+      "description": "Radarr tags that mark movies for deletion. Only applies to movie libraries.",
+      "properties": {
+        "tags": {
+          "default": [],
+          "description": "Radarr tags that mark a movie for deletion (case-insensitive)",
+          "example": [
+            "remove"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        }
+      },
+      "title": "RadarrInclusions",
+      "type": "object"
+    },
     "RadarrInstance": {
       "description": "Radarr instance connection settings.",
       "properties": {
@@ -1438,6 +1512,25 @@
         }
       },
       "title": "SonarrExclusions",
+      "type": "object"
+    },
+    "SonarrInclusions": {
+      "description": "Sonarr tags that mark shows for deletion. Only applies to TV show libraries.",
+      "properties": {
+        "tags": {
+          "default": [],
+          "description": "Sonarr tags that mark a show for deletion (case-insensitive)",
+          "example": [
+            "remove"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        }
+      },
+      "title": "SonarrInclusions",
       "type": "object"
     },
     "SonarrInstance": {

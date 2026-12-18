@@ -669,6 +669,7 @@ class Config:
             self.validate_justwatch_exclusions(library)
             self.validate_radarr_exclusions(library)
             self.validate_sonarr_exclusions(library)
+            self.validate_inclusions(library)
             self.validate_seerr_exclusions(library)
             self.validate_leaving_soon(library)
 
@@ -893,6 +894,28 @@ class Config:
                         logger.warning(
                             f"Sonarr profile '{profile}' does not exist in instance '{connection['name']}'"
                         )
+
+        return True
+
+    def validate_inclusions(self, library):
+        include = library.get("include") or {}
+
+        for instance in ("radarr", "sonarr"):
+            if include.get(instance) and not library.get(instance):
+                self.log_and_exit(
+                    f"{instance.capitalize()} inclusions set for library '{library['name']}' "
+                    f"but no {instance} instance is set."
+                )
+
+        labels = (library.get("leaving_soon") or {}).get("labels")
+        if labels is not None:
+            leaving_soon_label = labels.get("name", "leaving-soon")
+            if any(str(label).lower() == str(leaving_soon_label).lower() for label in include.get("plex_labels") or []):
+                self.log_and_exit(
+                    f"include.plex_labels in library '{library['name']}' lists '{leaving_soon_label}', "
+                    "the label Leaving Soon puts on the titles it tags. Every tagged title would be "
+                    "force-included and could not be saved by watching it. Use a different label."
+                )
 
         return True
 

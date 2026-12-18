@@ -53,6 +53,7 @@ LIBRARY_RULES = (
     "validate_sort_configuration",
     "validate_settings_for_instance",
     "validate_justwatch_exclusions",
+    "validate_inclusions",
     "validate_seerr_exclusions",
     "validate_leaving_soon",
 )
@@ -303,6 +304,7 @@ RULE_FIELDS = {
     "validate_sort_configuration": [("sort field", "sort.field"), ("sort order", "sort.order")],
     "validate_settings_for_instance": [("", "{q}")],
     "validate_justwatch_exclusions": [("mutually exclusive", "exclude.justwatch"), ("'country'", "exclude.justwatch.country"), ("must be a list", "exclude.justwatch.{q}")],
+    "validate_inclusions": [("Radarr inclusions", "include.radarr"), ("Sonarr inclusions", "include.sonarr"), ("", "include.plex_labels")],
     "validate_seerr_exclusions": [
         ("require a global", "exclude.seerr"), ("Invalid Seerr exclusion mode", "exclude.seerr.mode"),
         ("Invalid Seerr request_status", "exclude.seerr.request_status"), ("must be", "exclude.seerr.{q}"),
