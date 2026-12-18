@@ -209,6 +209,21 @@ def test_radarr_connection(connection, config=None):
         return False
 
 
+def _list_of_strings(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _leaving_soon_label(rule):
+    """The label a rule's Leaving Soon applies, or None when it applies none."""
+    leaving_soon = rule.get("leaving_soon")
+    if not isinstance(leaving_soon, dict):
+        return None
+    labels = leaving_soon.get("labels")
+    if not isinstance(labels, dict):
+        return None
+    return labels.get("name", "leaving-soon")
+
+
 class Config:
     # Retry policy for transient connection errors during validation. After a
     # host reboot the dependencies can take several minutes to come up, so keep
@@ -898,26 +913,75 @@ class Config:
         return True
 
     def validate_inclusions(self, library):
-        include = library.get("include") or {}
+        include = library.get("include")
+        if include is None:
+            return True
+        name = library.get("name")
+        if not isinstance(include, dict):
+            self.log_and_exit(
+                f"include in library '{name}' must be a mapping of rules, or left out"
+            )
+
+        labels = include.get("plex_labels")
+        if labels is not None and not _list_of_strings(labels):
+            self.log_and_exit(
+                f"include.plex_labels in library '{name}' must be a list of labels"
+            )
 
         for instance in ("radarr", "sonarr"):
-            if include.get(instance) and not library.get(instance):
+            section = include.get(instance)
+            if section is None:
+                continue
+            if not isinstance(section, dict):
                 self.log_and_exit(
-                    f"{instance.capitalize()} inclusions set for library '{library['name']}' "
+                    f"include.{instance} in library '{name}' must be a mapping"
+                )
+            if section and not library.get(instance):
+                self.log_and_exit(
+                    f"{instance.capitalize()} inclusions set for library '{name}' "
                     f"but no {instance} instance is set."
                 )
-
-        labels = (library.get("leaving_soon") or {}).get("labels")
-        if labels is not None:
-            leaving_soon_label = labels.get("name", "leaving-soon")
-            if any(str(label).lower() == str(leaving_soon_label).lower() for label in include.get("plex_labels") or []):
+            tags = section.get("tags")
+            if tags is not None and not _list_of_strings(tags):
                 self.log_and_exit(
-                    f"include.plex_labels in library '{library['name']}' lists '{leaving_soon_label}', "
+                    f"include.{instance}.tags in library '{name}' must be a list of tags"
+                )
+
+        if _list_of_strings(labels):
+            self._reject_leaving_soon_labels(library, labels)
+        return True
+
+    def _reject_leaving_soon_labels(self, library, labels):
+        """A force-delete label must not be a Leaving Soon label of this Plex library.
+
+        Any rule for the library counts. A sibling tags the same Plex titles, so
+        including its label would delete them during the sibling's warning period.
+        """
+        wanted = {label.lower() for label in labels}
+        own_name = library.get("name")
+        own_key = own_name.lower().strip() if isinstance(own_name, str) else None
+        for rule in self.settings.get("libraries") or []:
+            if not isinstance(rule, dict) or own_key is None:
+                continue
+            rule_name = rule.get("name")
+            if not isinstance(rule_name, str) or rule_name.lower().strip() != own_key:
+                continue
+            configured = _leaving_soon_label(rule)
+            if configured is None or str(configured).lower() not in wanted:
+                continue
+            if rule is library:
+                self.log_and_exit(
+                    f"include.plex_labels in library '{own_name}' lists '{configured}', "
                     "the label Leaving Soon puts on the titles it tags. Every tagged title would be "
                     "force-included and could not be saved by watching it. Use a different label."
                 )
-
-        return True
+            other = rule.get("id") or rule_name
+            self.log_and_exit(
+                f"include.plex_labels in library '{own_name}' lists '{configured}', "
+                f"the label Leaving Soon on the '{other}' rule puts on the titles it tags "
+                "in this Plex library. Those titles would be force-included before their "
+                "warning period ends. Use a different label."
+            )
 
     def validate_leaving_soon(self, library):
         """Validate leaving_soon configuration for a library."""

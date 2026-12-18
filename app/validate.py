@@ -304,7 +304,17 @@ RULE_FIELDS = {
     "validate_sort_configuration": [("sort field", "sort.field"), ("sort order", "sort.order")],
     "validate_settings_for_instance": [("", "{q}")],
     "validate_justwatch_exclusions": [("mutually exclusive", "exclude.justwatch"), ("'country'", "exclude.justwatch.country"), ("must be a list", "exclude.justwatch.{q}")],
-    "validate_inclusions": [("Radarr inclusions", "include.radarr"), ("Sonarr inclusions", "include.sonarr"), ("", "include.plex_labels")],
+    "validate_inclusions": [
+        ("include.radarr.tags", "include.radarr.tags"),
+        ("include.sonarr.tags", "include.sonarr.tags"),
+        ("Radarr inclusions", "include.radarr"),
+        ("Sonarr inclusions", "include.sonarr"),
+        ("include.radarr", "include.radarr"),
+        ("include.sonarr", "include.sonarr"),
+        ("include.plex_labels", "include.plex_labels"),
+        ("mapping of rules", "include"),
+        ("", "include.plex_labels"),
+    ],
     "validate_seerr_exclusions": [
         ("require a global", "exclude.seerr"), ("Invalid Seerr exclusion mode", "exclude.seerr.mode"),
         ("Invalid Seerr request_status", "exclude.seerr.request_status"), ("must be", "exclude.seerr.{q}"),

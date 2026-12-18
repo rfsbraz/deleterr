@@ -25,9 +25,9 @@ libraries:
 | `include.radarr.tags` | array[string] | `[]` | Radarr tags that mark a movie for deletion. Movie libraries only |
 | `include.sonarr.tags` | array[string] | `[]` | Sonarr tags that mark a show for deletion. TV show libraries only |
 
-Labels and tags match without case. One matching label or tag is enough.
+Labels and tags match without case. One matching label or tag is enough. Write each of them as a list. Startup stops if `include`, `include.radarr` or `include.sonarr` is not a mapping, or if a label or tag setting is a single value, because a single value would be read one character at a time.
 
-To mark a title, add the label to it in Plex, or add the tag to it in Radarr or Sonarr. The next run picks it up. A library without `include`, or with an empty `include`, works as before.
+To mark a title, add the label to it in Plex, or add the tag to it in Radarr or Sonarr. The next run picks it up. A library without `include`, or with an empty `include`, works as before. A configured tag that does not exist on the instance is logged and marks nothing. `deleterr --inventory` reports `include` tags that are missing, the same way it reports `exclude` tags.
 
 ## Rules a marked title skips
 
@@ -52,7 +52,7 @@ A marked title goes through [Leaving Soon](leaving-soon.md) like any other candi
 
 To save a marked title, remove its label or tag before that run. The run then checks the title without the mark, so the watch and age rules decide. Watching a marked title does not save it, because the mark skips `last_watched_threshold`.
 
-`include.plex_labels` cannot list the label that Leaving Soon puts on the titles it tags. That label is `leaving_soon.labels.name`, `leaving-soon` by default. Startup stops with an error, because every tagged title would be marked and watching it could not save it.
+`include.plex_labels` cannot list a label that Leaving Soon puts on titles in the same Plex library, from this rule or from any other rule for that library. That label is `leaving_soon.labels.name`, `leaving-soon` by default. Startup stops with an error. Otherwise every title that rule tags would be marked, and an immediate-deletion rule would delete them during the other rule's warning period.
 
 ## Dry runs and reports
 

@@ -371,6 +371,40 @@ class TestExistingConfigsAreUnchanged:
 
         assert index.match({"tags": [1]}, BarePlexItem()) is None
 
+    def test_a_scalar_label_is_not_searched_one_character_at_a_time(self):
+        plex_library = MagicMock()
+
+        assert not InclusionIndex({"plex_labels": "remove"}, plex_library)
+
+        plex_library.search.assert_not_called()
+
+    def test_a_scalar_tag_is_not_matched_as_its_characters(self):
+        instance = MagicMock()
+        instance.get_tags.return_value = [{"id": 1, "label": "r"}]
+
+        index = InclusionIndex({"radarr": {"tags": "remove"}}, MagicMock(), radarr_instance=instance)
+
+        assert index.match({"tags": [1]}, MagicMock(ratingKey=9)) is None
+
+    def test_a_missing_radarr_tag_is_logged_and_marks_nothing(self, caplog):
+        catalogue = [film(1, "Recent Drama", watched=10, tags=[REMOVE])]
+
+        with caplog.at_level(logging.WARNING, logger="deleterr"):
+            films, _, _ = run(movies_library(include={"radarr": {"tags": ["remvoe"]}}), catalogue)
+
+        assert titles(films["would_delete"]) == []
+        assert "Radarr has no tag 'remvoe'" in caplog.text
+
+    def test_a_missing_sonarr_tag_is_logged(self, caplog):
+        library = {"name": "Series", "sonarr": "Sonarr Test", "action_mode": "delete",
+                   "last_watched_threshold": 180, "include": {"sonarr": {"tags": ["remvoe"]}}}
+
+        with caplog.at_level(logging.WARNING, logger="deleterr"):
+            films, _, _ = run(library, [film(1, "Recent Show", watched=10, tags=[REMOVE])])
+
+        assert titles(films["would_delete"]) == []
+        assert "Sonarr has no tag 'remvoe'" in caplog.text
+
     def test_a_label_nobody_has_changes_nothing(self):
         library = movies_library(include={"plex_labels": ["nobody-has-this"]})
 
@@ -426,6 +460,64 @@ class TestConfigValidation:
                                  include={"plex_labels": ["leaving-soon"]})
 
         assert Config(settings_with(library)).validate_libraries()
+
+    @pytest.mark.parametrize("include, path", [
+        ("remove", "libraries[0].include"),
+        ({"plex_labels": "remove"}, "libraries[0].include.plex_labels"),
+        ({"plex_labels": ["remove", 1]}, "libraries[0].include.plex_labels"),
+        ({"radarr": "remove"}, "libraries[0].include.radarr"),
+        ({"radarr": {"tags": "remove"}}, "libraries[0].include.radarr.tags"),
+    ])
+    def test_a_scalar_include_value_is_rejected(self, include, path, exits):
+        library = movies_library(include=include)
+
+        with pytest.raises(SystemExit):
+            Config(settings_with(library)).validate_libraries()
+
+        assert [issue.path for issue in check_rules(settings_with(library))] == [path]
+
+    def test_a_scalar_sonarr_tag_is_rejected(self, exits):
+        library = {"name": "Series", "sonarr": "Sonarr Test", "action_mode": "delete",
+                   "include": {"sonarr": {"tags": "remove"}}}
+
+        with pytest.raises(SystemExit):
+            Config(settings_with(library)).validate_libraries()
+
+        assert [issue.path for issue in check_rules(settings_with(library))] == ["libraries[0].include.sonarr.tags"]
+
+    def test_a_sibling_leaving_soon_label_cannot_force_delete(self, exits):
+        settings = settings_with(movies_library(include={"plex_labels": ["going-away"]}))
+        settings["libraries"].append({
+            "name": "Films", "id": "weekly", "radarr": "Radarr Test", "action_mode": "delete",
+            "leaving_soon": {"labels": {"name": "going-away"}},
+        })
+
+        with pytest.raises(SystemExit):
+            Config(settings).validate_libraries()
+
+        issues = check_rules(settings)
+        assert [(issue.path, "weekly" in issue.message) for issue in issues] == [
+            ("libraries[0].include.plex_labels", True),
+        ]
+
+    def test_a_sibling_label_matches_the_plex_library_without_case_or_spaces(self, exits):
+        settings = settings_with(movies_library(include={"plex_labels": ["Going-Away"]}))
+        settings["libraries"].append({
+            "name": " films ", "radarr": "Radarr Test", "action_mode": "delete",
+            "leaving_soon": {"labels": {"name": "going-away"}},
+        })
+
+        with pytest.raises(SystemExit):
+            Config(settings).validate_libraries()
+
+    def test_a_leaving_soon_label_on_another_plex_library_is_allowed(self, exits):
+        settings = settings_with(movies_library(include={"plex_labels": ["going-away"]}))
+        settings["libraries"].append({
+            "name": "Shows", "sonarr": "Sonarr Test", "action_mode": "delete",
+            "leaving_soon": {"labels": {"name": "going-away"}},
+        })
+
+        assert Config(settings).validate_libraries()
 
     def test_an_unknown_include_key_is_reported(self):
         settings = settings_with(movies_library(include={"plex_label": ["remove"], "radarr": {"tag": ["remove"]}}))

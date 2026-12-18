@@ -57,7 +57,7 @@ Before the first command, run `<command> --help` on the exact install and stop i
 - `watch_status` cannot be combined with `apply_last_watch_threshold_to_collections`.
 - `keep_collections_together` is for Radarr libraries only.
 - A library without any watch or age condition qualifies every title that is not excluded. Confirm that is intended.
-- A title with an `include` label or tag skips the watch and age conditions and goes first, and its `matched` reason is the `include.*` rule. Exclusions still keep it. `include.plex_labels` cannot list the Leaving Soon label.
+- A title with an `include` label or tag skips the watch and age conditions and goes first, and its `matched` reason is the `include.*` rule. Exclusions still keep it. Write labels and tags as lists. `include.plex_labels` cannot list a Leaving Soon label used by any rule for the same Plex library. `--inventory` reports an `include` tag that does not exist.
 - Tag names are matched without case, quality profile names exactly.
 
 ## Resources

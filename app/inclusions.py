@@ -37,14 +37,15 @@ class InclusionIndex:
     """
 
     def __init__(self, include, plex_library, radarr_instance=None, sonarr_instance=None):
-        include = include or {}
+        include = include if isinstance(include, dict) else {}
         self._by_rating_key = {}
-        for label in include.get("plex_labels") or []:
+        for label in _strings(include.get("plex_labels")):
             for item in _labelled(plex_library, label):
                 self._by_rating_key.setdefault(item.ratingKey, Inclusion("include.plex_labels", label))
         self._by_tag_id = {}
         for name, instance in (("radarr", radarr_instance), ("sonarr", sonarr_instance)):
-            tags = (include.get(name) or {}).get("tags") or []
+            section = include.get(name)
+            tags = _strings(section.get("tags")) if isinstance(section, dict) else []
             if instance is not None and tags:
                 self._by_tag_id.update(_tag_ids(name, instance, tags))
 
@@ -96,6 +97,20 @@ def _tag_ids(name, instance, tags):
     found = {}
     for tag in tags:
         tag_id = known.get(str(tag).lower())
-        if tag_id is not None:
-            found.setdefault(tag_id, Inclusion(f"include.{name}.tags", tag))
+        if tag_id is None:
+            logger.warning(
+                f"{name.capitalize()} has no tag '{tag}', so include.{name}.tags marks nothing with it this run."
+            )
+            continue
+        found.setdefault(tag_id, Inclusion(f"include.{name}.tags", tag))
     return found
+
+
+def _strings(value):
+    """A list of labels or tags. Anything else, including a bare string, marks nothing.
+
+    A bare string would otherwise be read one character at a time.
+    """
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return []
