@@ -821,9 +821,12 @@ class Deleterr:
                         self.media_cleaner._update_seerr_status(library, media_item, "movie")
                     else:
                         if not self.media_cleaner.delete_series(media_instance, media_item):
-                            # Deletion was skipped (e.g. an episode file is in use).
-                            # Keep the item in the leaving_soon state so it is
-                            # retried on the next run.
+                            # Skipped (for example an episode file is in use).
+                            # Stay on death row and retry next run, same as a
+                            # raised error. A grouped title holds the rest back.
+                            if group:
+                                failed_groups.add(group)
+                            retry_items.append(media_item)
                             continue
                         self.media_cleaner._update_seerr_status(library, media_item, "tv")
                 except Exception as e:
@@ -888,11 +891,17 @@ class Deleterr:
             if str(plex_key) in sibling_owned_keys
         }
 
+        # A failed or skipped delete stays tagged with its original date.
+        # With a duration the next batch is held, so the title has to be written
+        # back here or the collection update drops it until a later run.
+        # keep_collections_together needs the same list so the rest of the
+        # collection stays tagged.
+        if duration_str or library.get("keep_collections_together"):
+            waiting_media_items = waiting_media_items + retry_items
+
         # A collection that is only partly eligible or tagged is held as a whole: its
         # eligible members stay on death row and its untagged members join them.
         if library.get("keep_collections_together"):
-            # Members whose delete failed or was skipped stay tagged, with their dates, to be retried.
-            waiting_media_items = waiting_media_items + retry_items
             held_groups = {m.get(COLLECTION_GROUP_KEY) for m in waiting_media_items + held_media}
             held_groups.discard(None)
             # A group with a sibling-owned member cannot be completed by this rule.
