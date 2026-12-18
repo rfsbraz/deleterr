@@ -20,6 +20,7 @@ from app.schema import ImdbExclusions
         ("https://www.imdb.com/list/ls006405458/", "ls006405458"),
         ("https://imdb.com/list/ls006405458", "ls006405458"),
         ("http://www.imdb.com/list/ls000000001/?ref_=ttls_li_i", "ls000000001"),
+        ("https://www.imdb.com/list/ls006405458/#fragment", "ls006405458"),
         ("ls006405458", "ls006405458"),
         ("LS006405458", "ls006405458"),
         ("https://www.imdb.com/title/tt0137523/", None),
@@ -27,6 +28,10 @@ from app.schema import ImdbExclusions
         # Unanchored ls\d+ must not match non-IMDb URLs or suffix junk.
         ("https://trakt.tv/users/foo/lists/specials2024", None),
         ("ls006405458extra", None),
+        ("https://www.imdb.com/list/ls006405458extra", None),
+        ("https://evil.example/?next=https://www.imdb.com/list/ls006405458/", None),
+        ("https://notimdb.com/list/ls006405458/", None),
+        ("prefix https://www.imdb.com/list/ls006405458/", None),
         ("not-a-list", None),
         ("", None),
         (None, None),
@@ -434,8 +439,8 @@ def test_fetch_malformed_edge_title_id_raises(mock_hash, mock_post):
 
 @patch("app.modules.imdb.requests.post")
 @patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
-def test_fetch_repeated_page_without_new_ids_raises(mock_hash, mock_post):
-    """A nonempty page that adds no new unique ids must fail closed."""
+def test_fetch_repeated_page_same_cursor_raises(mock_hash, mock_post):
+    """Repeating the same endCursor must fail closed (stuck pagination)."""
     imdb = Imdb()
     page = _graphql_page(
         [f"tt{i:07d}" for i in range(100)],
@@ -449,8 +454,46 @@ def test_fetch_repeated_page_without_new_ids_raises(mock_hash, mock_post):
     second.json.return_value = page
     mock_post.side_effect = [first, second]
 
-    with pytest.raises(ImdbError, match="pagination stuck"):
+    with pytest.raises(ImdbError, match="repeated endCursor"):
         imdb._fetch_list_items("ls006405458", 200)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_duplicate_only_continuing_page_with_new_cursor_ok(mock_hash, mock_post):
+    """hasNextPage true with only already-seen titles must not fail by itself.
+
+    Stuck pagination is detected via repeated cursors, not duplicate titles.
+    """
+    imdb = Imdb()
+    first = MagicMock(status_code=200)
+    first.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=True,
+        end_cursor="cursor-1",
+        total=4,
+    )
+    # Legitimate duplicate page with a new cursor, then a completing page.
+    second = MagicMock(status_code=200)
+    second.json.return_value = _graphql_page(
+        ["tt0000001"],
+        has_next=True,
+        end_cursor="cursor-2",
+        total=4,
+    )
+    third = MagicMock(status_code=200)
+    third.json.return_value = _graphql_page(
+        ["tt0000003"],
+        has_next=False,
+        end_cursor="cursor-3",
+        total=4,
+    )
+    mock_post.side_effect = [first, second, third]
+
+    result = imdb._fetch_list_items("ls006405458", 100)
+
+    assert result == ["tt0000001", "tt0000002", "tt0000003"]
+    assert mock_post.call_count == 3
 
 
 @patch("app.modules.imdb.requests.post")
@@ -661,6 +704,53 @@ def test_fetch_repeated_end_cursor_raises(mock_hash, mock_post):
 
     with pytest.raises(ImdbError, match="repeated endCursor"):
         imdb._fetch_list_items("ls006405458", 500)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_repeated_cursor_on_terminal_page_raises(mock_hash, mock_post):
+    """A terminal page that reuses an earlier endCursor must fail closed."""
+    imdb = Imdb()
+    first = MagicMock(status_code=200)
+    first.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=True,
+        end_cursor="cursor-a",
+        total=4,
+    )
+    second = MagicMock(status_code=200)
+    second.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000002"],
+        has_next=False,
+        end_cursor="cursor-a",
+        total=4,
+    )
+    mock_post.side_effect = [first, second]
+
+    with pytest.raises(ImdbError, match="repeated endCursor"):
+        imdb._fetch_list_items("ls006405458", 100)
+
+
+@patch("app.modules.imdb.requests.post")
+@patch.object(Imdb, "_load_list_hash", return_value=FALLBACK_LIST_HASH)
+def test_fetch_terminal_page_below_full_total_raises_despite_cap(mock_hash, mock_post):
+    """Edge count must be compared to the full total, not min(total, cap).
+
+    With cap=2, two duplicate edges reach min(total=3, cap=2) but leave an
+    entry missing and unique titles below the cap.
+    """
+    imdb = Imdb()
+    response = MagicMock(status_code=200)
+    response.json.return_value = _graphql_page(
+        ["tt0000001", "tt0000001"],
+        has_next=False,
+        end_cursor=None,
+        total=3,
+    )
+    mock_post.return_value = response
+
+    with pytest.raises(ImdbError, match="incomplete"):
+        imdb._fetch_list_items("ls006405458", 2)
 
 
 def test_process_imdb_item_list_indexes_by_imdb_id():

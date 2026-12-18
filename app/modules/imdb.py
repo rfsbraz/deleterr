@@ -7,6 +7,7 @@ IMDb rotates hashes, with a known-good fallback if that fetch fails.
 """
 
 import re
+from urllib.parse import urlparse
 
 import requests
 
@@ -26,12 +27,10 @@ REQUEST_TIMEOUT = 30
 # Hard ceiling so a broken hasNextPage=true loop cannot run forever.
 MAX_PAGES = 10_000
 
-# Bare list id, or an imdb.com URL whose path is /list/ls….
+# Bare list id, or an imdb.com URL whose path is exactly /list/ls….
 _BARE_LIST_ID = re.compile(r"^ls\d+$", re.IGNORECASE)
-_IMDB_LIST_URL = re.compile(
-    r"(?:https?://)?(?:www\.)?imdb\.com/list/(ls\d+)/?",
-    re.IGNORECASE,
-)
+_IMDB_LIST_PATH = re.compile(r"^/list/(ls\d+)/?$", re.IGNORECASE)
+_IMDB_LIST_HOSTS = frozenset({"imdb.com", "www.imdb.com"})
 _TITLE_ID = re.compile(r"(tt)?\d+")
 
 
@@ -147,29 +146,30 @@ class Imdb:
                     for imdb_id in unique_page_ids
                     if imdb_id not in seen_ids
                 ]
+                # Duplicate titles across pages are allowed (real lists include
+                # them). Stuck pagination is detected via repeated endCursor.
+                all_ids.extend(new_ids)
+                seen_ids.update(new_ids)
+
                 has_next = page_info["hasNextPage"]
                 end_cursor = page_info.get("endCursor")
 
-                # A terminal page that only repeats earlier titles is valid
-                # (real lists include duplicates). The same on a continuing
-                # page means pagination is stuck.
-                if unique_page_ids and not new_ids and has_next:
-                    raise ImdbError(
-                        f"IMDb list '{list_id}' pagination stuck: "
-                        f"page returned {len(page_ids)} title ids but none were new"
-                    )
-                all_ids.extend(new_ids)
-                seen_ids.update(new_ids)
+                # Reject a repeated nonempty cursor on every path, including
+                # the terminal page (hasNextPage false).
+                if end_cursor:
+                    if end_cursor in seen_cursors:
+                        raise ImdbError(
+                            f"IMDb list '{list_id}' pagination stuck: "
+                            f"repeated endCursor {end_cursor!r}"
+                        )
+                    seen_cursors.add(end_cursor)
 
                 if len(all_ids) >= max_items_per_list:
                     break
                 if not has_next:
-                    # Terminal page: total counts list entries (including
-                    # duplicate titles), so compare edge count — not unique
-                    # ids — against min(total, max_items_per_list).
-                    if total is not None and fetched_edges < min(
-                        total, max_items_per_list
-                    ):
+                    # Terminal page: compare edge count to the full reported
+                    # total. Reaching the unique-title cap already exited above.
+                    if total is not None and fetched_edges < total:
                         raise ImdbError(
                             f"IMDb list '{list_id}' incomplete: "
                             f"fetched {fetched_edges} of {total} list entries "
@@ -187,12 +187,6 @@ class Imdb:
                         f"missing before reaching max_items_per_list "
                         f"({len(all_ids)} of {max_items_per_list})"
                     )
-                if end_cursor in seen_cursors:
-                    raise ImdbError(
-                        f"IMDb list '{list_id}' pagination stuck: "
-                        f"repeated endCursor {end_cursor!r}"
-                    )
-                seen_cursors.add(end_cursor)
 
                 after = end_cursor
                 logger.debug(
@@ -387,20 +381,29 @@ def extract_list_id(value):
 
     Accepts only:
       - a bare id matching ``^ls\\d+$`` (case-insensitive)
-      - an imdb.com URL whose path contains ``/list/ls…``
+      - an http(s) URL whose host is ``imdb.com`` or ``www.imdb.com`` and
+        whose path is exactly ``/list/ls…`` (optional trailing slash).
+        Query strings and fragments that IMDb URLs normally carry are fine.
 
-    Other URLs that happen to contain ``ls`` + digits (for example a Trakt
-    list named ``specials2024``) are rejected.
+    Rejects path suffixes (``…/ls006405458extra``), embedded URLs, lookalike
+    hosts, and prefixed junk before a real IMDb URL.
     """
     if value is None:
         return None
     text = str(value).strip()
     if _BARE_LIST_ID.fullmatch(text):
         return text.lower()
-    match = _IMDB_LIST_URL.search(text)
-    if match:
-        return match.group(1).lower()
-    return None
+
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in _IMDB_LIST_HOSTS:
+        return None
+    match = _IMDB_LIST_PATH.fullmatch(parsed.path or "")
+    if not match:
+        return None
+    return match.group(1).lower()
 
 
 def _process_imdb_item_list(items, list_items, source):
