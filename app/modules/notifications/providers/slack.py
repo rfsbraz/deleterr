@@ -151,7 +151,6 @@ class SlackProvider(BaseNotificationProvider):
 
     def _build_summary_block(self, result: RunResult) -> dict:
         """Build the summary section block."""
-        deleted_count = len(result.deleted_items)
         freed_size = self.format_size(result.total_freed_bytes)
 
         movies_count = len(result.deleted_movies)

@@ -611,7 +611,10 @@ class LibraryConfig(BaseModel):
     )
     allow_empty_watch_history: bool = Field(
         default=False,
-        description="Allow watch-based rules to run when the library has zero watch history. Off by default: empty history makes everything look unwatched, so the library is skipped to avoid mass deletion",
+        description=(
+            "Allow watch-based rules to run when the library has zero watch history. Off by default: empty "
+            "history makes everything look unwatched, so the library is skipped to avoid mass deletion"
+        ),
     )
     apply_last_watch_threshold_to_collections: bool = Field(
         default=False,
@@ -619,7 +622,11 @@ class LibraryConfig(BaseModel):
     )
     keep_collections_together: bool = Field(
         default=False,
-        description="Treat each Plex collection as one unit. A movie in a collection is only deleted when every movie in that collection qualifies, and then they are all deleted together. Any excluded or protected member keeps the whole collection. Radarr only",
+        description=(
+            "Treat each Plex collection as one unit. A movie in a collection is only deleted when every movie "
+            "in that collection qualifies, and then they are all deleted together. Any excluded or protected "
+            "member keeps the whole collection. Radarr only"
+        ),
     )
     add_list_exclusion_on_delete: bool = Field(
         default=False,

@@ -150,7 +150,6 @@ class EmailProvider(BaseNotificationProvider):
         """Send email with HTML and plain text content."""
         from_address = self.config.get("from_address")
         to_addresses = self.config.get("to_addresses", [])
-        timeout = self.config.get("timeout", 30)
 
         if not to_addresses:
             logger.warning("No email recipients configured")
