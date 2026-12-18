@@ -3,9 +3,14 @@
 import io
 import json
 import logging
+import os
 import re
+import stat
+import struct
+import subprocess
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,9 +19,44 @@ from app import deleterr, logger as app_logger
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
 from app.modules.plex import PlexMediaServer
-from app.report import DryRunReport
+from app.report import DryRunReport, ReportTarget, prepare_target, target_problem
 
 NOW = datetime.now()
+
+
+def _needs_passwordless_sudo():
+    """True when these permission tests can set up another user's files."""
+    if os.geteuid() == 0:
+        return False
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def _acl_bytes(nobody, group, other):
+    """POSIX access ACL. nobody=None omits that named user."""
+    undefined = 0xFFFFFFFF
+    entries = [(0x01, 0o6, undefined)]
+    if nobody is not None:
+        entries.append((0x02, nobody, 65534))
+    entries.extend([
+        (0x04, group, undefined),
+        (0x10, group, undefined),
+        (0x20, other, undefined),
+    ])
+    buf = struct.pack("<I", 2)
+    for tag, perm, eid in entries:
+        buf += struct.pack("<HHI", tag, perm, eid)
+    return buf
+
+
+def _set_posix_acl(path, name, value):
+    try:
+        os.setxattr(path, name, value)
+    except OSError:
+        return False
+    return True
 
 # ratingKey: (title, genres, labels, added days ago, last watched days ago or None)
 FILMS = {
@@ -680,6 +720,216 @@ class TestCommand:
 
         assert json.loads((cli.tmp / "r.json").read_text())["failed_libraries"] == [{"name": "Films", "message": "boom"}]
 
+    def test_swap_to_the_config_during_preparation_is_refused(self, cli, monkeypatch, capsys):
+        import app.report as report_mod
+
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = cli.tmp / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        real_problem = report_mod.target_problem
+
+        def swap_after_check(path, config_path):
+            problem = real_problem(path, config_path)
+            target.unlink()
+            target.symlink_to(config)
+            return problem
+
+        monkeypatch.setattr(report_mod, "target_problem", swap_after_check)
+
+        assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+
+        assert "config" in capsys.readouterr().err
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        deleterr.Deleterr.assert_not_called()
+
+    def test_parent_swap_to_the_config_folder_during_preparation_is_refused(self, cli, monkeypatch, capsys):
+        import app.report as report_mod
+
+        config_dir = cli.tmp / "config"
+        config_dir.mkdir()
+        config = config_dir / "settings.yaml"
+        config.write_text("keep: me\n", encoding="utf-8")
+        outdir = cli.tmp / "outdir"
+        outdir.mkdir()
+        target = outdir / "report.json"
+        real_problem = report_mod.target_problem
+
+        def swap_parent_after_check(path, config_path):
+            problem = real_problem(path, config_path)
+            real_outdir = cli.tmp / "outdir_real"
+            outdir.rename(real_outdir)
+            outdir.symlink_to(config_dir)
+            return problem
+
+        monkeypatch.setattr(report_mod, "target_problem", swap_parent_after_check)
+
+        assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+
+        assert "--report-json" in capsys.readouterr().err
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not (config_dir / "report.json").exists()
+        deleterr.Deleterr.assert_not_called()
+
+    def test_a_writable_report_in_a_read_only_folder_fails_before_the_scan(self, cli, capsys):
+        folder = cli.tmp / "locked"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o666)
+        folder.chmod(0o555)
+        try:
+            assert cli("--dry-run", "--report-json", str(target)) == 2
+            assert "cannot be written" in capsys.readouterr().err
+            assert target.read_text(encoding="utf-8") == "old report\n"
+            deleterr.Deleterr.assert_not_called()
+            deleterr.load_config.assert_not_called()
+        finally:
+            folder.chmod(0o755)
+
+    def test_a_report_in_a_writable_unreadable_folder_is_accepted(self, cli):
+        folder = cli.tmp / "writeonly"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        folder.chmod(0o333)
+        try:
+            assert cli("--dry-run", "--report-json", str(target)) == 0
+            assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        finally:
+            folder.chmod(0o755)
+
+    def test_replacing_a_report_keeps_its_group(self, cli):
+        other_groups = [g for g in os.getgroups() if g != os.getegid()]
+        if not other_groups:
+            pytest.skip("need a supplementary group to own the report")
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        os.chown(target, -1, other_groups[0])
+        before = target.stat()
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        after = target.stat()
+        assert after.st_uid == before.st_uid
+        assert after.st_gid == before.st_gid
+        assert after.st_gid != os.getegid()
+        assert stat.S_IMODE(after.st_mode) == 0o640
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_a_report_whose_group_cannot_be_restored_fails_before_the_scan(self, cli, monkeypatch):
+        other_groups = [g for g in os.getgroups() if g != os.getegid()]
+        if not other_groups:
+            pytest.skip("need a supplementary group to own the report")
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        os.chown(target, -1, other_groups[0])
+
+        def refuse_owner(fd, uid, gid):
+            raise OSError(1, "Operation not permitted")
+
+        monkeypatch.setattr("app.report.os.fchown", refuse_owner)
+
+        assert cli("--dry-run", "--report-json", str(target)) == 2
+        assert target.read_text(encoding="utf-8") == "old report\n"
+        assert target.stat().st_gid == other_groups[0]
+
+    def test_replacing_a_report_keeps_its_access_acl(self, cli):
+        folder = cli.tmp / "acl"
+        folder.mkdir()
+        target = folder / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(folder, "system.posix_acl_default", _acl_bytes(nobody=0o4, group=0o5, other=0o5)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        before = os.getxattr(target, "system.posix_acl_access")
+
+        assert cli("--dry-run", "--report-json", str(target)) == 0
+
+        assert os.getxattr(target, "system.posix_acl_access") == before
+        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_a_report_acl_that_cannot_be_restored_leaves_the_old_file(self, cli, monkeypatch):
+        import app.report as report_mod
+
+        target = cli.tmp / "r.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+
+        def refuse_acl(*_args, **_kwargs):
+            raise OSError(1, "Operation not permitted")
+
+        monkeypatch.setattr(report_mod.os, "setxattr", refuse_acl)
+
+        with pytest.raises(OSError):
+            cli("--dry-run", "--report-json", str(target))
+
+        assert target.read_text(encoding="utf-8") == "old report\n"
+
+    @pytest.mark.skipif(not _needs_passwordless_sudo(),
+                        reason="needs an unprivileged user and passwordless sudo")
+    def test_a_report_under_a_searchable_unreadable_folder_is_accepted(self, cli, tmp_path):
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        locked = tmp_path / "locked"
+        out = locked / "out"
+        subprocess.run(["sudo", "-n", "mkdir", "-p", str(out)], check=True)
+        subprocess.run(["sudo", "-n", "chown", "root:root", str(locked)], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "0711", str(locked)], check=True)
+        subprocess.run(["sudo", "-n", "chown", f"{os.getuid()}:{os.getgid()}", str(out)], check=True)
+        target = out / "report.json"
+        try:
+            assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 0
+            assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        finally:
+            subprocess.run(["sudo", "-n", "chmod", "0755", str(locked)], check=False)
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(locked)], check=False)
+
+    @pytest.mark.skipif(not _needs_passwordless_sudo(),
+                        reason="needs an unprivileged user and passwordless sudo")
+    def test_a_foreign_report_in_a_sticky_folder_fails_before_the_scan(self, cli, tmp_path, capsys):
+        config = cli.tmp / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        # Keep the root-owned file inside pytest's private temp dir. A
+        # predictable name in shared /tmp can be pre-created as a symlink,
+        # and sudo touch/chmod would then follow it.
+        sticky = tmp_path / "sticky"
+        target = sticky / "report.json"
+        subprocess.run(["sudo", "-n", "mkdir", str(sticky)], check=True)
+        subprocess.run(["sudo", "-n", "chown", "root:root", str(sticky)], check=True)
+        subprocess.run(["sudo", "-n", "chmod", "1777", str(sticky)], check=True)
+        subprocess.run(
+            [
+                "sudo",
+                "-n",
+                sys.executable,
+                "-c",
+                "import os, sys; "
+                "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666); "
+                "os.fchmod(fd, 0o666); "
+                "os.close(fd)",
+                str(target),
+            ],
+            check=True,
+        )
+        try:
+            assert cli("--config", str(config), "--dry-run", "--report-json", str(target)) == 2
+            assert "cannot be written" in capsys.readouterr().err
+            assert target.read_text(encoding="utf-8") == ""
+            deleterr.Deleterr.assert_not_called()
+        finally:
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(sticky)], check=False)
+
 
 def test_the_static_preflight_logs_nothing(tmp_path):
     from app.validate import static_issues
@@ -701,3 +951,238 @@ def test_doc_examples_do_not_write_the_report_next_to_the_config():
     for doc in ("docs/cli.md", "README.md"):
         text = open(doc, encoding="utf-8").read()
         assert "--report-json report.json" not in text, doc
+
+
+class TestReportTargetBinding:
+    """The write stays on the path checked before the scan (#445)."""
+
+    def _report(self):
+        report = DryRunReport()
+        report.add_library(
+            {"name": "Films", "radarr": "Radarr Test"}, "movie", "Radarr Test",
+            [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 5}], [],
+        )
+        return report
+
+    def test_prepare_target_rejects_the_same_paths_as_before(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        for target in (str(config), str(config.parent / "report.json"), str(tmp_path)):
+            sink, problem = prepare_target(target, str(config))
+            assert sink is None
+            assert problem is not None
+            assert target_problem(target, str(config)) == problem
+
+    def test_a_plain_path_write_still_produces_valid_json(self, tmp_path):
+        target = tmp_path / "report.json"
+
+        self._report().write(str(target))
+
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_stdout_target_still_prints_json(self, capsys):
+        self._report().write("-")
+
+        assert json.loads(capsys.readouterr().out)["dry_run"] is True
+
+    def test_symlink_swapped_in_after_bind_does_not_overwrite_the_config(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+
+        target.symlink_to(config)
+        self._report().write(sink)
+        sink.close()
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not target.is_symlink()
+        assert json.loads(target.read_text())["libraries"][0]["would_delete"][0]["title"] == "Old Western"
+
+    def test_swapped_acl_is_not_copied_onto_the_published_report(self, tmp_path):
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o600)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o0, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original_acl = os.getxattr(target, "system.posix_acl_access")
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.write_text("attacker\n", encoding="utf-8")
+            target.chmod(0o644)
+            swapped = _acl_bytes(nobody=0o4, group=0o4, other=0o4)
+            assert _set_posix_acl(target, "system.posix_acl_access", swapped)
+            self._report().write(sink)
+
+        assert stat.S_IMODE(target.stat().st_mode) == original_mode
+        assert os.getxattr(target, "system.posix_acl_access") == original_acl
+        assert os.getxattr(target, "system.posix_acl_access") != swapped
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_symlink_swap_keeps_the_prepared_report_acl(self, tmp_path):
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=None, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original = os.getxattr(target, "system.posix_acl_access")
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+        other = tmp_path / "other.json"
+        other.write_text("other\n", encoding="utf-8")
+        other.chmod(0o666)
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.symlink_to(other)
+            self._report().write(sink)
+
+        assert not target.is_symlink()
+        assert stat.S_IMODE(target.stat().st_mode) == original_mode
+        assert os.getxattr(target, "system.posix_acl_access") == original
+        assert other.read_text(encoding="utf-8") == "other\n"
+
+    def test_acl_is_kept_when_proc_self_fd_is_unavailable(self, tmp_path, monkeypatch):
+        import app.report as report_mod
+
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+        target.chmod(0o640)
+        if not _set_posix_acl(target, "system.posix_acl_access", _acl_bytes(nobody=0o4, group=0o4, other=0o0)):
+            pytest.skip("filesystem does not support POSIX ACLs")
+        original = os.getxattr(target, "system.posix_acl_access")
+        real_isdir = os.path.isdir
+
+        def no_proc(path):
+            if os.fspath(path) == "/proc/self/fd":
+                return False
+            return real_isdir(path)
+
+        monkeypatch.setattr(report_mod.os.path, "isdir", no_proc)
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+        self._report().write(sink)
+        sink.close()
+
+        assert os.getxattr(target, "system.posix_acl_access") == original
+
+    def test_fifo_prepare_does_not_wait_for_a_writer(self, tmp_path, monkeypatch):
+        import app.report as report_mod
+
+        monkeypatch.setattr(
+            report_mod,
+            "_entry_open_flags",
+            lambda: os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
+        target = tmp_path / "report.json"
+        os.mkfifo(target)
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+
+        sink, problem = prepare_target(str(target), str(config))
+        assert problem is None
+        self._report().write(sink)
+        sink.close()
+
+        assert stat.S_ISREG(target.stat().st_mode)
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+    def test_existing_report_swapped_for_a_symlink_after_bind_is_replaced_not_followed(self, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("keep: me\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+        target.write_text("old report\n", encoding="utf-8")
+
+        with ReportTarget(str(target)) as sink:
+            target.unlink()
+            target.symlink_to(config)
+            self._report().write(sink)
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert json.loads(target.read_text())["dry_run"] is True
+
+    def test_parent_directory_swapped_after_bind_cannot_redirect_the_write(self, tmp_path):
+        outdir = tmp_path / "outdir"
+        outdir.mkdir()
+        target = outdir / "report.json"
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        config = config_dir / "settings.yaml"
+        config.write_text("keep: me\n", encoding="utf-8")
+
+        with ReportTarget(str(target)) as sink:
+            real_outdir = tmp_path / "outdir_real"
+            outdir.rename(real_outdir)
+            outdir.symlink_to(config_dir)
+            self._report().write(sink)
+
+        assert config.read_text(encoding="utf-8") == "keep: me\n"
+        assert not (config_dir / "report.json").exists()
+        assert json.loads((real_outdir / "report.json").read_text())["libraries"][0]["name"] == "Films"
+
+    def test_cli_survives_a_symlink_swap_during_the_scan(self, cli_with_swap, tmp_path):
+        config = tmp_path / "config" / "settings.yaml"
+        config.parent.mkdir()
+        config.write_text("plex: {}\n", encoding="utf-8")
+        target = tmp_path / "report.json"
+
+        assert cli_with_swap(str(target), str(config), swap_to=config) == 0
+
+        assert config.read_text(encoding="utf-8") == "plex: {}\n"
+        assert json.loads(target.read_text())["libraries"][0]["name"] == "Films"
+
+
+@pytest.fixture
+def cli_with_swap(monkeypatch):
+    """Like TestCommand.cli, but the fake Deleterr can swap the report path mid-run."""
+    config = MagicMock()
+    config.settings = {"dry_run": False}
+
+    def fake_deleterr(cfg, report=None, swap=None):
+        if swap is not None:
+            path, link_to = swap
+            Path(path).unlink(missing_ok=True)
+            Path(path).symlink_to(link_to)
+        if report is not None:
+            report.add_library(
+                {"name": "Films", "radarr": "Radarr Test"}, "movie", "Radarr Test",
+                [{"id": 1, "title": "Old Western", "year": 2001, "sizeOnDisk": 5}], [],
+            )
+        return MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[])
+
+    monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+    monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+    monkeypatch.setattr(deleterr.logger, "route_console_to_stderr", MagicMock())
+    monkeypatch.setattr("app.validate.static_issues", MagicMock(return_value=[]))
+
+    def invoke(report_path, config_path, swap_to=None):
+        def side_effect(cfg, report=None):
+            return fake_deleterr(
+                cfg, report=report,
+                swap=(report_path, swap_to) if swap_to is not None else None,
+            )
+
+        monkeypatch.setattr(deleterr, "Deleterr", MagicMock(side_effect=side_effect))
+        monkeypatch.setattr(sys, "argv", [
+            "deleterr", "--config", config_path, "--dry-run", "--report-json", report_path,
+        ])
+        try:
+            deleterr.main()
+            return 0
+        except SystemExit as exit_info:
+            return exit_info.code
+
+    return invoke

@@ -1836,27 +1836,30 @@ def main():
             parser.error("--report-json needs a file path, or '-' for stdout")
         if not args.dry_run:
             parser.error("--report-json needs --dry-run, it only reports")
-        from app.report import DryRunReport, target_problem
+        from app.report import DryRunReport, prepare_target
         from app.validate import static_issues
 
-        if problem := target_problem(args.report_json, args.config):
+        # Bind the destination before the scan so a symlink swap cannot redirect the write.
+        report_target, problem = prepare_target(args.report_json, args.config)
+        if problem:
             parser.error(problem)
 
-        if problems := static_issues(args.config):
-            for problem in problems:
-                logger.error(f"{problem.path}: {problem.message}")
-            sys.exit(1)
-        config = load_config(args.config)
-        # One shot: a permanent error exits with status 1 instead of waiting for a fix.
-        config.log_and_exit = _fail_fast
-        config.VALIDATION_MAX_WAIT_SECONDS = 0
-        config.validate()
-        config.settings["dry_run"] = True
-        report = DryRunReport()
-        run = Deleterr(config, report=report)
-        report.failures(run.library_failures)
-        report.write(args.report_json)
-        sys.exit(1 if run.library_failures else 0)
+        with report_target:
+            if problems := static_issues(args.config):
+                for problem in problems:
+                    logger.error(f"{problem.path}: {problem.message}")
+                sys.exit(1)
+            config = load_config(args.config)
+            # One shot: a permanent error exits with status 1 instead of waiting for a fix.
+            config.log_and_exit = _fail_fast
+            config.VALIDATION_MAX_WAIT_SECONDS = 0
+            config.validate()
+            config.settings["dry_run"] = True
+            report = DryRunReport()
+            run = Deleterr(config, report=report)
+            report.failures(run.library_failures)
+            report.write(report_target)
+            sys.exit(1 if run.library_failures else 0)
 
     config = load_config(args.config)
 
