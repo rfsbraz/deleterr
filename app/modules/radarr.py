@@ -71,6 +71,12 @@ class DRadarr:
     def del_movie(self, movie_id, delete_files=False, add_exclusion=False):
         return self.instance.del_movie(movie_id, delete_files=delete_files, add_exclusion=add_exclusion)
 
+    def unmonitor_movie(self, movie_id):
+        return self.instance.upd_movies({"movieIds": [movie_id], "monitored": False})
+
+    def del_movie_file(self, movie_file_id):
+        return self.instance.del_movie_file(movie_file_id)
+
     def validate_connection(self):
         try:
             self.instance.get_health()

@@ -767,16 +767,20 @@ class Config:
     def validate_action_mode(self, library):
         if library["action_mode"] not in VALID_ACTION_MODES:
             self.log_and_exit(
-                f"Invalid action_mode '{library['action_mode']}' in library '{library['name']}', it should be either 'delete'."
+                f"Invalid action_mode '{library['action_mode']}' in library '{library['name']}', "
+                f"it should be one of: {', '.join(repr(mode) for mode in VALID_ACTION_MODES)}."
             )
 
         # Validate settings per action
         for setting in library:
-            if setting in SETTINGS_PER_ACTION and library[
+            # A setting that is off does nothing, so it may stay in the config.
+            if library[setting] and setting in SETTINGS_PER_ACTION and library[
                 "action_mode"
             ] not in SETTINGS_PER_ACTION.get(setting, []):
                 self.log_and_exit(
-                    f"'{setting}' can only be set when action_mode is '{library['action_mode']}' for library '{library['name']}'."
+                    f"'{setting}' can only be set when action_mode is "
+                    f"{' or '.join(repr(mode) for mode in SETTINGS_PER_ACTION[setting])}, "
+                    f"not '{library['action_mode']}', for library '{library['name']}'."
                 )
 
     def validate_watch_status(self, library):

@@ -1228,7 +1228,7 @@ def test_delete_show_if_allowed_skips_seerr_update_when_deletion_skipped(standar
         media_cleaner_instance.delete_show_if_allowed(library, mock_sonarr, sonarr_show)
 
     # Assert
-    mock_delete_series.assert_called_once_with(mock_sonarr, sonarr_show)
+    mock_delete_series.assert_called_once_with(mock_sonarr, sonarr_show, keep_entry=False)
     mock_update_seerr.assert_not_called()
 
 

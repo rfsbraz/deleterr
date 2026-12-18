@@ -18,6 +18,7 @@
 - [Configuration reference](https://rfsbraz.github.io/deleterr/CONFIGURATION/): all settings explained
 - [Getting started](https://rfsbraz.github.io/deleterr/getting-started/): Docker setup and first run
 - [Templates](https://rfsbraz.github.io/deleterr/templates/): complete example configurations
+- [Action modes](https://rfsbraz.github.io/deleterr/features/action-modes/): remove entries from Radarr/Sonarr or keep them unmonitored
 - [Exclusions](https://rfsbraz.github.io/deleterr/features/exclusions/): protect titles from deletion
 - [Force Delete](https://rfsbraz.github.io/deleterr/features/force-delete/): delete titles marked with a Plex label or a Radarr or Sonarr tag
 - [Leaving Soon](https://rfsbraz.github.io/deleterr/features/leaving-soon/): warn viewers before deleting

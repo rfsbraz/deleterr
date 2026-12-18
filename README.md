@@ -259,6 +259,10 @@ libraries:
 
 It also applies to `--free-up`, which deletes a whole collection or skips it. See [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/) for batch sizes, Leaving Soon and `--free-up` behaviour.
 
+## Keep Entries in Radarr and Sonarr
+
+`action_mode: "delete"` removes an item from Radarr or Sonarr together with its files. With `action_mode: "delete_unmonitor"` Deleterr unmonitors the item and deletes only its files, so the entry stays. It works for movies and shows, with Leaving Soon and with `--free-up`. See [Action Modes](https://rfsbraz.github.io/deleterr/features/action-modes/).
+
 ## Let Your AI Agent Write the Config
 
 Describe what you want deleted in plain words and let your agent write the `settings.yaml`. The `deleterr-config` [agent skill](skills/deleterr-config/SKILL.md) lists your real libraries, tags and profiles with `--inventory`, drafts the config, checks it with `--validate`, runs a dry-run report and shows you the list. It keeps `dry_run: true` until you say otherwise.
