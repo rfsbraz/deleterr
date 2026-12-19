@@ -35,9 +35,20 @@ Use this when you want the history, tags and quality profile of an item to stay 
 
 Deleterr unmonitors first. If that call fails, it deletes no files and tries the item again on the next run. The other order could leave a monitored entry without files for a moment, and Radarr or Sonarr could download it again.
 
+If deleting the files fails after that, for example because Sonarr reports a file as in use, the item stays unmonitored and Deleterr tries again on the next run. Two things can get in the way:
+
+- `exclude.radarr.monitored: false` and `exclude.sonarr.monitored: false` exclude unmonitored items, so the item is never tried again. Avoid them together with `delete_unmonitor`.
+- If someone has watched the item in the meantime, `last_watched_threshold` can protect it. It keeps its remaining files but stays unmonitored, so Sonarr no longer gets new episodes of that show. Monitor it again by hand if you want to keep it.
+
 Items that have no files left are skipped. This covers entries an earlier run already cleaned up, even when Plex still lists them.
 
 `add_list_exclusion_on_delete: true` can't be combined with `delete_unmonitor`, and Deleterr refuses to start if you set both. The entry stays in Radarr, so a list has nothing to add again.
+
+### Several rules for the same items
+
+When several rules on the same Radarr or Sonarr instance match an item, the first `delete_unmonitor` rule that deletes its files handles it. Later rules skip the item for the rest of that run.
+
+Don't let a `delete` rule match the same items as a `delete_unmonitor` rule. In a later run, the `delete` rule can still remove the entry that `delete_unmonitor` kept, as long as Plex lists the item.
 
 ### Requesting an item again
 

@@ -452,6 +452,9 @@ class MediaCleaner:
         # {ratingKey: {collection titles}}.
         self._collection_membership = None
         self._justwatch_instances = {}  # Cache for JustWatch instances per country
+        # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
+        # entries still exist, so another rule on the same instance would match them again.
+        self.files_deleted = set()
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -1049,7 +1052,9 @@ class MediaCleaner:
             )
             return False
 
-        if not keep_entry:
+        if keep_entry:
+            self.files_deleted.add((sonarr, sonarr_show["id"]))
+        else:
             sonarr.del_series(sonarr_show["id"], delete_files=True)
         return True
 
@@ -1091,6 +1096,7 @@ class MediaCleaner:
             logger.debug(
                 f"Movie file already deleted for '{radarr_movie['title']}' (file ID: {file_id})"
             )
+        self.files_deleted.add((radarr_instance, radarr_movie["id"]))
 
     def _update_seerr_status(self, library, media_data, media_type):
         """
@@ -1622,6 +1628,10 @@ class MediaCleaner:
         unmatched = 0
         keep_entry = keeps_arr_entry(library_config)
         for media_data in sort_media(all_data, library_config.get("sort", {}), activity_data, plex_guid_item_pair):
+            if (radarr_instance or sonarr_instance, media_data.get("id")) in self.files_deleted:
+                logger.debug(f"{media_data['title']} ({media_data['year']}) was already handled by another rule, skipping")
+                continue
+
             if keep_entry and not has_files(media_data):
                 # Left by an earlier delete_unmonitor run, or never downloaded. There is nothing to delete.
                 logger.debug(f"{media_data['title']} ({media_data['year']}) has no files left, skipping")
