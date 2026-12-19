@@ -72,13 +72,29 @@ class InclusionIndex:
         return next((inclusion for tag_id, inclusion in self._by_tag_id.items() if tag_id in tag_ids), None)
 
 
+def _label_choice(plex_library, label):
+    """The library label whose title is this name, ignoring case.
+
+    PlexAPI also matches a label string against the label id, so a configured
+    "7" would otherwise select whichever label has id 7. An absent title matches nothing.
+    """
+    wanted = label.lower()
+    for choice in plex_library.listFilterChoices("label"):
+        if str(choice.title).lower() == wanted:
+            return choice
+    return None
+
+
 def _labelled(plex_library, label):
-    """Plex matches the label without case and filters on the server, so truncated tag lists do not matter."""
+    """Titles with this label. The search uses the resolved choice, so a label id cannot match."""
     try:
-        return list(plex_library.search(label=label))
+        choice = _label_choice(plex_library, label)
+        if choice is None:
+            return []
+        return list(plex_library.search(label=choice))
     except Exception as e:
         logger.warning(
-            f"Could not search Plex for label '{label}': {e}. "
+            f"Could not look up Plex label '{label}': {e}. "
             "No title is force-included by that label this run."
         )
         return []

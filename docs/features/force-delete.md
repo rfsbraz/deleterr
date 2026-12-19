@@ -25,7 +25,7 @@ libraries:
 | `include.radarr.tags` | array[string] | `[]` | Radarr tags that mark a movie for deletion. Movie libraries only |
 | `include.sonarr.tags` | array[string] | `[]` | Sonarr tags that mark a show for deletion. TV show libraries only |
 
-Labels and tags match without case. One matching label or tag is enough. Write each of them as a list. Startup stops if `include`, `include.radarr` or `include.sonarr` is not a mapping, or if a label or tag setting is a single value, because a single value would be read one character at a time.
+Labels and tags match without case. A label matches its title, not its Plex id, so `include.plex_labels: ["7"]` marks a label titled `7` and does not mark a different label whose id is 7. One matching label or tag is enough. Write each of them as a list. Startup stops if `include`, `include.radarr` or `include.sonarr` is not a mapping, or if a label or tag setting is a single value, because a single value would be read one character at a time.
 
 To mark a title, add the label to it in Plex, or add the tag to it in Radarr or Sonarr. The next run picks it up. A library without `include`, or with an empty `include`, works as before. A configured tag that does not exist on the instance is logged and marks nothing. `deleterr --inventory` reports `include` tags that are missing, the same way it reports `exclude` tags.
 

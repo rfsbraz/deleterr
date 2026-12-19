@@ -2,6 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -41,10 +42,25 @@ def plex_item(t):
     )
 
 
-def labelled(items):
-    """Plex filters a label search on the server, without case."""
+def label_choices(items):
+    """One filter choice per label title. Keys are ids, as Plex returns them."""
+    titles = []
+    for item in items:
+        for tag in item.labels:
+            if tag.tag.lower() not in {title.lower() for title in titles}:
+                titles.append(tag.tag)
+    return [SimpleNamespace(title=title, key=str(index + 1)) for index, title in enumerate(titles)]
+
+
+def labelled(items, choices):
+    """PlexAPI matches a label string against the choice id or the title, without case."""
     def search(label):
-        return [i for i in items if label.lower() in {tag.tag.lower() for tag in i.labels}]
+        if isinstance(label, str):
+            hit = next((c for c in choices if label.lower() in {str(c.key).lower(), c.title.lower()}), None)
+            name = hit.title if hit else label
+        else:
+            name = label.title
+        return [i for i in items if name.lower() in {tag.tag.lower() for tag in i.labels}]
     return search
 
 
@@ -60,7 +76,9 @@ def build(library, titles, dry_run=True):
     items = [plex_item(t) for t in titles]
     plex_library = MagicMock(key=1, totalSize=len(items))
     plex_library.all.return_value = items
-    plex_library.search.side_effect = labelled(items)
+    choices = label_choices(items)
+    plex_library.listFilterChoices.return_value = choices
+    plex_library.search.side_effect = labelled(items, choices)
     arr = MagicMock()
     arr.get_disk_space.return_value = []
     arr.get_tags.return_value = ARR_TAGS
@@ -110,6 +128,10 @@ def parts_in_one_collection(cleaner, arr, plex_library):
     collection = MagicMock(title="Saga")
     collection.items.return_value = [i for i in plex_library.all.return_value if i.title.startswith("Part")]
     plex_library.collections.return_value = [collection]
+
+
+def catalogue_items(plex_library):
+    return plex_library.all.return_value
 
 
 def titles(entries):
@@ -319,14 +341,14 @@ class TestLeavingSoon:
 class TestFailSafe:
     def test_a_failed_label_search_forces_nothing_and_the_normal_rules_apply(self, caplog):
         def plex_is_down(cleaner, arr, plex_library):
-            plex_library.search.side_effect = RuntimeError("plex is down")
+            plex_library.listFilterChoices.side_effect = RuntimeError("plex is down")
 
         with caplog.at_level(logging.WARNING, logger="deleterr"):
             films, _, _ = run(movies_library(include={"plex_labels": ["remove"]}), CATALOGUE, setup=plex_is_down)
 
         assert titles(films["would_delete"]) == ["Old Western"]
         assert kept(films)["Recent Drama"] == "last_watched_threshold"
-        assert "Could not search Plex for label 'remove'" in caplog.text
+        assert "Could not look up Plex label 'remove'" in caplog.text
 
     def test_a_failed_tag_read_forces_nothing(self):
         catalogue = [film(1, "Recent Drama", watched=10, tags=[REMOVE]), film(2, "Old Western", watched=400)]
@@ -359,6 +381,7 @@ class TestExistingConfigsAreUnchanged:
 
         assert titles(films["would_delete"]) == ["Another Old", "Dusty Comedy", "Old Western"]
         plex_library.search.assert_not_called()
+        plex_library.listFilterChoices.assert_not_called()
         arr.get_tags.assert_not_called()
 
     @pytest.mark.parametrize("include", [None, {}, {"plex_labels": []}])
@@ -404,6 +427,31 @@ class TestExistingConfigsAreUnchanged:
 
         assert titles(films["would_delete"]) == []
         assert "Sonarr has no tag 'remvoe'" in caplog.text
+
+    def test_a_numeric_include_label_matches_a_title_not_a_label_id(self):
+        catalogue = [film(1, "Recent Drama", watched=10, labels=["leaving-soon"])]
+
+        def label_id_is_seven(cleaner, arr, plex_library):
+            choice = SimpleNamespace(title="leaving-soon", key="7")
+            plex_library.listFilterChoices.return_value = [choice]
+            plex_library.search.side_effect = labelled(catalogue_items(plex_library), [choice])
+
+        films, _, _ = run(movies_library(include={"plex_labels": ["7"]}), catalogue, setup=label_id_is_seven)
+
+        assert titles(films["would_delete"]) == []
+        assert kept(films) == {"Recent Drama": "last_watched_threshold"}
+
+    def test_a_label_titled_with_a_number_still_matches(self):
+        catalogue = [film(1, "Recent Drama", watched=10, labels=["7"])]
+
+        def title_is_seven(cleaner, arr, plex_library):
+            choice = SimpleNamespace(title="7", key="99")
+            plex_library.listFilterChoices.return_value = [choice]
+            plex_library.search.side_effect = labelled(catalogue_items(plex_library), [choice])
+
+        films, _, _ = run(movies_library(include={"plex_labels": ["7"]}), catalogue, setup=title_is_seven)
+
+        assert titles(films["would_delete"]) == ["Recent Drama"]
 
     def test_a_label_nobody_has_changes_nothing(self):
         library = movies_library(include={"plex_labels": ["nobody-has-this"]})
