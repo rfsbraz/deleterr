@@ -1,0 +1,58 @@
+# Config file for testing IMDb list exclusions.
+# Validates that exclude.imdb is accepted alongside existing exclusion types
+# without requiring an API key, and that older configs without imdb still parse.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+trakt:
+  client_id: "YOUR_TRAKT_CLIENT_ID"
+  client_secret: "YOUR_TRAKT_CLIENT_SECRET"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 30
+    added_at_threshold: 90
+    max_actions_per_run: 10
+    exclude:
+      titles: ["Forrest Gump"]
+      genres: ["horror"]
+      trakt:
+        max_items_per_list: 100
+        lists:
+          - "https://trakt.tv/movies/trending"
+      imdb:
+        max_items_per_list: 1000
+        lists:
+          - "https://www.imdb.com/list/ls006405458/"
+          - "ls005526372"
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    series_type: standard
+    action_mode: "delete"
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    exclude:
+      imdb:
+        lists:
+          - "https://www.imdb.com/list/ls006405458/"

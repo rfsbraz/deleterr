@@ -67,6 +67,7 @@ nav:
   - Integrations:
     - Trakt: integrations/trakt.md
     - MDBList: integrations/mdblist.md
+    - IMDb: integrations/imdb.md
     - JustWatch: integrations/justwatch.md
     - Seerr / Overseerr: integrations/overseerr.md
     - Tracearr: integrations/tracearr.md

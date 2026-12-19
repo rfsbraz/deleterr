@@ -496,6 +496,7 @@ def test_preview_keeps_the_collection_whole_through_process_library_movies(media
     plex_library.totalSize = 4
     media_cleaner.get_trakt_items = MagicMock(return_value={})
     media_cleaner.get_mdblist_items = MagicMock(return_value={})
+    media_cleaner.get_imdb_items = MagicMock(return_value={})
     media_cleaner.get_movie_activity = MagicMock(return_value={})
     media_cleaner.guard_empty_watch_activity = MagicMock()
 

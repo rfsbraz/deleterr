@@ -308,6 +308,18 @@
           "default": null,
           "description": "Mdblist list exclusions"
         },
+        "imdb": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImdbExclusions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "IMDb list exclusions (public lists; no API key required)"
+        },
         "justwatch": {
           "anyOf": [
             {
@@ -358,6 +370,33 @@
         }
       },
       "title": "Exclusions",
+      "type": "object"
+    },
+    "ImdbExclusions": {
+      "description": "IMDb list exclusions. No API key required; lists must be public.",
+      "properties": {
+        "max_items_per_list": {
+          "default": 1000,
+          "description": "Maximum items to fetch from each IMDb list",
+          "minimum": 1,
+          "title": "Max Items Per List",
+          "type": "integer"
+        },
+        "lists": {
+          "default": [],
+          "description": "IMDb list URLs or list IDs (ls…) to exclude. Lists must be public",
+          "example": [
+            "https://www.imdb.com/list/ls006405458/",
+            "ls006405458"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Lists",
+          "type": "array"
+        }
+      },
+      "title": "ImdbExclusions",
       "type": "object"
     },
     "JustWatchExclusions": {

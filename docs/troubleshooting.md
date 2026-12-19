@@ -351,15 +351,15 @@ exclude:
 
 See [Seerr / Overseerr Integration](integrations/overseerr.md) for full setup details.
 
-## Trakt / MDBList Issues
+## Trakt / MDBList / IMDb Issues
 
 ### List Items Not Being Excluded
 
-**Symptoms**: Items on Trakt/MDBList lists are still being deleted
+**Symptoms**: Items on Trakt/MDBList/IMDb lists are still being deleted
 
 **Solutions**:
 
-1. **Verify credentials**: Ensure `trakt.client_id`/`client_secret` or `mdblist.api_key` are correct
+1. **Verify credentials**: Ensure `trakt.client_id`/`client_secret` or `mdblist.api_key` are correct (IMDb lists need no API key)
 
 2. **Check list URL format**: URLs must match supported patterns
    ```yaml
@@ -369,6 +369,10 @@ See [Seerr / Overseerr Integration](integrations/overseerr.md) for full setup de
 
    # MDBList
    - "https://mdblist.com/lists/username/listname"
+
+   # IMDb (public lists only)
+   - "https://www.imdb.com/list/ls006405458/"
+   - "ls006405458"
    ```
 
 3. **Increase max_items_per_list**: If your list has more items than the default limit
@@ -377,13 +381,15 @@ See [Seerr / Overseerr Integration](integrations/overseerr.md) for full setup de
      max_items_per_list: 200   # Default: 100
    mdblist:
      max_items_per_list: 2000  # Default: 1000
+   imdb:
+     max_items_per_list: 2000  # Default: 1000
    ```
 
-4. **Check matching IDs**: Trakt matches by TMDB/TVDB ID. If an item lacks these IDs, it won't match.
+4. **Check matching IDs**: Trakt and MDBList match by TMDB/TVDB ID. IMDb matches by IMDb ID. If an item lacks the expected ID, it won't match.
 
 If the startup log warns that a library has Trakt list exclusions but no top-level `trakt` section, add `trakt.client_id` and `trakt.client_secret`. Until then, if the library uses a list that needs the Trakt API (user lists, watchlist, favorites, popular, trending), that list fails to fetch and the library is skipped each run with nothing deleted. Lists deleterr can't read (anticipated, boxoffice and the daily/weekly/monthly/yearly lists) are ignored and do not stop deletion.
 
-See [Trakt Integration](integrations/trakt.md) and [MDBList Integration](integrations/mdblist.md) for full setup details.
+See [Trakt Integration](integrations/trakt.md), [MDBList Integration](integrations/mdblist.md), and [IMDb Integration](integrations/imdb.md) for full setup details.
 
 ## Getting Help
 

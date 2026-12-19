@@ -26,6 +26,7 @@ from app.media_cleaner import (
     take_batch,
     whole_groups_only,
 )
+from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
 from app.modules.trakt import TraktError
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure
@@ -1015,6 +1016,7 @@ class Deleterr:
         if media_type == "movie":
             trakt_items = self.media_cleaner.get_trakt_items("movie", library)
             mdblist_items = self.media_cleaner.get_mdblist_items("movie", library)
+            imdb_items = self.media_cleaner.get_imdb_items("movie", library)
             activity = self.media_cleaner.get_movie_activity(library, plex_library)
             self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             media_data = media_instance.get_movies()
@@ -1023,6 +1025,7 @@ class Deleterr:
             media_data = self.media_cleaner.filter_shows(library, all_data) if all_data else []
             trakt_items = self.media_cleaner.get_trakt_items("show", library)
             mdblist_items = self.media_cleaner.get_mdblist_items("show", library)
+            imdb_items = self.media_cleaner.get_imdb_items("show", library)
             activity = self.media_cleaner.get_show_activity(library, plex_library)
             self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             instance_kwargs = {"sonarr_instance": media_instance}
@@ -1030,7 +1033,7 @@ class Deleterr:
         candidates = []
         for media_item in self.media_cleaner.process_library_rules(
             library, plex_library, media_data, activity, trakt_items,
-            mdblist_items=mdblist_items, **instance_kwargs
+            mdblist_items=mdblist_items, imdb_items=imdb_items, **instance_kwargs
         ):
             candidates.append(media_item)
             if limit is not None and len(candidates) >= limit:
@@ -1094,7 +1097,7 @@ class Deleterr:
     def _handle_library_failure(self, library_name, error):
         """Log a per-library failure and count it, without aborting the run.
 
-        TraktError/MdblistError mean exclusions could not be verified, and
+        TraktError/MdblistError/ImdbError mean exclusions could not be verified, and
         WatchDataError/TautulliApiError mean watch history is empty or invalid,
         so the library is skipped entirely (fail safe). ConfigurationError keeps
         its own message.
@@ -1105,7 +1108,7 @@ class Deleterr:
             # Watch data is missing or unusable; nothing in this library was
             # touched (activity is fetched before any deletion decision).
             logger.error(f"Skipping library '{library_name}': {message}")
-        elif isinstance(error, (TraktError, MdblistError)):
+        elif isinstance(error, (TraktError, MdblistError, ImdbError)):
             logger.error(
                 f"Skipping library '{library_name}': {message}. "
                 "Exclusions could not be verified, so no items were "

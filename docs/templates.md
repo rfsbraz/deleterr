@@ -652,5 +652,6 @@ libraries:
 
 - [Trakt](integrations/trakt.md) - Protect media on Trakt lists
 - [MDBList](integrations/mdblist.md) - Protect media on MDBList lists
+- [IMDb](integrations/imdb.md) - Protect media on public IMDb lists
 - [JustWatch](integrations/justwatch.md) - Streaming availability exclusions
 - [Seerr / Overseerr](integrations/overseerr.md) - Request-based exclusions
