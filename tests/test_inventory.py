@@ -161,6 +161,36 @@ def test_existing_names_are_listed_as_found_with_their_kind(tmp_path, services):
     assert ("libraries[1].exclude.seerr.protect_unwatched_requesters.user_mapping.mia_seerr", "tautulli_user") in found
 
 
+def test_a_misspelled_include_tag_is_missing_and_a_real_one_matches_without_case(tmp_path, services):
+    settings = settings_with_references()
+    settings["libraries"][0]["include"] = {"radarr": {"tags": ["remvoe", "KEEP"]}}
+    settings["libraries"].append({
+        "name": "Shows", "sonarr": "Sonarr Test", "action_mode": "delete",
+        "include": {"sonarr": {"tags": ["gone"]}},
+    })
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    assert ("libraries[0].include.radarr.tags[0]", "remvoe") in missing(result)
+    assert ("libraries[0].include.radarr.tags[1]", "KEEP") not in missing(result)
+    assert ("libraries[2].include.sonarr.tags[0]", "gone") in missing(result)
+    found = {(r["path"], r["kind"], r["exists"]) for r in result["referenced"]}
+    assert ("libraries[0].include.radarr.tags[1]", "radarr_tag", True) in found
+    assert ("libraries[2].include.sonarr.tags[0]", "sonarr_tag", False) in found
+
+
+def test_an_unreadable_service_leaves_include_tags_unchecked(tmp_path, services):
+    services(radarr=ConnectionError("down"))
+    settings = settings_with_references()
+    settings["libraries"][0]["include"] = {"radarr": {"tags": ["remvoe"]}}
+
+    result = inventory.collect(write_config(tmp_path, settings))
+
+    unchecked = [r for r in result["referenced"] if r["path"] == "libraries[0].include.radarr.tags[0]"]
+    assert unchecked == [{"path": "libraries[0].include.radarr.tags[0]", "kind": "radarr_tag", "name": "remvoe", "exists": None}]
+    assert ("libraries[0].include.radarr.tags[0]", "remvoe") not in missing(result)
+
+
 def test_tag_match_ignores_case_like_the_cleaner_does(tmp_path, services):
     settings = settings_with_references()
     settings["libraries"][0]["exclude"]["radarr"] = {"tags": ["KEEP"]}

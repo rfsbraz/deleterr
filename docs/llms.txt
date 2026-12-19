@@ -19,6 +19,7 @@
 - [Getting started](https://rfsbraz.github.io/deleterr/getting-started/): Docker setup and first run
 - [Templates](https://rfsbraz.github.io/deleterr/templates/): complete example configurations
 - [Exclusions](https://rfsbraz.github.io/deleterr/features/exclusions/): protect titles from deletion
+- [Force Delete](https://rfsbraz.github.io/deleterr/features/force-delete/): delete titles marked with a Plex label or a Radarr or Sonarr tag
 - [Leaving Soon](https://rfsbraz.github.io/deleterr/features/leaving-soon/): warn viewers before deleting
 - [Keep Collections Together](https://rfsbraz.github.io/deleterr/features/collections/): delete a franchise as a unit
 - [Disk thresholds](https://rfsbraz.github.io/deleterr/features/disk-thresholds/): only delete when space is low

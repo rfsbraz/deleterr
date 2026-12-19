@@ -67,7 +67,7 @@ Lists what is on your setup and checks the names your `settings.yaml` uses. It i
 - **Plex libraries**: name and type.
 - **Radarr and Sonarr**: each instance with its tags and quality profiles.
 - **Tautulli users**: username and friendly name.
-- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read. An instance that has a name but no url or api_key is reported as an error, and the names that use it are `UNCHECKED`, not `MISSING`.
+- **Names used in the config**: each library name, Radarr or Sonarr instance, `exclude` tag and quality profile, `include` tag, and Tautulli user in `protect_unwatched_requesters.user_mapping`, marked `OK` or `MISSING`. Tags are matched ignoring case, like the cleaner does. Tautulli users must match the username exactly, because the cleaner passes the name to Tautulli unchanged. A name is `UNCHECKED` when the service that would answer could not be read. An instance that has a name but no url or api_key is reported as an error, and the names that use it are `UNCHECKED`, not `MISSING`.
 
 ```text
 Plex libraries:
@@ -156,7 +156,7 @@ For every library the report has:
 }
 ```
 
-Rules in `kept` and `matched` use config names: `last_watched_threshold`, `added_at_threshold`, `watch_status`, `apply_last_watch_threshold_to_collections`, `keep_collections_together`, and `exclude.<key>` such as `exclude.genres`, `exclude.titles`, `exclude.plex_labels`, `exclude.radarr`, `exclude.trakt` or `exclude.seerr`. A library with no watch or age conditions reports `no_conditions`, which means every title that is not excluded qualifies.
+Rules in `kept` and `matched` use config names: `last_watched_threshold`, `added_at_threshold`, `watch_status`, `apply_last_watch_threshold_to_collections`, `keep_collections_together`, and `exclude.<key>` such as `exclude.genres`, `exclude.titles`, `exclude.plex_labels`, `exclude.radarr`, `exclude.trakt` or `exclude.seerr`. A library with no watch or age conditions reports `no_conditions`, which means every title that is not excluded qualifies. A title marked by a [force delete](features/force-delete.md) label or tag reports `include.plex_labels`, `include.radarr.tags` or `include.sonarr.tags` in `matched`, in place of the watch and age conditions.
 
 !!! note "Titles with several reasons"
     The rules are checked in a fixed order and the first one that keeps a title is the one reported, as in the debug log.

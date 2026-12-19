@@ -585,6 +585,44 @@ class Exclusions(BaseModel):
     )
 
 
+class RadarrInclusions(BaseModel):
+    """Radarr tags that mark movies for deletion. Only applies to movie libraries."""
+
+    tags: list[str] = Field(
+        default_factory=list,
+        description="Radarr tags that mark a movie for deletion (case-insensitive)",
+        json_schema_extra={"example": ["remove"]},
+    )
+
+
+class SonarrInclusions(BaseModel):
+    """Sonarr tags that mark shows for deletion. Only applies to TV show libraries."""
+
+    tags: list[str] = Field(
+        default_factory=list,
+        description="Sonarr tags that mark a show for deletion (case-insensitive)",
+        json_schema_extra={"example": ["remove"]},
+    )
+
+
+class Inclusions(BaseModel):
+    """Force-delete rules that mark media for deletion. Exclusions still win."""
+
+    plex_labels: list[str] = Field(
+        default_factory=list,
+        description="Plex labels that mark a title for deletion (case-insensitive)",
+        json_schema_extra={"example": ["remove"]},
+    )
+    radarr: Optional[RadarrInclusions] = Field(
+        default=None,
+        description="Radarr tags that mark a movie for deletion (movies only)",
+    )
+    sonarr: Optional[SonarrInclusions] = Field(
+        default=None,
+        description="Sonarr tags that mark a show for deletion (TV shows only)",
+    )
+
+
 class LibraryConfig(BaseModel):
     """Configuration for a Plex library."""
 
@@ -686,6 +724,13 @@ class LibraryConfig(BaseModel):
             raise ValueError("exclude must be a mapping of rules, or left out")
         return value
 
+    include: Optional[Inclusions] = Field(
+        default=None,
+        description="Force-delete rules. Titles with a matching Plex label or Radarr/Sonarr tag "
+                    "become deletion candidates without last_watched_threshold, added_at_threshold, "
+                    "watch_status or apply_last_watch_threshold_to_collections, and come first. "
+                    "Exclusions still win",
+    )
     leaving_soon: Optional[LeavingSoonConfig] = Field(
         default=None,
         description="Configuration for 'death row' deletion pattern. Items are first "

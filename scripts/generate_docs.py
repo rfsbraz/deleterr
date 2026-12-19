@@ -43,6 +43,9 @@ from app.schema import (
     RadarrExclusions,
     SonarrExclusions,
     SeerrExclusions,
+    Inclusions,
+    RadarrInclusions,
+    SonarrInclusions,
     NotificationConfig,
     DiscordNotificationConfig,
     SlackNotificationConfig,
@@ -948,6 +951,23 @@ exclude:
 
 ---
 
+## Force Delete
+
+Mark titles for deletion with a Plex label or a Radarr or Sonarr tag. A marked title skips `last_watched_threshold`,
+`added_at_threshold`, `watch_status` and `apply_last_watch_threshold_to_collections`, and goes first.
+Exclusions still win. See [Force Delete](features/force-delete.md).
+
+{include_table}
+
+```yaml
+include:
+  plex_labels: ["remove"]
+  radarr:
+    tags: ["remove"]
+```
+
+---
+
 ## Complete Example
 
 ```yaml
@@ -1103,6 +1123,18 @@ libraries:
         exclusion_lines.append(f"| `{name}` | {type_str} | {required} | {default} | {desc} |")
     exclusions_table = "\n".join(exclusion_lines)
 
+    include_lines = ["| Property | Type | Required | Default | Description |"]
+    include_lines.append("|----------|------|----------|---------|-------------|")
+    for name, model, field in [("include.plex_labels", Inclusions, "plex_labels"),
+                               ("include.radarr.tags", RadarrInclusions, "tags"),
+                               ("include.sonarr.tags", SonarrInclusions, "tags")]:
+        field_info = model.model_fields[field]
+        type_str = get_type_str(field_info.annotation)
+        include_lines.append(
+            f"| `{name}` | {type_str} | {is_required(field_info)} | {get_default_str(field_info)} | {field_info.description or ''} |"
+        )
+    include_table = "\n".join(include_lines)
+
     # Generate notifications table (general settings only)
     notifications_fields = ["enabled", "notify_on_dry_run", "include_preview", "min_deletions_to_notify"]
     notifications_lines = ["| Property | Type | Required | Default | Description |"]
@@ -1142,6 +1174,7 @@ libraries:
         leaving_soon_collection_table=generate_table(LeavingSoonCollectionConfig, "leaving_soon.collection."),
         leaving_soon_labels_table=generate_table(LeavingSoonLabelConfig, "leaving_soon.labels."),
         exclusions_table=exclusions_table,
+        include_table=include_table,
         trakt_exclusions_table=generate_table(TraktExclusions, "trakt."),
         mdblist_exclusions_table=generate_table(MdblistExclusions, "mdblist."),
         imdb_exclusions_table=generate_table(ImdbExclusions, "imdb."),

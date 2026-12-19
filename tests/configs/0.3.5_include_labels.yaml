@@ -1,0 +1,64 @@
+# Config file for testing force-delete include rules (Plex labels and Radarr/Sonarr tags).
+# Validates that include is accepted next to existing exclude and leaving_soon settings.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 90
+    added_at_threshold: 180
+    max_actions_per_run: 10
+    exclude:
+      plex_labels: ["keep"]
+      radarr:
+        tags: ["keep"]
+    include:
+      plex_labels: ["remove"]
+      radarr:
+        tags: ["remove"]
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+      labels:
+        name: "leaving-soon"
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "delete"
+    last_watched_threshold: 365
+    exclude:
+      sonarr:
+        status: ["continuing"]
+    include:
+      plex_labels: ["remove"]
+      sonarr:
+        tags: ["remove"]
+
+  # An empty include section changes nothing
+  - name: "Kids Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 180
+    include: {}
