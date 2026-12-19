@@ -715,7 +715,12 @@ def test_failed_collection_delete_keeps_the_rest_tagged_with_their_dates(deleter
     assert removed == [1]
 
 
-def test_failed_delete_without_the_option_is_unchanged(deleterr_instance):
+def test_failed_delete_with_duration_stays_tagged_without_the_option(deleterr_instance):
+    """A failed delete stays in Leaving Soon when duration is set (#465).
+
+    keep_collections_together is off. The titles keep their original dates:
+    nothing is removed from state, so the next run retries them.
+    """
     instance = MagicMock()
     instance.del_movie.side_effect = Exception("Radarr down")
     plain = [_candidate(i, f"M{i}") for i in (1, 2)]
@@ -726,7 +731,8 @@ def test_failed_delete_without_the_option_is_unchanged(deleterr_instance):
     )
 
     assert deleted == []
-    assert preview == []
+    assert sorted(m["title"] for m in preview) == ["M1", "M2"]
+    deleterr_instance.state_manager.remove_items.assert_not_called()
 
 
 def test_blank_limits_with_the_option_on_preview_everything(deleterr_instance):
