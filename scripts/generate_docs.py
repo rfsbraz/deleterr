@@ -471,8 +471,11 @@ deletes **incrementally**, and stops the instant the target is met.
 **Behavior:**
 
 - **Per disk.** The target is checked per Radarr/Sonarr root-folder path (per
-  mount). Folders that are the same physical mount are deduped so free space is
-  never double-counted.
+  mount). A path reported by several instances counts once. A title only counts
+  for the disk it is on: the longest reported mount path that contains it, and only
+  if its own instance reports that disk. Titles on a reported disk that already has
+  enough space are left alone. If an instance does not report its disks, its
+  libraries are skipped.
 - **Immediate hard delete.** Bypasses the Leaving Soon grace period entirely and
   deletes right away.
 - **Protections honored.** Exclusions, genres, Trakt/mdblist/IMDb lists,
@@ -489,7 +492,7 @@ deletes **incrementally**, and stops the instant the target is met.
 | Flag | Description |
 |------|-------------|
 | `--free-up <SIZE>` | Target free space per disk (e.g. `1TB`, `500GB`, `750MB`). Implies a single immediate run. |
-| `--free-up-path <PATH>` | Restrict cleanup to a single mount/root folder. |
+| `--free-up-path <PATH>` | Restrict cleanup to a single mount/root folder. Titles outside this path are never deleted. |
 | `--dry-run` | Simulate the run and log what would be freed per disk without deleting anything. It works the same in every mode and overrides `dry_run: false` in the config. |
 
 > `--free-up` is an emergency action. If the built-in scheduler is mid-run, it

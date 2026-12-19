@@ -1873,6 +1873,10 @@ def main():
             report.write(report_target)
             sys.exit(1 if run.library_failures else 0)
 
+    # An unset shell variable must not turn into "no restriction".
+    if args.free_up_path is not None and not args.free_up_path.strip():
+        parser.error("--free-up-path needs a path")
+
     config = load_config(args.config)
 
     # The flag wins over the config in every mode, so apply it once, before any mode runs.

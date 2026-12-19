@@ -126,6 +126,9 @@ class OnDemandCleaner:
         self.libraries_processed = 0
         self.libraries_failed = 0
 
+        # Every disk path each instance reports, not only the targeted ones.
+        self.disks_by_instance = {}
+
     # -- orchestration ---------------------------------------------------------
 
     def run(self, target_bytes, free_up_path=None):
@@ -150,7 +153,7 @@ class OnDemandCleaner:
             self.run_result.end_time = datetime.now()
             return
 
-        self._gather_candidates(disks, target_bytes)
+        self._gather_candidates(disks, target_bytes, free_up_path)
 
         for disk in disks:
             self._process_disk(disk)
@@ -168,11 +171,12 @@ class OnDemandCleaner:
         Queries ``get_disk_space()`` on every configured instance, dedupes folders
         that are the same physical mount (by path), applies the optional
         ``free_up_path`` filter, and keeps only folders whose free space is below
-        the target.
+        the target. Also records every reported disk in ``disks_by_instance``.
         """
         disks = {}
-        for instances in (self.radarr, self.sonarr):
+        for service, instances in (("radarr", self.radarr), ("sonarr", self.sonarr)):
             for name, instance in instances.items():
+                own_disks = self.disks_by_instance[(service, name)] = set()
                 try:
                     disk_space = instance.get_disk_space()
                 except Exception as e:
@@ -180,13 +184,10 @@ class OnDemandCleaner:
                     continue
 
                 for folder in disk_space or []:
-                    path = folder.get("path")
-                    if path is None:
+                    path = normalize_path(folder.get("path"))
+                    if not path:
                         continue
-                    if free_up_path and not (
-                        is_subpath(path, free_up_path) or is_subpath(free_up_path, path)
-                    ):
-                        continue
+                    own_disks.add(path)
                     if path in disks:
                         # Same physical mount already recorded (e.g. reported by
                         # both a Radarr and a Sonarr instance) - don't double-count.
@@ -197,6 +198,14 @@ class OnDemandCleaner:
                         "instance": instance,
                         "libraries": [],
                     }
+
+        if free_up_path is not None:
+            # The path can be deeper than the disk it is on (/data/media on /data).
+            disk_of_path = map_path_to_disk(free_up_path, disks)
+            disks = {
+                path: disk for path, disk in disks.items()
+                if path == disk_of_path or is_subpath(path, free_up_path)
+            }
 
         if not disks:
             logger.warning(
@@ -257,21 +266,32 @@ class OnDemandCleaner:
 
         return None, None, None
 
-    def _gather_candidates(self, disks, target_bytes):
+    def _gather_candidates(self, disks, target_bytes, free_up_path=None):
         """
         Gather ordered deletion candidates from every library and bucket them onto
         the disk each item lives on, preserving library (config) order per disk.
+        Items on a disk that is not targeted, or outside ``free_up_path``, are dropped.
         """
         disk_by_path = {disk["path"]: disk for disk in disks}
-        disk_paths = list(disk_by_path.keys())
+        all_disks = set().union(*self.disks_by_instance.values())
         series_cache = {}
 
         for library in self.config.settings.get("libraries", []):
+            library_name = library.get("name", "Unknown")
+            service = "radarr" if library.get("radarr") else "sonarr"
+            own_disks = self.disks_by_instance.get((service, library.get(service)))
+            if own_disks is not None and not own_disks:
+                logger.warning(
+                    "Library '%s': skipping, the disks of %s instance '%s' are unknown",
+                    library_name, service, library.get(service),
+                )
+                self.libraries_failed += 1
+                continue
+
             instance, media_type, all_data = self._resolve_library(library, series_cache)
             if instance is None:
                 continue
 
-            library_name = library.get("name", "Unknown")
             try:
                 candidates = self.media_cleaner.get_ordered_candidates(
                     library, instance, media_type, all_data
@@ -287,13 +307,27 @@ class OnDemandCleaner:
 
             self.libraries_processed += 1
 
+            foreign_disks = set()
+
+            def targeted_disk(item):
+                item_path = item.get("path")
+                if free_up_path is not None and not is_subpath(item_path, free_up_path):
+                    return None
+                # Match against every known disk: with only the targeted ones, an item
+                # on /data would fall back to / when /data is not targeted.
+                disk_path = map_path_to_disk(item_path, all_disks)
+                if disk_path is not None and disk_path not in own_disks:
+                    foreign_disks.add(disk_path)
+                    return None
+                return disk_path if disk_path in disk_by_path else None
+
             if library.get("keep_collections_together"):
-                candidates = self._whole_collections_on_one_disk(candidates, disk_paths, library_name)
+                candidates = self._whole_collections_on_one_disk(candidates, targeted_disk, library_name)
 
             queue_by_disk = {}
             unmapped = 0
             for item in candidates:
-                disk_path = map_path_to_disk(item.get("path"), disk_paths)
+                disk_path = targeted_disk(item)
                 if disk_path is None:
                     unmapped += 1
                     continue
@@ -312,11 +346,16 @@ class OnDemandCleaner:
                 "Library '%s': %d candidate(s) on targeted disks%s",
                 library_name,
                 mapped,
-                f" ({unmapped} on other disks)" if unmapped else "",
+                f" ({unmapped} elsewhere)" if unmapped else "",
             )
+            if foreign_disks:
+                logger.warning(
+                    "Library '%s': skipped titles under %s, %s instance '%s' does not report that disk",
+                    library_name, ", ".join(sorted(foreign_disks)), service, library.get(service),
+                )
 
     @staticmethod
-    def _whole_collections_on_one_disk(candidates, disk_paths, library_name):
+    def _whole_collections_on_one_disk(candidates, targeted_disk, library_name):
         """Keep a collection only when every member sits on one targeted disk.
 
         A collection that has a member on another disk, or off the targeted disks,
@@ -326,11 +365,12 @@ class OnDemandCleaner:
         for item in candidates:
             group = item.get(COLLECTION_GROUP_KEY)
             if group:
-                disks_by_group.setdefault(group, set()).add(map_path_to_disk(item.get("path"), disk_paths))
+                disks_by_group.setdefault(group, set()).add(targeted_disk(item))
         skipped = {g for g, disks in disks_by_group.items() if len(disks) != 1 or None in disks}
         if skipped:
             logger.info(
-                "Library '%s': skipping collection(s) %s, their movies are not all on one targeted disk",
+                "Library '%s': skipping collection(s) %s, their movies are not all on one targeted disk "
+                "or not all inside --free-up-path",
                 library_name,
                 ", ".join(sorted(skipped)),
             )
@@ -354,7 +394,7 @@ class OnDemandCleaner:
         if not active:
             logger.warning(
                 "Disk '%s' is below target but has no actionable candidates "
-                "(all protected or on other disks)",
+                "(all protected, on other disks or outside --free-up-path)",
                 path,
             )
             disk["final_free"] = free_space
@@ -475,7 +515,7 @@ class OnDemandCleaner:
         instance = disk["instance"]
         try:
             for folder in instance.get_disk_space() or []:
-                if folder.get("path") == disk["path"]:
+                if normalize_path(folder.get("path")) == disk["path"]:
                     return folder.get("freeSpace", disk["free_space"])
         except Exception as e:
             logger.debug(f"Could not re-query free space for '{disk['path']}': {e}")

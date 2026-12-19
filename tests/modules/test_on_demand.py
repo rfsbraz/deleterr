@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app import deleterr
+from app.constants import COLLECTION_GROUP_KEY
 from app.on_demand import (
     OnDemandCleaner,
     is_subpath,
@@ -132,6 +134,23 @@ class TestBuildDiskTargets:
 
         assert [d["path"] for d in disks] == ["/data"]
 
+    @pytest.mark.parametrize("free_up_path, expected", [
+        ("/data", ["/data", "/data/tv"]),
+        ("/data/media", ["/data"]),
+        ("/data1", ["/data1"]),
+        ("/movies", ["/"]),
+    ])
+    def test_free_up_path_does_not_target_the_parents_of_its_disk(self, cleaner, free_up_path, expected):
+        radarr = MagicMock()
+        radarr.get_disk_space.return_value = [
+            {"path": path, "freeSpace": 100} for path in ("/", "/data", "/data/tv", "/data1")
+        ]
+        cleaner.radarr = {"R": radarr}
+
+        disks = cleaner._build_disk_targets(target_bytes=1000, free_up_path=free_up_path)
+
+        assert [d["path"] for d in disks] == expected
+
     def test_no_under_target_disks_returns_empty(self, cleaner):
         radarr = MagicMock()
         radarr.get_disk_space.return_value = [{"path": "/data", "freeSpace": 9000}]
@@ -163,6 +182,7 @@ class TestGatherCandidates:
             return [{"title": "S1", "path": "/data/tv/S1", "statistics": {"sizeOnDisk": 200}}]
 
         cleaner.media_cleaner.get_ordered_candidates.side_effect = fake_candidates
+        cleaner.disks_by_instance = {("radarr", "R"): {"/data"}, ("sonarr", "S"): {"/data"}}
 
         disk = {"path": "/data", "free_space": 0, "target": 1000,
                 "deficit": 1000, "libraries": [], "instance": radarr}
@@ -181,6 +201,7 @@ class TestGatherCandidates:
             _movie("OnDisk", "/data/movies/OnDisk", 100),
             _movie("Elsewhere", "/other/movies/Elsewhere", 100),
         ]
+        cleaner.disks_by_instance = {("radarr", "R"): {"/data"}}
 
         disk = {"path": "/data", "free_space": 0, "target": 1000,
                 "deficit": 1000, "libraries": [], "instance": radarr}
@@ -300,7 +321,7 @@ class TestProcessDisk:
         cleaner.is_dry_run = False
         instance = MagicMock()
         # After the 10th deletion the disk really has plenty free.
-        instance.get_disk_space.return_value = [{"path": "/data", "freeSpace": 2100}]
+        instance.get_disk_space.return_value = [{"path": "/data/", "freeSpace": 2100}]
         items = [_movie(f"m{i}", f"/data/m{i}", 100) for i in range(15)]
         entry = {
             "library": {"name": "Movies", "radarr": "R"},
@@ -347,6 +368,167 @@ class TestRun:
 
         assert cleaner._process_disk.call_count == 2
         cleaner._build_disk_targets.assert_called_once_with(1000, "/x")
+
+
+class TestTitlesStayOnTheirDisk:
+    """A title only counts for the disk it is really on (#469)."""
+
+    TARGET = 2000
+
+    @staticmethod
+    def _instance(disks):
+        instance = MagicMock()
+        instance.get_disk_space.return_value = [
+            {"path": path, "freeSpace": free} for path, free in disks.items()
+        ]
+        return instance
+
+    def _run(self, cleaner, paths, free_up_path=None, **library):
+        """Run with one Radarr library holding a movie per path, return the deleted paths."""
+        cleaner.config.settings["libraries"] = [{"name": "Movies", "radarr": "R", **library}]
+        cleaner.media_cleaner.get_ordered_candidates.return_value = [
+            path if isinstance(path, dict) else _movie(path, path, 100) for path in paths
+        ]
+        cleaner.run(self.TARGET, free_up_path=free_up_path)
+        return [d.title for d in cleaner.run_result.deleted_items]
+
+    @pytest.mark.parametrize("free_up_path", [None, "/data1", "/data"])
+    def test_root_below_target_leaves_media_disks_alone(self, cleaner, free_up_path):
+        cleaner.radarr = {"R": self._instance({"/": 180, "/data": 3000, "/data1": 3000})}
+
+        assert self._run(cleaner, ["/data/A", "/data1/B"], free_up_path) == []
+
+    @pytest.mark.parametrize("free_up_path, expected", [
+        (None, ["/data/A", "/data1/B"]),
+        ("/data", ["/data/A"]),
+        ("/data/", ["/data/A"]),
+        ("/data1", ["/data1/B"]),
+    ])
+    def test_media_disks_below_target_are_freed(self, cleaner, free_up_path, expected):
+        cleaner.radarr = {"R": self._instance({"/": 180, "/data": 100, "/data1": 100})}
+
+        assert self._run(cleaner, ["/data/A", "/data1/B"], free_up_path) == expected
+
+    @pytest.mark.parametrize("free_up_path, expected", [
+        (None, ["/movies/A", "/tv/B"]),
+        ("/movies", ["/movies/A"]),
+    ])
+    def test_root_as_the_only_disk_is_freed(self, cleaner, free_up_path, expected):
+        cleaner.radarr = {"R": self._instance({"/": 180})}
+
+        assert self._run(cleaner, ["/movies/A", "/tv/B"], free_up_path) == expected
+
+    def test_free_up_path_deeper_than_the_disk(self, cleaner):
+        cleaner.radarr = {"R": self._instance({"/": 180, "/data": 100})}
+
+        deleted = self._run(cleaner, ["/data/media/A", "/data/media2/B", "/data/other/C"], "/data/media")
+
+        assert deleted == ["/data/media/A"]
+
+    def test_free_up_path_above_the_disks(self, cleaner):
+        cleaner.radarr = {"R": self._instance({"/": 180, "/mnt/a": 100, "/mnt/b": 3000, "/srv": 100})}
+
+        assert self._run(cleaner, ["/mnt/a/A", "/mnt/b/B", "/srv/C"], "/mnt") == ["/mnt/a/A"]
+
+    @pytest.mark.parametrize("free_up_path", ["/other", ""])
+    def test_free_up_path_on_no_disk_deletes_nothing(self, cleaner, free_up_path):
+        cleaner.radarr = {"R": self._instance({"/data": 100})}
+
+        assert self._run(cleaner, ["/data/A"], free_up_path) == []
+
+    @pytest.mark.parametrize("own, other, path", [
+        ({"C:\\": 9000, "D:\\": 9000}, {"/": 180}, "D:\\Movies\\A"),  # Windows next to Docker
+        ({"/config": 9000}, {"/": 180}, "/movies/A"),
+        ({"/media": 9000}, {"/media/movies": 100}, "/media/movies/A"),
+        ({"/": 180}, {"/data": 9000}, "/data/A"),  # the other one knows it is not on /
+    ])
+    def test_disk_of_another_instance_does_not_count(self, cleaner, own, other, path):
+        cleaner.radarr = {"R": self._instance(own), "Other": self._instance(other)}
+
+        with patch("app.on_demand.logger") as mock_logger:
+            assert self._run(cleaner, [path]) == []
+
+        warnings = [call.args[0] % call.args[1:] for call in mock_logger.warning.call_args_list]
+        assert f"Library 'Movies': skipped titles under {next(iter(other))}, " \
+            "radarr instance 'R' does not report that disk" in warnings
+
+    def test_trailing_slash_is_the_same_disk(self, cleaner):
+        cleaner.radarr = {"R": self._instance({"/data/": 1900}), "Other": self._instance({"/data": 1900})}
+
+        assert self._run(cleaner, ["/data/A", "/data/B"]) == ["/data/A"]
+        assert cleaner.disks_by_instance == {("radarr", "R"): {"/data"}, ("radarr", "Other"): {"/data"}}
+
+    @pytest.mark.parametrize("collection, free_up_path", [
+        (("/movies/A", "/data1/B"), None),  # B is on a disk that has enough space
+        (("/data/media/A", "/data/other/B"), "/data/media"),  # B is outside the path
+    ])
+    def test_collection_with_a_member_off_target_is_skipped(self, cleaner, collection, free_up_path):
+        cleaner.radarr = {"R": self._instance({"/": 180, "/data": 100, "/data1": 3000})}
+        members = [{**_movie(path, path, 100), COLLECTION_GROUP_KEY: "Wick"} for path in collection]
+
+        deleted = self._run(
+            cleaner, [*members, "/data/media/Solo"], free_up_path, keep_collections_together=True
+        )
+
+        assert deleted == ["/data/media/Solo"]
+
+    def test_radarr_and_sonarr_on_the_same_disk(self, cleaner):
+        cleaner.is_dry_run = True
+        cleaner.radarr = {"R": self._instance({"/": 180, "/data": 1800})}
+        cleaner.sonarr = {"S": self._instance({"/": 180, "/data": 1800})}
+        cleaner.config.settings["libraries"] = [
+            {"name": "Movies", "radarr": "R"}, {"name": "Shows", "sonarr": "S"},
+        ]
+        cleaner.media_cleaner.get_ordered_candidates.side_effect = lambda library, *_: (
+            [_movie(f"M{i}", f"/data/movies/M{i}", 100) for i in range(3)] if "radarr" in library
+            else [{"title": f"S{i}", "path": f"/data/tv/S{i}", "statistics": {"sizeOnDisk": 100}}
+                  for i in range(3)]
+        )
+
+        cleaner.run(self.TARGET)
+
+        # One /data target for both, so 200 is freed once and nothing is taken for /.
+        assert [d.title for d in cleaner.run_result.deleted_items] == ["M0", "S0"]
+
+    @pytest.mark.parametrize("failure", [
+        {"side_effect": ConnectionError("down")},
+        {"return_value": []},
+        {"return_value": None},
+        {"return_value": [{"path": None, "freeSpace": 9000}, {"path": "", "freeSpace": 0}]},
+    ])
+    def test_instance_without_disks_is_skipped(self, cleaner, failure):
+        """Its titles could be on any disk, so they must not fall back to /."""
+        cleaner.radarr = {"Main": self._instance({"/": 180})}
+        cleaner.sonarr = {"Main": MagicMock()}
+        cleaner.sonarr["Main"].get_disk_space.configure_mock(**failure)
+        cleaner.config.settings["libraries"] = [
+            {"name": "Shows", "sonarr": "Main"}, {"name": "Movies", "radarr": "Main"},
+        ]
+        cleaner.media_cleaner.get_ordered_candidates.side_effect = lambda library, *_: (
+            [_movie("Movie", "/movies/Movie", 100)] if "radarr" in library
+            else [{"title": "Show", "path": "/tv/Show", "statistics": {"sizeOnDisk": 100}}]
+        )
+
+        cleaner.run(self.TARGET)
+
+        assert [d.title for d in cleaner.run_result.deleted_items] == ["Movie"]
+        assert (cleaner.libraries_processed, cleaner.libraries_failed) == (1, 1)
+
+
+@pytest.mark.parametrize("path", ["", " "])
+def test_empty_free_up_path_is_rejected(monkeypatch, capsys, path):
+    """--free-up-path "$UNSET" must not free every disk."""
+    load_config = MagicMock()
+    monkeypatch.setattr(deleterr, "load_config", load_config)
+    monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+    monkeypatch.setattr("sys.argv", ["deleterr", "--free-up", "1TB", "--free-up-path", path])
+
+    with pytest.raises(SystemExit) as exit_info:
+        deleterr.main()
+
+    assert exit_info.value.code == 2
+    assert "--free-up-path needs a path" in capsys.readouterr().err
+    load_config.assert_not_called()
 
 
 class TestUnresolvedPlexHistory:
