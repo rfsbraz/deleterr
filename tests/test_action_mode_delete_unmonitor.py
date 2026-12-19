@@ -59,8 +59,8 @@ SHOW_WRITES = [
 
 
 def _writes(instance):
-    """The calls that change something in Radarr/Sonarr, in order. Reads (get_*) are left out."""
-    return [c for c in instance.mock_calls if not c[0].startswith("get_")]
+    """The calls that change something in Radarr/Sonarr, in order. Reads (get_*) and hashing are left out."""
+    return [c for c in instance.mock_calls if not c[0].startswith(("get_", "__hash__"))]
 
 
 def _movie_library(**extra):
@@ -422,10 +422,10 @@ class TestFreeUp:
 # Candidates
 # --------------------------------------------------------------------------- #
 
-def _candidates(cleaner, library, all_data):
+def _candidates(cleaner, library, all_data, **instance):
     cleaner.get_plex_item = MagicMock(return_value=MagicMock())
     cleaner.is_movie_actionable = MagicMock(return_value=True)
-    return list(cleaner.process_library_rules({**library, "sort": {}}, MagicMock(), all_data, {}, {}))
+    return list(cleaner.process_library_rules({**library, "sort": {}}, MagicMock(), all_data, {}, {}, **instance))
 
 
 NO_FILE_MOVIE = {**MOVIE, "id": 102, "title": "Movie B", "movieFileId": 0}
@@ -467,6 +467,98 @@ class TestCandidates:
     def test_keeps_arr_entry(self):
         assert keeps_arr_entry(_movie_library()) is True
         assert keeps_arr_entry({"action_mode": "delete"}) is False
+
+
+# --------------------------------------------------------------------------- #
+# Several rules that match the same item
+# --------------------------------------------------------------------------- #
+
+class TestOverlappingRules:
+    """The entry still exists after the first rule, so a second rule must not count or remove it."""
+
+    @pytest.fixture(params=["delete_unmonitor", "delete"])
+    def second_mode(self, request):
+        return {"action_mode": request.param}
+
+    def test_second_rule_skips_the_movie(self, cleaner, second_mode):
+        radarr = MagicMock()
+        cleaner.process_movie(_movie_library(), radarr, dict(MOVIE), 0, 10)
+
+        fresh = {**MOVIE, "movieFileId": 0, "sizeOnDisk": 0}
+
+        assert _candidates(cleaner, _movie_library(**second_mode), [fresh], radarr_instance=radarr) == []
+
+    def test_second_rule_skips_the_show(self, cleaner, second_mode):
+        """Sonarr's series list is fetched once per run, so it still shows the deleted files."""
+        sonarr = _sonarr()
+        cleaner.process_show(_show_library(), sonarr, dict(SHOW), 0, 10)
+
+        assert _candidates(cleaner, _show_library(**second_mode), [dict(SHOW)], sonarr_instance=sonarr) == []
+
+    def test_same_id_on_another_instance_is_not_skipped(self, cleaner):
+        cleaner.process_movie(_movie_library(), MagicMock(), dict(MOVIE), 0, 10)
+
+        assert len(_candidates(cleaner, _movie_library(), [dict(MOVIE)], radarr_instance=MagicMock())) == 1
+
+    def test_show_with_a_file_in_use_is_not_skipped(self, cleaner):
+        sonarr = _sonarr()
+        sonarr.del_episode_file.side_effect = PyarrServerError("file is in use", {})
+        cleaner.delete_series(sonarr, dict(SHOW), keep_entry=True)
+
+        assert len(_candidates(cleaner, _show_library(), [dict(SHOW)], sonarr_instance=sonarr)) == 1
+
+    @staticmethod
+    def _free_up_disk(on_demand, instance, media_type, target, *queues):
+        """Run --free-up on one disk with a queue per (library, items). Returns the disk."""
+        disk = {
+            "path": "/data", "free_space": 0, "target": target, "deficit": target, "instance": instance,
+            "libraries": [
+                {"library": library, "instance": instance, "media_type": media_type, "queue": items}
+                for library, items in queues
+            ],
+        }
+        on_demand._process_disk(disk)
+        return disk
+
+    def test_free_up_counts_a_movie_once_and_goes_on_to_the_next(self, on_demand, second_mode):
+        radarr = MagicMock()
+        next_movie = {**MOVIE, "id": 102, "title": "Movie B", "movieFileId": 502}
+
+        disk = self._free_up_disk(
+            on_demand, radarr, "movie", 2000,
+            (_movie_library(), [dict(MOVIE), next_movie]),
+            (_movie_library(**second_mode), [dict(MOVIE)]),
+        )
+
+        assert disk["freed"] == 2000
+        assert [i.title for i in on_demand.run_result.deleted_items] == ["Movie A", "Movie B"]
+        assert _writes(radarr) == MOVIE_WRITES + [call.unmonitor_movie(102), call.del_movie_file(502)]
+
+    def test_free_up_counts_a_show_once(self, on_demand, second_mode):
+        sonarr = _sonarr()
+
+        disk = self._free_up_disk(
+            on_demand, sonarr, "show", 10000,
+            (_show_library(), [dict(SHOW)]),
+            (_show_library(**second_mode), [dict(SHOW)]),
+        )
+
+        assert disk["freed"] == 5000
+        assert _writes(sonarr) == SHOW_WRITES
+
+    def test_free_up_does_not_split_a_collection_after_a_failure(self, on_demand):
+        """The second rule tries the failed movie again, so it stops there and keeps the rest too."""
+        radarr = _failing_radarr()
+        movies = [{**MOVIE, "id": key, COLLECTION_GROUP_KEY: "Trilogy"} for key in (1, 2)]
+
+        disk = self._free_up_disk(
+            on_demand, radarr, "movie", 9000,
+            (_movie_library(), [dict(m) for m in movies]),
+            (_movie_library(), [dict(m) for m in movies]),
+        )
+
+        assert disk["freed"] == 0
+        assert _writes(radarr) == [call.unmonitor_movie(1), call.unmonitor_movie(1)]
 
 
 # --------------------------------------------------------------------------- #

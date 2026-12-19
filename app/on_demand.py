@@ -417,6 +417,10 @@ class OnDemandCleaner:
         """
         freed = None
         for member in members:
+            # The queues are filled before anything is deleted, so two rules can hold the same item.
+            if (queue_entry["instance"], member.get("id")) in self.media_cleaner.files_deleted:
+                logger.debug(f"'{member.get('title', 'Unknown')}' was already handled by another rule, skipping")
+                continue
             size = self._delete(queue_entry, member)
             if size is None:
                 break
