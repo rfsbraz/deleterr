@@ -9,13 +9,28 @@ from plexapi.server import PlexServer
 from pyarr.exceptions import PyarrResourceNotFound, PyarrServerError
 
 from app import logger
-from app.constants import COLLECTION_GROUP_KEY
+from app.constants import ACTION_DELETE_UNMONITOR, COLLECTION_GROUP_KEY
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
 from app.modules.mdblist import Mdblist
 from app.modules.trakt import Trakt
 from app.utils import parse_size_to_bytes, print_readable_freed_space
+
+
+def keeps_arr_entry(library):
+    """True if the library unmonitors items and deletes only their files (action_mode delete_unmonitor)."""
+    return library.get("action_mode") == ACTION_DELETE_UNMONITOR
+
+
+def movie_file_id(radarr_movie):
+    """The id of a Radarr movie's file, or None. Older Radarr versions only send it inside movieFile."""
+    return radarr_movie.get("movieFileId") or (radarr_movie.get("movieFile") or {}).get("id")
+
+
+def has_files(media_data):
+    """True if a Radarr movie or Sonarr series still has files on disk."""
+    return bool(movie_file_id(media_data)) or (media_data.get("statistics") or {}).get("episodeFileCount", 0) > 0
 
 DEFAULT_MAX_ACTIONS_PER_RUN = 10
 DEFAULT_SONARR_SERIES_TYPE = "standard"
@@ -437,6 +452,9 @@ class MediaCleaner:
         # {ratingKey: {collection titles}}.
         self._collection_membership = None
         self._justwatch_instances = {}  # Cache for JustWatch instances per country
+        # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
+        # entries still exist, so another rule on the same instance would match them again.
+        self.files_deleted = set()
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -781,6 +799,7 @@ class MediaCleaner:
             action_num=actions_performed,
             max_actions=max_actions_per_run,
             extra_info=f"{total_episodes} episodes",
+            unmonitor=keeps_arr_entry(library),
         )
 
         if not is_dry_run:
@@ -798,7 +817,7 @@ class MediaCleaner:
             sonarr_instance,
             sonarr_show,
     ):
-        if not self.delete_series(sonarr_instance, sonarr_show):
+        if not self.delete_series(sonarr_instance, sonarr_show, keep_entry=keeps_arr_entry(library)):
             return
 
         # Update Seerr status after successful deletion
@@ -964,6 +983,7 @@ class MediaCleaner:
             action_num=actions_performed,
             max_actions=max_actions_per_run,
             extra_info=collection_info(radarr_movie),
+            unmonitor=keeps_arr_entry(library),
         )
 
         if not is_dry_run:
@@ -975,15 +995,22 @@ class MediaCleaner:
 
         return disk_size
 
-    def delete_series(self, sonarr, sonarr_show) -> bool:
+    def delete_series(self, sonarr, sonarr_show, keep_entry=False) -> bool:
         """
         Delete a series and its episode files from Sonarr.
+
+        With keep_entry (action_mode delete_unmonitor) the series is unmonitored
+        first and only its episode files are deleted, so the entry stays in Sonarr.
+        If unmonitoring fails, nothing is deleted.
 
         Returns:
             bool: True if the series was deleted, False if deletion was skipped
                 because an episode file could not be deleted (callers must keep
                 the item pending so it is retried on the next run).
         """
+        if keep_entry:
+            sonarr.unmonitor_series(sonarr_show["id"])
+
         # PyArr doesn't support deleting the series files, so we need to do it manually
         episodes = sonarr.get_episode(sonarr_show["id"], series=True)
 
@@ -1025,7 +1052,10 @@ class MediaCleaner:
             )
             return False
 
-        sonarr.del_series(sonarr_show["id"], delete_files=True)
+        if keep_entry:
+            self.files_deleted.add((sonarr, sonarr_show["id"]))
+        else:
+            sonarr.del_series(sonarr_show["id"], delete_files=True)
         return True
 
     def delete_movie_if_allowed(
@@ -1034,14 +1064,39 @@ class MediaCleaner:
             radarr_instance,
             radarr_movie,
     ):
-        radarr_instance.del_movie(
-            radarr_movie["id"],
-            delete_files=True,
-            add_exclusion=library.get("add_list_exclusion_on_delete", False),
-        )
+        if keeps_arr_entry(library):
+            self.unmonitor_and_delete_movie_file(radarr_instance, radarr_movie)
+        else:
+            radarr_instance.del_movie(
+                radarr_movie["id"],
+                delete_files=True,
+                add_exclusion=library.get("add_list_exclusion_on_delete", False),
+            )
 
         # Update Seerr status after successful deletion
         self._update_seerr_status(library, radarr_movie, "movie")
+
+    def unmonitor_and_delete_movie_file(self, radarr_instance, radarr_movie):
+        """
+        Unmonitor a movie, then delete its file. The entry stays in Radarr (action_mode delete_unmonitor).
+
+        If unmonitoring fails, the error propagates and the file is kept, so Radarr
+        cannot download the movie again before the next run retries.
+        """
+        radarr_instance.unmonitor_movie(radarr_movie["id"])
+
+        file_id = movie_file_id(radarr_movie)
+        if not file_id:
+            logger.debug(f"'{radarr_movie['title']}' has no file in Radarr, only unmonitored it")
+            return
+
+        try:
+            radarr_instance.del_movie_file(file_id)
+        except PyarrResourceNotFound:
+            logger.debug(
+                f"Movie file already deleted for '{radarr_movie['title']}' (file ID: {file_id})"
+            )
+        self.files_deleted.add((radarr_instance, radarr_movie["id"]))
 
     def _update_seerr_status(self, library, media_data, media_type):
         """
@@ -1571,7 +1626,17 @@ class MediaCleaner:
                     self.watched_collections = self.watched_collections | item_collections
 
         unmatched = 0
+        keep_entry = keeps_arr_entry(library_config)
         for media_data in sort_media(all_data, library_config.get("sort", {}), activity_data, plex_guid_item_pair):
+            if (radarr_instance or sonarr_instance, media_data.get("id")) in self.files_deleted:
+                logger.debug(f"{media_data['title']} ({media_data['year']}) was already handled by another rule, skipping")
+                continue
+
+            if keep_entry and not has_files(media_data):
+                # Left by an earlier delete_unmonitor run, or never downloaded. There is nothing to delete.
+                logger.debug(f"{media_data['title']} ({media_data['year']}) has no files left, skipping")
+                continue
+
             plex_media_item = self.get_plex_item(
                 plex_guid_item_pair,
                 title=media_data["title"],
