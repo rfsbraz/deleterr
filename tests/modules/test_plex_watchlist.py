@@ -56,22 +56,27 @@ class FakePlexCloud:
         self.shared_users = {"User": [{"id": "2", "uuid": "shared-uuid", "title": "Guest"}]}
         self.fail_friend = False
         self.friend_watchlist_null = False
+        self.owner_metadata = None
+        self.friend_page_info = {"hasNextPage": False, "endCursor": None}
+        self.enrichment_metadata = None
 
     def request(self, method, url, **kwargs):
         if url.endswith("/api/v2/user"):
             return _response(self.owner)
         if "/library/sections/watchlist/all" in url:
             items = self.owner_movies + self.owner_shows
-            return _response({
-                "MediaContainer": {
-                    "size": len(items),
-                    "totalSize": len(items),
-                    "Metadata": items,
-                }
-            })
+            container = {
+                "size": len(items),
+                "totalSize": len(items),
+                "Metadata": items,
+            }
+            if self.owner_metadata is not None:
+                container = {"size": 0, "Metadata": self.owner_metadata}
+            return _response({"MediaContainer": container})
         if url.endswith("/library/metadata/fm1") or "/library/metadata/" in url:
+            metadata = self.friend_metadata if self.enrichment_metadata is None else self.enrichment_metadata
             return _response({
-                "MediaContainer": {"Metadata": self.friend_metadata}
+                "MediaContainer": {"Metadata": metadata}
             })
         if url.endswith("/api/v2/home/users"):
             return _response(self.home_users)
@@ -90,7 +95,7 @@ class FakePlexCloud:
                     "userV2": {
                         "watchlist": {
                             "nodes": self.friend_nodes,
-                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "pageInfo": self.friend_page_info,
                         }
                     }
                 }
@@ -207,3 +212,24 @@ def test_uppercase_friend_watchlist_types_are_kept(cloud):
 
     assert movies["tmdb"][12]["user"] == "friend"
     assert shows["tvdb"][22]["user"] == "friend"
+
+
+@pytest.mark.parametrize("metadata", [{}, False, "bad"])
+def test_malformed_owner_metadata_fails_closed(cloud, metadata):
+    cloud.owner_metadata = metadata
+    with pytest.raises(PlexWatchlistError, match="malformed metadata"):
+        PlexWatchlist("token").get_items("movie")
+
+
+@pytest.mark.parametrize("metadata", [{}, False])
+def test_malformed_enrichment_metadata_fails_closed(cloud, metadata):
+    cloud.enrichment_metadata = metadata
+    with pytest.raises(PlexWatchlistError, match="metadata"):
+        PlexWatchlist("token").get_items("movie")
+
+
+@pytest.mark.parametrize("page_info", [None, {}, {"endCursor": None}, {"hasNextPage": "no"}])
+def test_missing_friend_pagination_fails_closed(cloud, page_info):
+    cloud.friend_page_info = page_info
+    with pytest.raises(PlexWatchlistError, match="pagination"):
+        PlexWatchlist("token").get_items("movie")

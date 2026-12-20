@@ -170,7 +170,9 @@ class PlexWatchlist:
                 },
             )
             container = _media_container(response)
-            metadata = container.get("Metadata") or []
+            metadata = container.get("Metadata", [])
+            if metadata is None:
+                metadata = []
             if not isinstance(metadata, list):
                 raise PlexWatchlistError("Owner watchlist response had malformed metadata")
             items.extend(metadata)
@@ -233,8 +235,12 @@ class PlexWatchlist:
                     f"Plex watchlist of {label} was malformed"
                 )
             items.extend(nodes)
-            page_info = watchlist.get("pageInfo") or {}
-            if not page_info.get("hasNextPage"):
+            page_info = watchlist.get("pageInfo")
+            if not isinstance(page_info, dict) or not isinstance(page_info.get("hasNextPage"), bool):
+                raise PlexWatchlistError(
+                    f"Plex watchlist of {label} was missing pagination data"
+                )
+            if not page_info["hasNextPage"]:
                 break
             cursor = page_info.get("endCursor")
             if not cursor or cursor in seen_cursors:
@@ -268,7 +274,9 @@ class PlexWatchlist:
                 params={"includeGuids": 1},
             )
             container = _media_container(response)
-            metadata = container.get("Metadata") or []
+            metadata = container.get("Metadata", [])
+            if metadata is None:
+                metadata = []
             if not isinstance(metadata, list):
                 raise PlexWatchlistError(
                     f"Could not load Plex metadata for watchlist titles of {label}"
