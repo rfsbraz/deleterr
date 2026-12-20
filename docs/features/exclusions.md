@@ -9,7 +9,7 @@ Exclusions protect media from deletion. If any exclusion rule matches an item, t
 | **Metadata** | `titles`, `genres`, `collections`, `actors`, `directors`, `writers`, `producers`, `studios`, `plex_labels`, `release_years` |
 | **Radarr** | `tags`, `quality_profiles`, `paths`, `monitored` |
 | **Sonarr** | `status`, `tags`, `quality_profiles`, `paths`, `monitored` |
-| **Integrations** | [`trakt`](../integrations/trakt.md), [`mdblist`](../integrations/mdblist.md), [`imdb`](../integrations/imdb.md), [`justwatch`](../integrations/justwatch.md), [`seerr`](../integrations/overseerr.md) |
+| **Integrations** | [`trakt`](../integrations/trakt.md), [`mdblist`](../integrations/mdblist.md), [`imdb`](../integrations/imdb.md), [`justwatch`](../integrations/justwatch.md), [`seerr`](../integrations/overseerr.md), [`plex_watchlist`](../integrations/plex-watchlist.md) |
 
 !!! note "Full Plex metadata"
     Plex library listings only include some tags per item (for example, the first two genres or collections). When tag-based exclusions (`genres`, `collections`, `plex_labels`, `actors`, `directors`, `writers`, `producers`) are configured and nothing matched on the listing, Deleterr re-checks those exclusions against the item's full metadata before deciding. If loading full metadata fails, the item is skipped rather than deleted.
@@ -182,6 +182,7 @@ Deleterr integrates with external services for more advanced exclusion logic:
 | [IMDb](../integrations/imdb.md) | Protect media on public IMDb lists (URL or `ls…` id) | No |
 | [JustWatch](../integrations/justwatch.md) | Protect based on streaming availability | No |
 | [Seerr / Overseerr](../integrations/overseerr.md) | Protect or target media based on user requests | Yes |
+| [Plex watchlists](../integrations/plex-watchlist.md) | Protect media on the owner's or a readable friend's Plex watchlist | No |
 
 See each integration page for setup details and configuration options.
 

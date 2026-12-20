@@ -17,7 +17,7 @@ Deleterr identifies and deletes media files based on user-specified criteria. Se
 - [Recipes](recipes.md) - Plain-English conditions with their YAML
 - [Use with AI Agents](agents.md) - Let your agent write and check the config
 - [Exclusions](features/exclusions.md) - Protect content from deletion
-- [Integrations](integrations/trakt.md) - Trakt, MDBList, JustWatch, Seerr
+- [Integrations](integrations/trakt.md) - Trakt, MDBList, IMDb, JustWatch, Seerr, Plex watchlists
 
 ---
 
@@ -60,7 +60,7 @@ Alert your users via Email, Discord, Slack, or Telegram about content that's exp
 
 ### Smart Exclusions
 
-Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, IMDb lists, and more.
+Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, IMDb lists, Plex watchlists, and more.
 
 [Learn more about Exclusions](features/exclusions.md)
 

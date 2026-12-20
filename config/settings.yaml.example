@@ -155,6 +155,7 @@ libraries:
       #   request_status: ["approved"]  # Only consider requests with these statuses (pending, approved, declined)
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
+      # plex_watchlist: true  # Keep titles on the owner's or a readable friend's Plex watchlist. Off unless set
     # include:  # Force delete: titles with these labels or tags skip the watch and age thresholds and go first. Exclusions still win
     #   plex_labels: ["remove"]  # Add this label to a title in Plex to have it deleted
     #   radarr:

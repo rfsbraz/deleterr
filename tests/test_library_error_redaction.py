@@ -11,12 +11,13 @@ from app.deleterr import Deleterr
 from app.media_cleaner import ConfigurationError, WatchDataError
 from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
+from app.modules.plex_watchlist import PlexWatchlistError
 from app.modules.tautulli import TautulliApiError
 from app.modules.trakt import TraktError
 
 
 @pytest.mark.parametrize("error_type", [
-    ConfigurationError, WatchDataError, TautulliApiError, TraktError, MdblistError, ImdbError, RuntimeError,
+    ConfigurationError, WatchDataError, TautulliApiError, TraktError, MdblistError, ImdbError, PlexWatchlistError, RuntimeError,
 ])
 def test_library_failure_redacts_before_logging_or_recording(error_type):
     settings = {

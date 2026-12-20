@@ -86,6 +86,20 @@ libraries:
 
 A title with the `remove` label skips the watch and age rules and goes first. A `keep` label still wins over `remove`. To save a title, remove its `remove` label before the next run. See [Force Delete](features/force-delete.md).
 
+### "Keep anything on a Plex watchlist"
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    last_watched_threshold: 365
+    exclude:
+      plex_watchlist: true
+```
+
+This keeps a title if it is on the token owner's watchlist or on a Plex friend's watchlist that the owner can read. It is off unless you set it. Managed Home users, shared users who are not friends, and private friend watchlists cannot be read. See [Plex Watchlists](integrations/plex-watchlist.md).
+
 ### "Keep anything released in the last three years, and everything from Studio Ghibli"
 
 ```yaml

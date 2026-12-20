@@ -1,0 +1,42 @@
+# Config that protects titles on readable Plex watchlists.
+# Existing configs that omit exclude.plex_watchlist keep the previous behavior.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 30
+    added_at_threshold: 90
+    max_actions_per_run: 10
+    exclude:
+      titles: ["Forrest Gump"]
+      plex_watchlist: true
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    series_type: standard
+    action_mode: "delete"
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    exclude:
+      plex_watchlist: true

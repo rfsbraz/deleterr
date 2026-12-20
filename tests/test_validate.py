@@ -651,6 +651,16 @@ def _checks_requesters(value):
     return seerr.get_request_data.called
 
 
+def _checks_plex_watchlist(value):
+    from app.media_cleaner import MediaCleaner
+
+    cleaner = MediaCleaner.__new__(MediaCleaner)
+    cleaner.plex_watchlist = MagicMock()
+    cleaner.plex_watchlist.get_items.return_value = {"tmdb": {1: {"user": "owner"}}}
+    cleaner.get_plex_watchlist_items("movie", {"exclude": {"plex_watchlist": value}})
+    return cleaner.plex_watchlist.get_items.called
+
+
 CONSUMERS = {
     "libraries.allow_empty_watch_history": _guard_allows,
     "notifications.notify_on_dry_run": _notifies_on_dry_run,
@@ -669,6 +679,7 @@ CONSUMERS = {
     "libraries.exclude.seerr.update_status": _updates_seerr,
     "libraries.exclude.seerr.include_pending": _protects_pending_requests,
     "libraries.exclude.seerr.protect_unwatched_requesters.enabled": _checks_requesters,
+    "libraries.exclude.plex_watchlist": _checks_plex_watchlist,
 }
 
 # Every other bool in the schema, and why it is not read by truthiness alone.

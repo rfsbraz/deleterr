@@ -72,6 +72,7 @@ nav:
     - IMDb: integrations/imdb.md
     - JustWatch: integrations/justwatch.md
     - Seerr / Overseerr: integrations/overseerr.md
+    - Plex Watchlists: integrations/plex-watchlist.md
     - Tracearr: integrations/tracearr.md
   - Operations:
     - Command Line: cli.md

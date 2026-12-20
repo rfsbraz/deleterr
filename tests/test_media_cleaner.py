@@ -339,6 +339,7 @@ def test_process_library(
         mock_get_config_value.return_value,  # preview_next defaults to max_actions_per_run
         mdblist_items={},
         imdb_items={},
+        plex_watchlist_items={},
     )
     assert result == (5, [{"title": "Show"}], [])
 
@@ -398,7 +399,8 @@ def test_process_shows(mock_process_show, mock_process_library_rules, standard_c
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     mock_process_show.assert_called_once()
     saved_space, deleted_items, preview_candidates = result
@@ -439,7 +441,8 @@ def test_process_shows_with_delay(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     mock_process_show.assert_called_once()
     mock_sleep.assert_called_once_with(10)
@@ -483,7 +486,8 @@ def test_process_shows_max_actions(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     assert mock_process_show.call_count == 10
     # Returns 3-tuple (saved_space, deleted_items, preview_candidates) - preview is empty when preview_next=0 (default)
@@ -1148,7 +1152,8 @@ def test_process_movies(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, movies_library, radarr_instance.get_movies(), movie_activity, trakt_movies,
-        radarr_instance=radarr_instance, mdblist_items={}, imdb_items={}
+        radarr_instance=radarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     assert mock_process_movie.call_count == max_actions_per_run
     assert mock_sleep.call_count == max_actions_per_run
