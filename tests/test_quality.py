@@ -23,7 +23,7 @@ from app.schema import DeleterrConfig, find_unknown_keys
 from app.validate import check_rules
 
 
-def movie_file(resolution="1920x1080", codec="x264", bitrate=8000, quality_resolution=1080):
+def movie_file(resolution="1920x1080", codec="x264", bitrate=8_000_000, quality_resolution=1080):
     return {
         "id": 1,
         "quality": {"quality": {"name": f"Bluray-{quality_resolution}p", "resolution": quality_resolution}},
@@ -103,14 +103,17 @@ class TestNormalize:
         assert normalize_resolution("3840x2160") == 2160
         assert normalize_resolution("1920x800") == 1080
         assert normalize_resolution(1080) == 1080
+        assert normalize_resolution("0x0") is None
+        assert normalize_resolution("0") is None
+        assert normalize_resolution(0) is None
 
     def test_codec_aliases(self):
         assert normalize_codec("x265") == "hevc"
         assert normalize_codec("H.264") == "h264"
         assert normalize_codec("AV1") == "av1"
 
-    def test_bitrate_reads_kbps(self):
-        assert parse_bitrate(12500) == 12500
+    def test_bitrate_converts_arr_bits_per_second_to_kbps(self):
+        assert parse_bitrate(12_500_000) == 12500
         assert parse_bitrate("8 000 kbps") == 8000
         assert parse_bitrate(0) is None
 
@@ -122,7 +125,7 @@ class TestFileMatching:
         assert library_quality_rules({"name": "Movies"}) == (None, None)
 
     def test_file_matches_every_set_field(self):
-        quality = file_quality(movie_file("3840x2160", "hevc", 45000, 2160))
+        quality = file_quality(movie_file("3840x2160", "hevc", 45_000_000, 2160))
         assert file_matches(quality, {"resolutions": ["4k"], "video_codecs": ["x265"]}) is True
         assert file_matches(quality, {"resolutions": ["1080p"]}) is False
         assert file_matches(quality, {"min_bitrate": 40000}) is True
@@ -136,10 +139,17 @@ class TestFileMatching:
         quality = file_quality({"quality": {"quality": {"resolution": 2160}}})
         assert quality["resolution"] == 2160
 
+    def test_zero_media_info_resolution_falls_back(self):
+        quality = file_quality({
+            "mediaInfo": {"resolution": "0x0"},
+            "quality": {"quality": {"resolution": 2160}},
+        })
+        assert quality["resolution"] == 2160
+
     def test_show_exclusion_matches_any_episode_and_limit_needs_every_file(self):
         files = [
-            movie_file("1920x1080", "x264", 8000, 1080),
-            movie_file("3840x2160", "hevc", 40000, 2160),
+            movie_file("1920x1080", "x264", 8_000_000, 1080),
+            movie_file("3840x2160", "hevc", 40_000_000, 2160),
         ]
         assert any_file_matches(files, {"resolutions": ["2160p"]}) is True
         assert all_files_match(files, {"resolutions": ["2160p"]}) is False
@@ -150,7 +160,7 @@ class TestMovieLibraryRules:
     def test_existing_library_without_quality_is_unchanged(self, media_cleaner):
         movies = [
             radarr_movie("Film A", movie_file(), 1),
-            radarr_movie("Film B", movie_file("3840x2160", "hevc", 40000, 2160), 2),
+            radarr_movie("Film B", movie_file("3840x2160", "hevc", 40_000_000, 2160), 2),
         ]
         radarr = _setup_movies(media_cleaner, movies)
 
@@ -162,7 +172,7 @@ class TestMovieLibraryRules:
     def test_quality_limit_only_deletes_matching_resolution(self, media_cleaner):
         movies = [
             radarr_movie("HD Film", movie_file(), 1),
-            radarr_movie("UHD Film", movie_file("3840x2160", "hevc", 40000, 2160), 2),
+            radarr_movie("UHD Film", movie_file("3840x2160", "hevc", 40_000_000, 2160), 2),
         ]
         radarr = _setup_movies(media_cleaner, movies)
         library = {**LIBRARY, "quality": {"resolutions": ["2160p"]}}
@@ -173,8 +183,8 @@ class TestMovieLibraryRules:
 
     def test_exclude_quality_keeps_high_bitrate_files(self, media_cleaner):
         movies = [
-            radarr_movie("Encode", movie_file(bitrate=8000), 1),
-            radarr_movie("Remux", movie_file(bitrate=45000), 2),
+            radarr_movie("Encode", movie_file(bitrate=8_000_000), 1),
+            radarr_movie("Remux", movie_file(bitrate=45_000_000), 2),
         ]
         radarr = _setup_movies(media_cleaner, movies)
         library = {**LIBRARY, "exclude": {"quality": {"min_bitrate": 40000}}}
@@ -186,8 +196,8 @@ class TestMovieLibraryRules:
     def test_exclude_and_limit_work_together(self, media_cleaner):
         movies = [
             radarr_movie("HD Film", movie_file(), 1),
-            radarr_movie("UHD Encode", movie_file("3840x2160", "hevc", 18000, 2160), 2),
-            radarr_movie("UHD Remux", movie_file("3840x2160", "hevc", 60000, 2160), 3),
+            radarr_movie("UHD Encode", movie_file("3840x2160", "hevc", 18_000_000, 2160), 2),
+            radarr_movie("UHD Remux", movie_file("3840x2160", "hevc", 60_000_000, 2160), 3),
         ]
         radarr = _setup_movies(media_cleaner, movies)
         library = {
@@ -217,13 +227,24 @@ class TestMovieLibraryRules:
         movie["movieFileId"] = 9
         movie["movieFile"] = None
         radarr = _setup_movies(media_cleaner, [movie])
-        radarr.get_movie_file.return_value = movie_file("3840x2160", "hevc", 20000, 2160)
+        radarr.get_movie_file.return_value = movie_file("3840x2160", "hevc", 20_000_000, 2160)
         library = {**LIBRARY, "quality": {"resolutions": ["4k"]}}
 
         titles = _titles(media_cleaner.get_ordered_candidates(library, radarr, "movie"))
 
         assert titles == ["UHD Film"]
         radarr.get_movie_file.assert_called_once_with(9)
+
+    def test_empty_file_list_is_kept_when_excluding_by_quality(self, media_cleaner):
+        movie = radarr_movie("No File Info", None, 1)
+        movie["movieFileId"] = 0
+        movie["movieFile"] = None
+        radarr = _setup_movies(media_cleaner, [movie])
+        library = {**LIBRARY, "exclude": {"quality": {"resolutions": ["2160p"]}}}
+
+        titles = _titles(media_cleaner.get_ordered_candidates(library, radarr, "movie"))
+
+        assert titles == []
 
     def test_unreadable_file_quality_is_kept(self, media_cleaner):
         movie = radarr_movie("Mystery", None, 1)
@@ -279,7 +300,7 @@ class TestShowLibraryRules:
             },
         ]
         files = {
-            11: [movie_file(), movie_file("3840x2160", "hevc", 40000, 2160)],
+            11: [movie_file(), movie_file("3840x2160", "hevc", 40_000_000, 2160)],
             12: [movie_file()],
         }
         sonarr = self._setup_shows(media_cleaner, shows, files)
@@ -307,8 +328,8 @@ class TestShowLibraryRules:
             },
         ]
         files = {
-            11: [movie_file(), movie_file("3840x2160", "hevc", 40000, 2160)],
-            12: [movie_file("3840x2160", "hevc", 40000, 2160)],
+            11: [movie_file(), movie_file("3840x2160", "hevc", 40_000_000, 2160)],
+            12: [movie_file("3840x2160", "hevc", 40_000_000, 2160)],
         }
         sonarr = self._setup_shows(media_cleaner, shows, files)
         library = {

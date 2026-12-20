@@ -2170,7 +2170,7 @@ class MediaCleaner:
 
         files = self._load_quality_files(media_data, radarr_instance, sonarr_instance)
         title = media_data.get("title")
-        if files is None:
+        if not files:
             if exclude_rules:
                 logger.debug(f"{title} kept because file quality could not be read")
                 return self._rejected(

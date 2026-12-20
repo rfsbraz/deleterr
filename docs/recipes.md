@@ -101,7 +101,7 @@ libraries:
         min_bitrate: 40000
 ```
 
-`quality` limits deletion to files that match. `exclude.quality` keeps matching files. Bitrate is the video bitrate in kbps from Radarr. See [Quality Rules](features/quality.md).
+`quality` limits deletion to files that match. `exclude.quality` keeps matching files. Config bitrate is kbps; Radarr and Sonarr store bits per second, and Deleterr converts that. See [Quality Rules](features/quality.md).
 
 ### "Keep anything released in the last three years, and everything from Studio Ghibli"
 

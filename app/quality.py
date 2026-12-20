@@ -94,7 +94,8 @@ def normalize_resolution(value) -> Optional[int]:
             return _bucket_size(int(parts[0]), int(parts[1]))
     digits = "".join(ch for ch in text if ch.isdigit())
     if digits:
-        return _bucket_height(int(digits))
+        height = int(digits)
+        return _bucket_height(height) if height > 0 else None
     return None
 
 
@@ -109,17 +110,26 @@ def normalize_codec(value) -> Optional[str]:
 
 
 def parse_bitrate(value) -> Optional[int]:
-    """Read a video bitrate in kbps. Zero and unreadable values count as unknown."""
+    """Read Arr mediaInfo.videoBitrate (bits/s) and return kbps.
+
+    Zero and unreadable values count as unknown. A string that already names
+    kbps is kept in kbps so tests and docs can talk in the config unit.
+    """
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        bitrate = int(value)
-        return bitrate if bitrate > 0 else None
-    digits = "".join(ch for ch in str(value) if ch.isdigit())
+        return _bps_to_kbps(int(value))
+
+    text = str(value).strip().lower()
+    digits = "".join(ch for ch in text if ch.isdigit())
     if not digits:
         return None
-    bitrate = int(digits)
-    return bitrate if bitrate > 0 else None
+    amount = int(digits)
+    if "kbps" in text or "kb/s" in text:
+        return amount if amount > 0 else None
+    if "mbps" in text or "mb/s" in text:
+        return amount * 1000 if amount > 0 else None
+    return _bps_to_kbps(amount)
 
 
 def file_quality(file_obj) -> dict:
@@ -207,13 +217,22 @@ def all_files_match(files, rules) -> Optional[bool]:
     return None if unknown else True
 
 
-def _bucket_height(height: int) -> int:
+def _bps_to_kbps(bits_per_second: int) -> Optional[int]:
+    if bits_per_second <= 0:
+        return None
+    kbps = int(round(bits_per_second / 1000))
+    return kbps if kbps > 0 else None
+
+
+def _bucket_height(height: int) -> Optional[int]:
     """Group a pixel height with the usual 480p/720p/1080p/2160p class."""
     return _bucket_size(0, height)
 
 
-def _bucket_size(width: int, height: int) -> int:
+def _bucket_size(width: int, height: int) -> Optional[int]:
     """Group a frame size. Widescreen crops keep the class of their width."""
+    if width <= 0 and height <= 0:
+        return None
     if width >= 3200 or height >= 2000:
         return 2160
     if width >= 2400 or height >= 1400:
@@ -226,4 +245,4 @@ def _bucket_size(width: int, height: int) -> int:
         return 576
     if width >= 600 or height >= 400:
         return 480
-    return height or width
+    return height or width or None

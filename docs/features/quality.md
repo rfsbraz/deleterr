@@ -39,7 +39,7 @@ A file matches a block when it satisfies every field that is set. A list matches
 
 Radarr stores them on the movie file. Sonarr stores them on each episode file. Deleterr reads `mediaInfo.resolution`, `mediaInfo.videoCodec` and `mediaInfo.videoBitrate`. If the listing does not include the movie file, Deleterr asks Radarr for that file. Resolution can fall back to the Arr quality definition when MediaInfo has none.
 
-Bitrate is the video bitrate in kbps, as Radarr and Sonarr report it.
+Config bitrate is kbps. Radarr and Sonarr store `mediaInfo.videoBitrate` in bits per second, and Deleterr converts that to kbps before comparing.
 
 ## Movies and shows
 
@@ -48,7 +48,7 @@ Bitrate is the video bitrate in kbps, as Radarr and Sonarr report it.
 
 ## When file info is missing
 
-If Deleterr cannot read the needed file info, it keeps the title. A failed lookup never causes a deletion.
+If Deleterr cannot read the needed file info, or a title has no files, it keeps the title. A failed lookup never causes a deletion.
 
 ## Force delete and Leaving Soon
 
