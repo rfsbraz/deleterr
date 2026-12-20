@@ -688,7 +688,7 @@ class LibraryConfig(BaseModel):
     )
     root_folder: Optional[str] = Field(
         default=None,
-        description="Only act on items whose Radarr/Sonarr path is this root folder. Use with a delete library to remove items already in the archive",
+        description="Only act on items whose Radarr/Sonarr path is this root folder. Use with a delete library to remove items already in the archive. Must be a non-empty path when set",
         json_schema_extra={"example": "/data/archive/movies"},
     )
     watch_status: Optional[Literal["watched", "unwatched"]] = Field(

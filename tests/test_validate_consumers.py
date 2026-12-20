@@ -62,6 +62,7 @@ def process_shows(settings=None, **kwargs):
     cleaner.config.settings = settings or {}
     cleaner.process_library_rules.return_value = shows()
     cleaner.process_show.return_value = 5
+    cleaner._reconcile_pending_moves.return_value = (0, [])
     args = dict(library={}, max_actions_per_run=1, preview_next=0)
     args.update(kwargs)
     real_sleep = time.sleep

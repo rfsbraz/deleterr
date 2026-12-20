@@ -44,9 +44,18 @@ def move_root_folder(library):
 
 
 def library_root_folder(library):
-    """Root folder this library is limited to, if any."""
+    """Root folder this library is limited to, if any.
+
+    An omitted value means the library is not limited. An explicitly configured
+    empty, whitespace-only, or non-string value is invalid and matches nothing,
+    so a delete rule cannot fall back to the whole library.
+    """
+    if "root_folder" not in library or library.get("root_folder") is None:
+        return None
     root = library.get("root_folder")
-    return root.strip() if isinstance(root, str) and root.strip() else None
+    if isinstance(root, str) and root.strip():
+        return root.strip()
+    return ""
 
 
 def item_in_root_folder(media_data, root_folder):
@@ -65,6 +74,29 @@ def movie_file_in_root_folder(media_data, root_folder):
     if not file_path:
         return None
     return path_is_under(file_path, root_folder)
+
+
+def item_move_unfinished(media_data, root_folder):
+    """True when a move has been requested but the files are not in ``root_folder`` yet.
+
+    Radarr points the movie path at the archive while the copy is still running.
+    Sonarr keeps the old path and sets ``pendingPath`` until the files arrive.
+    """
+    if not root_folder or not isinstance(media_data, dict):
+        return False
+    if media_data.get("pendingPath"):
+        return True
+    if item_in_root_folder(media_data, root_folder) and movie_file_in_root_folder(media_data, root_folder) is False:
+        return True
+    return False
+
+
+def _command_id(command):
+    """Radarr command id, or 0 when the command has no usable id."""
+    try:
+        return int(command.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _command_moves_movie(command, movie_id):
@@ -882,6 +914,12 @@ class MediaCleaner:
         deleted_items = []
         preview_candidates = []
 
+        reconciled_space, reconciled_items = self._reconcile_pending_moves(
+            library, sonarr_instance, all_show_data, "show"
+        )
+        saved_space += reconciled_space
+        deleted_items.extend(reconciled_items)
+
         try:
             for sonarr_show in self.process_library_rules(
                     library, plex_library, all_show_data, show_activity, trakt_items,
@@ -1144,6 +1182,11 @@ class MediaCleaner:
         preview_candidates = []
 
         all_movie_data = radarr_instance.get_movies()
+        reconciled_space, reconciled_items = self._reconcile_pending_moves(
+            library, radarr_instance, all_movie_data, "movie"
+        )
+        saved_space += reconciled_space
+        deleted_items.extend(reconciled_items)
 
         try:
             candidates = self.process_library_rules(
@@ -1394,19 +1437,26 @@ class MediaCleaner:
             commands = get_commands() or []
         except Exception as e:
             logger.error(f"Could not check whether '{title}' finished moving: {e}")
-            return "failed"
+            return "absent"
         if not isinstance(commands, list):
             return "absent"
-        matching = [command for command in commands if _command_moves_movie(command, movie_id)]
+        matching = [
+            (index, command)
+            for index, command in enumerate(commands)
+            if _command_moves_movie(command, movie_id)
+        ]
         if not matching:
             return "absent"
-        statuses = {str(command.get("status") or "").lower() for command in matching}
-        if statuses & {"failed", "aborted", "cancelled", "canceled", "orphaned"}:
+        # Older attempts stay in Radarr's command list. Only the newest one
+        # describes the move that is running or just finished.
+        _, command = max(matching, key=lambda item: (_command_id(item[1]), item[0]))
+        status = str(command.get("status") or "").lower()
+        if status in {"failed", "aborted", "cancelled", "canceled", "orphaned"}:
             logger.error(f"Radarr failed to move '{title}' to the archive. Will retry on next run.")
             return "failed"
-        if statuses & {"queued", "started"}:
+        if status in {"queued", "started"}:
             return "running"
-        if "completed" in statuses:
+        if status == "completed":
             return "completed"
         return "running"
 
@@ -1453,6 +1503,66 @@ class MediaCleaner:
                 )
                 return False
             time.sleep(MOVE_POLL_SECONDS)
+
+    def _reconcile_pending_moves(self, library, media_instance, items, media_type):
+        """Finish moves that Radarr or Sonarr already started on an earlier run.
+
+        A timed-out Radarr move can leave the stored path in the archive while
+        the files are still copying. Those titles are not archived yet, so this
+        waits for them before the archive-delete stage can see them.
+        """
+        if not moves_to_archive(library) or self.config.settings.get("dry_run", True):
+            return 0, []
+        root_folder = move_root_folder(library)
+        if not root_folder:
+            return 0, []
+
+        moved = []
+        saved_space = 0
+        if not isinstance(items, list):
+            return 0, []
+        for item in items:
+            if not self._move_still_running(media_instance, item, root_folder, media_type):
+                continue
+            title = item.get("title", "Unknown")
+            logger.info(f"Waiting for '{title}' to finish moving to '{root_folder}'")
+            if media_type == "movie":
+                finished = self._wait_until_moved(
+                    lambda item_id=item["id"]: media_instance.get_movie_by_id(item_id),
+                    root_folder,
+                    title,
+                    radarr_instance=media_instance,
+                    movie_id=item["id"],
+                )
+                size = item.get("sizeOnDisk", 0)
+            else:
+                finished = self._wait_until_moved(
+                    lambda item_id=item["id"]: media_instance.get_series_by_id(item_id),
+                    root_folder,
+                    title,
+                )
+                size = item.get("statistics", {}).get("sizeOnDisk", 0)
+            if not finished:
+                continue
+            self.files_moved.add((media_instance, item["id"]))
+            moved.append(item)
+            saved_space += size
+        return saved_space, moved
+
+    def _move_still_running(self, media_instance, item, root_folder, media_type):
+        """True if this item's archive move has started and has not finished."""
+        if item_move_unfinished(item, root_folder):
+            if media_type != "movie":
+                return True
+            state = self._radarr_move_state(media_instance, item.get("id"), item.get("title", "Unknown"))
+            # A failed command can be retried. A running or already-cleared
+            # command still needs the files to arrive before the item is archived.
+            return state != "failed"
+        if media_type == "movie" and item_in_root_folder(item, root_folder):
+            return self._radarr_move_state(
+                media_instance, item.get("id"), item.get("title", "Unknown")
+            ) == "running"
+        return False
 
     def scan_plex_library(self, library):
         """Ask Plex to scan the library so moved files stay playable."""
@@ -2018,15 +2128,39 @@ class MediaCleaner:
 
             archive_root = move_root_folder(library_config)
             if moves_to_archive(library_config) and archive_root and item_in_root_folder(media_data, archive_root):
-                logger.debug(
-                    f"{media_data['title']} ({media_data['year']}) is already in '{archive_root}', skipping"
-                )
-                continue
+                unfinished = item_move_unfinished(media_data, archive_root)
+                if radarr_instance is not None and not unfinished:
+                    unfinished = self._radarr_move_state(
+                        radarr_instance, media_data.get("id"), media_data.get("title", "Unknown")
+                    ) == "running"
+                if not unfinished:
+                    logger.debug(
+                        f"{media_data['title']} ({media_data['year']}) is already in '{archive_root}', skipping"
+                    )
+                    continue
+                if self._move_still_running(
+                    radarr_instance or sonarr_instance, media_data, archive_root,
+                    "movie" if radarr_instance is not None else "show",
+                ):
+                    logger.debug(
+                        f"{media_data['title']} ({media_data['year']}) is still moving to '{archive_root}', skipping"
+                    )
+                    continue
 
             only_root = library_root_folder(library_config)
-            if only_root and not item_in_root_folder(media_data, only_root):
+            if only_root is not None and (
+                not only_root
+                or not item_in_root_folder(media_data, only_root)
+                or item_move_unfinished(media_data, only_root)
+                or (
+                    radarr_instance is not None
+                    and self._radarr_move_state(
+                        radarr_instance, media_data.get("id"), media_data.get("title", "Unknown")
+                    ) == "running"
+                )
+            ):
                 logger.debug(
-                    f"{media_data['title']} ({media_data['year']}) is not in '{only_root}', skipping"
+                    f"{media_data['title']} ({media_data['year']}) is not ready in '{only_root}', skipping"
                 )
                 continue
 

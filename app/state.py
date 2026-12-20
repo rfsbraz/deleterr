@@ -154,8 +154,12 @@ def find_leaving_soon_state_key_collisions(libraries: list) -> list[str]:
         return errors
 
     # Same-library peers with identical fingerprints need unique ids.
+    # Generated archive-delete stages inherit the parent fingerprint and already
+    # receive their own id, so they are not user rules that still need one.
     by_name = {}
     for index, lib in leaving_soon_libs:
+        if lib.get("_archive_stage"):
+            continue
         by_name.setdefault(lib.get("name", "Unknown"), []).append((index, lib))
 
     for name, peers in by_name.items():

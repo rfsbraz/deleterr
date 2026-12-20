@@ -1534,6 +1534,15 @@ class Deleterr:
         foreign_plex_items = self._refresh_foreign_plex_items(
             library, plex_library, foreign_plex_items
         )
+        if getattr(self, "_death_row_read_failed", False):
+            # The earlier snapshot can miss items a sibling stage just tagged.
+            # Rewriting from that snapshot would drop those tags and their timers.
+            logger.error(
+                "Skipping leaving_soon rewrite for library '%s' because the "
+                "death-row refresh failed; waiting items and timers are left unchanged",
+                library_name,
+            )
+            return
 
         # Process leaving_soon - tag preview items for next run
         resolved_plex_items = self.media_cleaner.process_leaving_soon(

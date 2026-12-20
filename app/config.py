@@ -679,6 +679,7 @@ class Config:
             self.validate_disk_size_threshold(library)
             self.validate_trakt_configuration(library, trakt_configured)
             self.validate_action_mode(library)
+            self.validate_library_root_folder(library)
             self.validate_watch_status(library)
             self.validate_sort_configuration(library)
             self.validate_settings_for_instance(library)
@@ -791,6 +792,16 @@ class Config:
                 self.log_and_exit(
                     f"Library '{library['name']}': action_mode 'move' requires move.root_folder."
                 )
+
+    def validate_library_root_folder(self, library):
+        """Reject an explicit library root_folder that cannot limit the rule."""
+        if "root_folder" not in library:
+            return
+        root = library.get("root_folder")
+        if not isinstance(root, str) or not root.strip():
+            self.log_and_exit(
+                f"Library '{library.get('name')}': root_folder must be a non-empty path."
+            )
 
     def validate_move_root_folders(self):
         """Each move library's root folder must already exist on its Radarr or Sonarr instance."""

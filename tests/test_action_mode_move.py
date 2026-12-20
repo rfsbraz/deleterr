@@ -10,6 +10,8 @@ from app.media_cleaner import (
     PartialDeletionError,
     archive_delete_library,
     item_in_root_folder,
+    item_move_unfinished,
+    library_root_folder,
     moves_to_archive,
 )
 from app.modules.notifications.manager import NotificationManager
@@ -644,3 +646,159 @@ class TestConfigAndReport:
         preserved = deleterr._refresh_foreign_plex_items(library, MagicMock(), [])
 
         assert preserved == [archive_item]
+
+    def test_move_library_with_archive_leaving_soon_does_not_need_an_id(self):
+        settings = {
+            "libraries": [
+                _movie_library(
+                    leaving_soon={"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+                    move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+                ),
+            ],
+            "radarr": [{"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}],
+        }
+
+        assert Config(settings).validate_leaving_soon_state_keys() is True
+
+    def test_failed_leaving_soon_refresh_skips_the_rewrite(self, config, tmp_path):
+        from app.deleterr import Deleterr
+        from app.state import StateManager
+
+        library = _movie_library(
+            leaving_soon={"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+        config.settings["libraries"] = [library]
+        config.settings["dry_run"] = False
+        deleterr = object.__new__(Deleterr)
+        deleterr.config = config
+        deleterr.state_manager = StateManager(state_file=str(tmp_path / "state.json"))
+        deleterr.media_server = MagicMock()
+        deleterr.media_server.get_library.return_value = MagicMock()
+        deleterr.media_cleaner = MagicMock()
+        deleterr.notifications = MagicMock()
+
+        def fail_refresh(*_args, **_kwargs):
+            deleterr._death_row_read_failed = True
+            return []
+
+        deleterr._refresh_foreign_plex_items = fail_refresh
+        deleterr._process_library_leaving_soon(library, [dict(MOVIE)], "movie")
+
+        deleterr.media_cleaner.process_leaving_soon.assert_not_called()
+        assert deleterr.state_manager.get_tagged_dates(
+            archive_delete_library(library)["id"]
+        ) == {}
+
+    def test_empty_library_root_folder_is_a_startup_error(self):
+        validator = Config({
+            "libraries": [{
+                "name": "Movies",
+                "radarr": "Radarr",
+                "action_mode": "delete",
+                "root_folder": "  ",
+            }],
+            "radarr": [{"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}],
+        })
+
+        with patch("app.config.hang_on_error", side_effect=SystemExit(1)), pytest.raises(SystemExit):
+            validator.validate_library_root_folder(validator.settings["libraries"][0])
+
+    def test_invalid_library_root_folder_matches_nothing(self, cleaner):
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "action_mode": "delete",
+            "root_folder": "",
+        }
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        plex_item = MagicMock()
+
+        assert library_root_folder(library) == ""
+        with patch.object(cleaner, "_find_plex_item", return_value=plex_item), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=[MOVIE, ARCHIVED_MOVIE]):
+            candidates = list(cleaner.process_library_rules(
+                library, plex_library, [MOVIE, ARCHIVED_MOVIE], {}, {}, radarr_instance=MagicMock()
+            ))
+
+        assert candidates == []
+
+    def test_archive_delete_skips_a_movie_whose_files_are_still_moving(self, cleaner):
+        pending = {
+            **MOVIE,
+            "path": "/data/archive/movies/Movie A",
+            "movieFile": {"path": "/data/movies/Movie A/Movie A.mkv"},
+        }
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "action_mode": "delete",
+            "root_folder": "/data/archive/movies",
+        }
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        plex_item = MagicMock()
+
+        assert item_move_unfinished(pending, "/data/archive/movies")
+        with patch.object(cleaner, "_find_plex_item", return_value=plex_item), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=[pending, ARCHIVED_MOVIE]):
+            candidates = list(cleaner.process_library_rules(
+                library, plex_library, [pending, ARCHIVED_MOVIE], {}, {}, radarr_instance=MagicMock()
+            ))
+
+        assert [item["path"] for item in candidates] == [ARCHIVED_MOVIE["path"]]
+        assert candidates[0]["movieFile"]["path"].startswith("/data/archive/movies/")
+
+    def test_later_run_finishes_a_pending_radarr_move(self, cleaner):
+        pending = {
+            **MOVIE,
+            "path": "/data/archive/movies/Movie A",
+            "movieFile": {"path": "/data/movies/Movie A/Movie A.mkv"},
+        }
+        radarr = MagicMock()
+        radarr.get_movies.return_value = [pending]
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        radarr.get_commands.return_value = [{
+            "id": 9,
+            "name": "BulkMoveMovie",
+            "status": "completed",
+            "body": {"movies": [{"movieId": 101}]},
+        }]
+        plex_library = MagicMock()
+        cleaner.get_plex_library.return_value = plex_library
+        cleaner.process_library_rules = MagicMock(return_value=[])
+
+        space, moved, _preview = cleaner.process_movies(
+            _movie_library(), radarr, plex_library, {}, {}, 10,
+        )
+
+        assert space == 1000
+        assert [item["title"] for item in moved] == ["Movie A"]
+        radarr.move_movie.assert_not_called()
+        plex_library.update.assert_called_once()
+
+    def test_older_failed_radarr_command_does_not_block_a_retry(self, cleaner):
+        radarr = MagicMock()
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        radarr.get_commands.return_value = [
+            {
+                "id": 1,
+                "name": "BulkMoveMovie",
+                "status": "failed",
+                "body": {"movies": [{"movieId": 101}]},
+            },
+            {
+                "id": 2,
+                "name": "BulkMoveMovie",
+                "status": "completed",
+                "body": {"movies": [{"movieId": 101}]},
+            },
+        ]
+
+        freed = cleaner.process_movie(_movie_library(), radarr, dict(MOVIE), 1, 10)
+
+        assert freed == 1000
+        assert (radarr, 101) in cleaner.files_moved
