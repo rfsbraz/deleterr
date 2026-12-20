@@ -57,14 +57,16 @@ services:
     restart: unless-stopped
 ```
 
-By default, Deleterr runs weekly on Sunday at midnight. Configure the schedule in your `settings.yaml`:
+By default, Deleterr runs weekly on Monday at 3 AM. Configure the schedule in your `settings.yaml`:
 
 ```yaml
-schedule:
-  cron: "0 0 * * 0"  # Every Sunday at midnight (default)
-  # cron: "0 3 * * *"  # Daily at 3 AM
-  # cron: "0 0 * * 0,3"  # Sundays and Wednesdays at midnight
+scheduler:
+  schedule: "weekly"  # Monday at 3 AM (default)
+  # schedule: "0 3 * * *"  # Daily at 3 AM
+  # schedule: "0 3 * * 0,3"  # Mondays and Thursdays at 3 AM
 ```
+
+Numeric day-of-week values use `0` for Monday and `6` for Sunday. Named days such as `sun` keep the usual weekday names.
 
 ### Portainer
 

@@ -424,8 +424,10 @@ When disabled (default), Deleterr runs once and exits, suitable for triggering v
 **Schedule Presets:**
 - `hourly` - Every hour at minute 0
 - `daily` - Daily at 3 AM
-- `weekly` - Sunday at 3 AM
+- `weekly` - Monday at 3 AM
 - `monthly` - First day of month at 3 AM
+
+Numeric day-of-week values in cron expressions use `0` for Monday through `6` for Sunday. Named days such as `sun` keep the usual weekday names.
 
 **Using a preset:**
 ```yaml
@@ -439,7 +441,7 @@ scheduler:
 ```yaml
 scheduler:
   enabled: true
-  schedule: "0 3 * * 0"  # Sunday at 3 AM
+  schedule: "0 3 * * 0"  # Monday at 3 AM
   timezone: "UTC"
   run_on_startup: true
 ```

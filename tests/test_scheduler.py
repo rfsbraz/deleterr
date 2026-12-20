@@ -26,7 +26,7 @@ class TestSchedulePresets:
         assert SCHEDULE_PRESETS["daily"] == "0 3 * * *"
 
     def test_weekly_preset(self):
-        """Weekly preset runs on Sunday at 3 AM."""
+        """Weekly preset runs on Monday at 3 AM."""
         assert SCHEDULE_PRESETS["weekly"] == "0 3 * * 0"
 
     def test_monthly_preset(self):
@@ -185,9 +185,9 @@ class TestSchedulerIntegration:
 
         expressions = [
             "0 0 * * *",      # Midnight daily
-            "0 3 * * 0",      # Sunday 3am
+            "0 3 * * 0",      # Monday 3am
             "0 */4 * * *",    # Every 4 hours
-            "30 2 * * 1-5",   # Weekdays at 2:30am
+            "30 2 * * 1-5",   # Tuesday through Saturday at 2:30am
             "0 0 1,15 * *",   # 1st and 15th of month
         ]
 
@@ -532,10 +532,10 @@ class TestScheduleInterval:
 
         assert schedule_interval_seconds("0 */4 * * *") == 4 * 60 * 60
 
-    def test_monday_and_thursday_uses_the_longer_gap(self):
+    def test_tuesday_and_friday_uses_the_longer_gap(self):
         from app.scheduler import schedule_interval_seconds
 
-        # Thursday 4am to Monday 4am is four days.
+        # Friday 4am to Tuesday 4am is four days.
         assert schedule_interval_seconds("0 4 * * 1,4") == 4 * 24 * 60 * 60
 
 

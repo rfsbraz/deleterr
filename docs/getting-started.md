@@ -162,21 +162,21 @@ docker compose up -d
 
 ### Built-in Scheduler
 
-The built-in scheduler supports presets and standard cron expressions:
+The built-in scheduler supports presets and five-field cron expressions. Numeric day-of-week values use `0` for Monday through `6` for Sunday. Named days such as `sun` and `mon-fri` keep the usual weekday names.
 
 | Schedule | Value |
 |----------|-------|
-| Weekly (Sunday 3am) | `weekly` |
+| Weekly (Monday 3am) | `weekly` |
 | Daily at 3am | `daily` |
 | Hourly | `hourly` |
 | Monthly (1st at 3am) | `monthly` |
-| Custom cron | `0 3 * * 0` (Sunday 3am) |
+| Custom cron | `0 3 * * 0` (Monday 3am) |
 
 Example configuration:
 ```yaml
 scheduler:
   enabled: true
-  schedule: "0 4 * * 1,4"  # Monday and Thursday at 4am
+  schedule: "0 4 * * 1,4"  # Tuesday and Friday at 4am
   timezone: "Europe/London"
   run_on_startup: true  # Also run when container starts
 ```

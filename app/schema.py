@@ -163,7 +163,7 @@ class SchedulerConfig(BaseModel):
     )
     schedule: str = Field(
         default="weekly",
-        description="Cron expression or preset (hourly, daily, weekly, monthly). Examples: 'weekly', '0 3 * * 0' (Sunday 3 AM)",
+        description="Cron expression or preset (hourly, daily, weekly, monthly). Examples: 'weekly', '0 3 * * 0' (Monday 3 AM). Numeric day-of-week: 0 is Monday, 6 is Sunday",
         json_schema_extra={"example": "weekly"},
     )
     timezone: str = Field(
