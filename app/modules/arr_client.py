@@ -35,6 +35,13 @@ def client_kwargs(url, api_key):
     return {"host": url, "api_key": api_key}
 
 
+def _encoded_host(hostname):
+    """yarl's encoded builder does not restore IPv6 brackets."""
+    if ":" in hostname:
+        return f"[{hostname}]"
+    return hostname
+
+
 def _preserve_configured_path(client, url):
     """Keep the configured path encoding on the pyarr base URL.
 
@@ -46,7 +53,7 @@ def _preserve_configured_path(client, url):
         tls = parsed.scheme == "https"
         client.http_utils.base_url = URL.build(
             scheme=parsed.scheme,
-            host=parsed.hostname,
+            host=_encoded_host(parsed.hostname),
             port=parsed.port or (443 if tls else 80),
             path=parsed.path.rstrip("/"),
             encoded=True,

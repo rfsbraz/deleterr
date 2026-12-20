@@ -77,6 +77,22 @@ def test_url_credentials_become_a_basic_auth_header():
     assert str(radarr.http_utils.base_url) == "https://arr.example.com/radarr"
 
 
+def test_ipv6_urls_keep_brackets_for_both_helpers():
+    radarr = connect_radarr("http://[::1]:7878/radarr", "KEY")
+    sonarr = connect_sonarr("http://[::1]:8989/sonarr", "KEY")
+
+    assert str(radarr.http_utils.base_url) == "http://[::1]:7878/radarr"
+    assert str(sonarr.http_utils.base_url) == "http://[::1]:8989/sonarr"
+
+
+def test_ipv6_url_keeps_an_encoded_base_path():
+    radarr = connect_radarr("http://[::1]:7878/arr%2Fserver", "KEY")
+    sonarr = connect_sonarr("https://[2001:db8::1]/arr%2Fserver", "KEY")
+
+    assert str(radarr.http_utils.base_url) == "http://[::1]:7878/arr%2Fserver"
+    assert str(sonarr.http_utils.base_url) == "https://[2001:db8::1]/arr%2Fserver"
+
+
 def test_pyarr_clients_expose_health_on_system():
     radarr = connect_radarr("http://localhost:7878", "KEY")
     sonarr = connect_sonarr("http://localhost:8989", "KEY")
