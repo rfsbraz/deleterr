@@ -22,7 +22,7 @@ from datetime import datetime
 
 from app import logger
 from app.constants import COLLECTION_GROUP_KEY
-from app.media_cleaner import ConfigurationError, MediaCleaner
+from app.media_cleaner import ConfigurationError, MediaCleaner, keeps_arr_entry
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem
 from app.modules.plex import PlexMediaServer
 from app.modules.radarr import DRadarr
@@ -417,6 +417,10 @@ class OnDemandCleaner:
         """
         freed = None
         for member in members:
+            # The queues are filled before anything is deleted, so two rules can hold the same item.
+            if (queue_entry["instance"], member.get("id")) in self.media_cleaner.files_deleted:
+                logger.debug(f"'{member.get('title', 'Unknown')}' was already handled by another rule, skipping")
+                continue
             size = self._delete(queue_entry, member)
             if size is None:
                 break
@@ -442,6 +446,7 @@ class OnDemandCleaner:
             size_bytes=size,
             media_type=media_type,
             is_dry_run=self.is_dry_run,
+            unmonitor=keeps_arr_entry(library),
         )
 
         if not self.is_dry_run:
@@ -449,7 +454,9 @@ class OnDemandCleaner:
                 if media_type == "movie":
                     self.media_cleaner.delete_movie_if_allowed(library, instance, item)
                 else:
-                    if not self.media_cleaner.delete_series(instance, item):
+                    if not self.media_cleaner.delete_series(
+                        instance, item, keep_entry=keeps_arr_entry(library)
+                    ):
                         # e.g. an episode file is in use - skip and don't count it.
                         logger.warning(
                             f"Skipped '{title}' (deletion could not complete) - "

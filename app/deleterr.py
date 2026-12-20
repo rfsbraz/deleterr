@@ -22,6 +22,7 @@ from app.media_cleaner import (
     PartialDeletionError,
     WatchDataError,
     collection_info,
+    keeps_arr_entry,
     parse_leaving_soon_duration,
     take_batch,
     whole_groups_only,
@@ -780,6 +781,7 @@ class Deleterr:
             logger.info("No items in leaving_soon (first run or empty death row)")
 
         # Delete items that are in death row AND still match deletion rules
+        keep_entry = keeps_arr_entry(library)
         failed_groups = set()
         retry_items = []  # not deleted this run and retried next run (keep_collections_together)
         for media_item in items_to_delete:
@@ -808,19 +810,23 @@ class Deleterr:
                 media_type=media_type,
                 is_dry_run=is_dry_run,
                 extra_info=extra_info,
+                unmonitor=keep_entry,
             )
 
             if not is_dry_run:
                 try:
                     if media_type == "movie":
-                        media_instance.del_movie(
-                            media_item["id"],
-                            delete_files=True,
-                            add_exclusion=library.get("add_list_exclusion_on_delete", False),
-                        )
+                        if keep_entry:
+                            self.media_cleaner.unmonitor_and_delete_movie_file(media_instance, media_item)
+                        else:
+                            media_instance.del_movie(
+                                media_item["id"],
+                                delete_files=True,
+                                add_exclusion=library.get("add_list_exclusion_on_delete", False),
+                            )
                         self.media_cleaner._update_seerr_status(library, media_item, "movie")
                     else:
-                        if not self.media_cleaner.delete_series(media_instance, media_item):
+                        if not self.media_cleaner.delete_series(media_instance, media_item, keep_entry=keep_entry):
                             # Skipped (for example an episode file is in use).
                             # Stay on death row and retry next run, same as a
                             # raised error. A grouped title holds the rest back.

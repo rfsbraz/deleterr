@@ -57,6 +57,7 @@ nav:
   - Recipes: recipes.md
   - Use with AI Agents: agents.md
   - Features:
+    - Action Modes: features/action-modes.md
     - Leaving Soon: features/leaving-soon.md
     - Notifications: features/notifications.md
     - Exclusions: features/exclusions.md

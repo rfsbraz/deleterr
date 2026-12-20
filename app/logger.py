@@ -238,6 +238,7 @@ def log_deletion(
     action_num: int = None,
     max_actions: int = None,
     extra_info: str = None,
+    unmonitor: bool = False,
 ):
     """
     Log a deletion action with consistent formatting.
@@ -250,9 +251,13 @@ def log_deletion(
         action_num: Current action number (optional)
         max_actions: Maximum actions per run (optional)
         extra_info: Additional info like episode count (optional)
+        unmonitor: The item is unmonitored and only its files are deleted (action_mode delete_unmonitor)
     """
     prefix = "[DRY-RUN] " if is_dry_run else ""
-    action_verb = "Would have deleted" if is_dry_run else "Deleting"
+    if unmonitor:
+        action_verb = "Would have unmonitored and deleted the files of" if is_dry_run else "Unmonitoring and deleting the files of"
+    else:
+        action_verb = "Would have deleted" if is_dry_run else "Deleting"
 
     # Format action counter if provided
     counter = ""

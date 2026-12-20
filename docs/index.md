@@ -70,6 +70,12 @@ Optionally treat each Plex collection (for example a film franchise) as one unit
 
 [Learn more about Keep Collections Together](features/collections.md)
 
+### Action Modes
+
+Remove deleted items from Radarr/Sonarr, or keep the entries unmonitored and delete only their files.
+
+[Learn more about Action Modes](features/action-modes.md)
+
 ### Multi-Instance Support
 
 Configure multiple Radarr/Sonarr instances (e.g., separate 4K libraries) with different retention policies.

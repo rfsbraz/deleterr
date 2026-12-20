@@ -2161,7 +2161,7 @@ class TestDeathRowDeletionErrorHandling:
             )
 
         deleterr_instance.media_cleaner.delete_series.assert_called_once_with(
-            sonarr_instance, sonarr_show
+            sonarr_instance, sonarr_show, keep_entry=False
         )
         # The show was not deleted, so it must not be counted as deleted
         assert len(deleted) == 0

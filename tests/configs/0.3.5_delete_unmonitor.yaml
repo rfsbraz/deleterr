@@ -1,0 +1,46 @@
+# Config that unmonitors movies and shows and deletes only their files, so the entries stay in Radarr/Sonarr
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+seerr:
+  url: "http://localhost:5055"
+  api_key: "YOUR_SEERR_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete_unmonitor"
+    last_watched_threshold: 90
+    added_at_threshold: 180
+    leaving_soon:
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+    exclude:
+      seerr:
+        mode: "exclude"
+        update_status: true
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "delete_unmonitor"
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    max_actions_per_run: 5
