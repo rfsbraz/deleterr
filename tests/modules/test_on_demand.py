@@ -437,7 +437,6 @@ class TestTitlesStayOnTheirDisk:
         assert self._run(cleaner, ["/data/A"], free_up_path) == []
 
     @pytest.mark.parametrize("own, other, path", [
-        ({"C:\\": 9000, "D:\\": 9000}, {"/": 180}, "D:\\Movies\\A"),  # Windows next to Docker
         ({"/config": 9000}, {"/": 180}, "/movies/A"),
         ({"/media": 9000}, {"/media/movies": 100}, "/media/movies/A"),
         ({"/": 180}, {"/data": 9000}, "/data/A"),  # the other one knows it is not on /
@@ -451,6 +450,18 @@ class TestTitlesStayOnTheirDisk:
         warnings = [call.args[0] % call.args[1:] for call in mock_logger.warning.call_args_list]
         assert f"Library 'Movies': skipped titles under {next(iter(other))}, " \
             "radarr instance 'R' does not report that disk" in warnings
+
+    def test_windows_title_stays_on_its_own_drive(self, cleaner):
+        cleaner.radarr = {
+            "R": self._instance({"C:\\": 9000, "D:\\": 9000}),
+            "Other": self._instance({"/": 180}),
+        }
+
+        with patch("app.on_demand.logger") as mock_logger:
+            assert self._run(cleaner, ["D:\\Movies\\A"]) == []
+
+        warnings = [call.args[0] % call.args[1:] for call in mock_logger.warning.call_args_list]
+        assert not any("does not report that disk" in warning for warning in warnings)
 
     def test_trailing_slash_is_the_same_disk(self, cleaner):
         cleaner.radarr = {"R": self._instance({"/data/": 1900}), "Other": self._instance({"/data": 1900})}

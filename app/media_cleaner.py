@@ -54,6 +54,50 @@ def item_in_root_folder(media_data, root_folder):
     return path_is_under(media_data.get("path"), root_folder)
 
 
+def movie_file_in_root_folder(media_data, root_folder):
+    """True when Radarr's movie file path is under ``root_folder``.
+
+    Radarr updates the movie ``path`` as soon as a move is queued. The file path
+    changes only after the files have actually been moved.
+    """
+    movie_file = media_data.get("movieFile") or {}
+    file_path = movie_file.get("path")
+    if not file_path:
+        return None
+    return path_is_under(file_path, root_folder)
+
+
+def _command_moves_movie(command, movie_id):
+    """True if a Radarr command is the bulk move for ``movie_id``."""
+    if not isinstance(command, dict):
+        return False
+    name = str(command.get("name") or command.get("commandName") or "").replace(" ", "").lower()
+    # Radarr labels the queued command "Bulk Move Movie".
+    if "bulkmovemovie" not in name and not ("move" in name and "movie" in name):
+        return False
+    body = command.get("body") or {}
+    movies = body.get("movies") or []
+    for movie in movies:
+        if isinstance(movie, dict) and movie.get("movieId") == movie_id:
+            return True
+        if movie == movie_id:
+            return True
+    movie_ids = body.get("movieIds") or []
+    return movie_id in movie_ids
+
+
+def archive_leaving_soon_id(library):
+    """Stable Leaving Soon id for the archive-delete stage of ``library``."""
+    explicit = library.get("id")
+    if explicit is not None and str(explicit).strip():
+        base = str(explicit).strip()
+    else:
+        from app.state import _rule_fingerprint
+
+        base = _rule_fingerprint(library)
+    return f"{base}-archive"
+
+
 def archive_delete_library(library):
     """A delete rule for items already in the archive, or None when no second stage is set.
 
@@ -76,8 +120,9 @@ def archive_delete_library(library):
     archive["_archive_stage"] = True
     if library.get("leaving_soon"):
         # Keep the warning period, but store archive timers apart from the move stage.
-        base_id = str(library.get("id") or library.get("name") or "library").strip() or "library"
-        archive["id"] = f"{base_id}-archive"
+        # Use the parent's instance fingerprint when it has no explicit id, so two
+        # libraries that share a Plex name do not share one archive state key.
+        archive["id"] = archive_leaving_soon_id(library)
     if last_watched is not None:
         archive["last_watched_threshold"] = last_watched
     else:
@@ -1315,6 +1360,8 @@ class MediaCleaner:
             lambda: radarr_instance.get_movie_by_id(radarr_movie["id"]),
             root_folder,
             radarr_movie["title"],
+            radarr_instance=radarr_instance,
+            movie_id=radarr_movie["id"],
         ):
             return False
         self.files_moved.add((radarr_instance, radarr_movie["id"]))
@@ -1333,8 +1380,43 @@ class MediaCleaner:
         self.files_moved.add((sonarr_instance, sonarr_show["id"]))
         return True
 
-    def _wait_until_moved(self, fetch_item, root_folder, title) -> bool:
-        """Poll Radarr/Sonarr until the item's path is under the archive root folder."""
+    def _radarr_move_state(self, radarr_instance, movie_id, title):
+        """Return failed, running, completed, or absent for this movie's Radarr move.
+
+        Radarr queues ``BulkMoveMovie`` and updates the stored movie path before
+        the files have moved. A missing command is not success by itself: the
+        command may not be listed yet, or it may already have been cleared.
+        """
+        get_commands = getattr(radarr_instance, "get_commands", None)
+        if not callable(get_commands):
+            return "absent"
+        try:
+            commands = get_commands() or []
+        except Exception as e:
+            logger.error(f"Could not check whether '{title}' finished moving: {e}")
+            return "failed"
+        if not isinstance(commands, list):
+            return "absent"
+        matching = [command for command in commands if _command_moves_movie(command, movie_id)]
+        if not matching:
+            return "absent"
+        statuses = {str(command.get("status") or "").lower() for command in matching}
+        if statuses & {"failed", "aborted", "cancelled", "canceled", "orphaned"}:
+            logger.error(f"Radarr failed to move '{title}' to the archive. Will retry on next run.")
+            return "failed"
+        if statuses & {"queued", "started"}:
+            return "running"
+        if "completed" in statuses:
+            return "completed"
+        return "running"
+
+    def _wait_until_moved(self, fetch_item, root_folder, title, radarr_instance=None, movie_id=None) -> bool:
+        """Poll until the files are under the archive root folder.
+
+        Sonarr keeps the old series path until the move finishes. Radarr updates
+        the movie path as soon as the move is queued, so a Radarr move also waits
+        for the bulk-move command and, when Radarr reports it, the movie file path.
+        """
         deadline = time.time() + MOVE_TIMEOUT_SECONDS
         while True:
             try:
@@ -1342,8 +1424,28 @@ class MediaCleaner:
             except Exception as e:
                 logger.error(f"Could not check whether '{title}' finished moving: {e}")
                 return False
-            if item_in_root_folder(current, root_folder):
-                return True
+
+            command_state = "absent"
+            if radarr_instance is not None and movie_id is not None:
+                command_state = self._radarr_move_state(radarr_instance, movie_id, title)
+                if command_state == "failed":
+                    return False
+
+            pending_path = current.get("pendingPath")
+            path_ready = item_in_root_folder(current, root_folder) and not pending_path
+            if movie_id is None:
+                # Sonarr keeps the old path until the files have moved.
+                if path_ready:
+                    return True
+            elif path_ready and command_state != "running":
+                file_state = movie_file_in_root_folder(current, root_folder)
+                # The movie path changes when the move is queued. Finish only after
+                # the command completes, or after the file path itself has moved.
+                if command_state == "completed" and file_state is not False:
+                    return True
+                if command_state == "absent" and file_state is True:
+                    return True
+
             if time.time() >= deadline:
                 logger.error(
                     f"Timed out waiting for '{title}' to move to '{root_folder}'. "

@@ -34,7 +34,11 @@ MOVIE = {
     "movieFileId": 501,
 }
 
-ARCHIVED_MOVIE = {**MOVIE, "path": "/data/archive/movies/Movie A"}
+ARCHIVED_MOVIE = {
+    **MOVIE,
+    "path": "/data/archive/movies/Movie A",
+    "movieFile": {"path": "/data/archive/movies/Movie A/Movie A.mkv"},
+}
 
 SHOW = {
     "id": 201,
@@ -102,6 +106,10 @@ def test_path_match_is_segment_accurate():
     assert not path_is_under("/data/archive/movies2/Movie A", "/data/archive/movies")
     assert item_in_root_folder(ARCHIVED_MOVIE, "/data/archive/movies")
     assert not item_in_root_folder(MOVIE, "/data/archive/movies")
+    assert path_is_under(r"D:\Archive\Movie A", r"D:\Archive")
+    assert path_is_under(r"d:\archive\Movie A", r"D:\Archive")
+    assert not path_is_under(r"D:\Archive2\Movie A", r"D:\Archive")
+    assert path_is_under(r"\\nas\media\Archive\Movie A", r"\\nas\media\Archive")
 
 
 def test_radarr_move_uses_the_movie_editor():
@@ -167,6 +175,39 @@ class TestMove:
 
         assert freed is None
         assert (radarr, 101) not in cleaner.files_moved
+
+    def test_radarr_path_update_is_not_enough_while_the_move_runs(self, cleaner):
+        radarr = MagicMock()
+        radarr.get_movie_by_id.return_value = {
+            **MOVIE,
+            "path": "/data/archive/movies/Movie A",
+            "movieFile": {"path": "/data/movies/Movie A/Movie A.mkv"},
+        }
+        radarr.get_commands.return_value = [{
+            "name": "BulkMoveMovie",
+            "status": "started",
+            "body": {"movies": [{"movieId": 101}]},
+        }]
+
+        with patch("app.media_cleaner.MOVE_TIMEOUT_SECONDS", 0), patch("app.media_cleaner.time.sleep"):
+            freed = cleaner.process_movie(_movie_library(), radarr, dict(MOVIE), 1, 10)
+
+        assert freed is None
+        assert (radarr, 101) not in cleaner.files_moved
+
+    def test_radarr_move_counts_after_the_command_and_file_finish(self, cleaner):
+        radarr = MagicMock()
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        radarr.get_commands.return_value = [{
+            "name": "BulkMoveMovie",
+            "status": "completed",
+            "body": {"movies": [{"movieId": 101}]},
+        }]
+
+        freed = cleaner.process_movie(_movie_library(), radarr, dict(MOVIE), 1, 10)
+
+        assert freed == 1000
+        assert (radarr, 101) in cleaner.files_moved
 
     def test_dry_run_does_not_move(self, cleaner, config):
         config.settings["dry_run"] = True
@@ -256,7 +297,7 @@ class TestMove:
         archive = archive_delete_library(library)
 
         assert archive["leaving_soon"]["duration"] == "7d"
-        assert archive["id"] == "Movies-archive"
+        assert archive["id"] == "Movies::radarr=Radarr-archive"
         assert archive["action_mode"] == "delete"
 
     def test_archive_deletes_wait_through_leaving_soon(self, cleaner, config):
@@ -541,3 +582,65 @@ class TestConfigAndReport:
     def test_existing_delete_modes_are_unchanged(self):
         assert moves_to_archive({"action_mode": "delete"}) is False
         assert moves_to_archive({"action_mode": "delete_unmonitor"}) is False
+
+    def test_archive_stage_ids_follow_the_parent_rule(self):
+        first = _movie_library(
+            radarr="Radarr-A",
+            leaving_soon={"collection": {"name": "Leaving Soon"}},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+        second = _movie_library(
+            radarr="Radarr-B",
+            leaving_soon={"collection": {"name": "Leaving Soon"}},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+
+        assert archive_delete_library(first)["id"] == "Movies::radarr=Radarr-A-archive"
+        assert archive_delete_library(second)["id"] == "Movies::radarr=Radarr-B-archive"
+
+    def test_generated_archive_id_cannot_reuse_another_rule_id(self):
+        settings = {
+            "libraries": [
+                _movie_library(
+                    id="movies",
+                    leaving_soon={"duration": "7d"},
+                    move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+                ),
+                {
+                    "id": "movies-archive",
+                    "name": "Other",
+                    "radarr": "Radarr",
+                    "action_mode": "delete",
+                    "leaving_soon": {"duration": "7d"},
+                },
+            ],
+            "radarr": [{"name": "Radarr", "url": "http://localhost:7878", "api_key": "KEY"}],
+        }
+        with patch("app.config.hang_on_error", side_effect=SystemExit(1)):
+            with pytest.raises(SystemExit):
+                Config(settings).validate_leaving_soon_state_keys()
+
+    def test_move_rewrite_keeps_archive_stage_tags(self, config, tmp_path):
+        from app.deleterr import Deleterr
+        from app.state import StateManager
+
+        library = _movie_library(
+            leaving_soon={"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+        config.settings["libraries"] = [library]
+        config.settings["dry_run"] = False
+        archive = archive_delete_library(library)
+
+        archive_item = MagicMock()
+        archive_item.ratingKey = 55
+        deleterr = object.__new__(Deleterr)
+        deleterr.config = config
+        deleterr.state_manager = StateManager(state_file=str(tmp_path / "state.json"))
+        deleterr.state_manager.set_tagged_dates(archive["id"], {"55": "2026-12-20T00:00:00"})
+        deleterr._get_death_row_items = MagicMock(return_value=[archive_item])
+        deleterr._death_row_read_failed = False
+
+        preserved = deleterr._refresh_foreign_plex_items(library, MagicMock(), [])
+
+        assert preserved == [archive_item]

@@ -85,6 +85,10 @@ class DRadarr:
     def get_movie_by_id(self, movie_id):
         return self.instance.get_movie(movie_id)
 
+    def get_commands(self):
+        """Recent Radarr commands, including a bulk movie move that is still running."""
+        return self.instance.get_command()
+
     def unmonitor_movie(self, movie_id):
         return self.instance.upd_movies({"movieIds": [movie_id], "monitored": False})
 

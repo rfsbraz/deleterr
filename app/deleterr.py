@@ -263,6 +263,25 @@ class Deleterr:
         tagged = self.state_manager.get_tagged_dates(state_key)
         return tagged if isinstance(tagged, dict) else {}
 
+    def _refresh_foreign_plex_items(self, library, plex_library, foreign_plex_items):
+        """Keep sibling-owned titles that were tagged after the earlier snapshot."""
+        state_key = self._leaving_soon_state_key(library)
+        sibling_keys = self._sibling_owned_rating_keys(library, state_key)
+        live_items = self._get_death_row_items(library, plex_library)
+        if getattr(self, "_death_row_read_failed", False):
+            return list(foreign_plex_items or [])
+
+        refreshed = []
+        seen = set()
+        for item in list(foreign_plex_items or []) + list(live_items or []):
+            key = getattr(item, "ratingKey", None)
+            if key is None or key in seen:
+                continue
+            if str(key) in sibling_keys or item in (foreign_plex_items or []):
+                refreshed.append(item)
+                seen.add(key)
+        return refreshed
+
     def _sibling_owned_rating_keys(self, library, state_key):
         """Rating keys already claimed in other rules' Leaving Soon state buckets.
 
@@ -1509,6 +1528,12 @@ class Deleterr:
 
         # Capture existing state keys BEFORE recording new tagged timestamps (for dedup)
         existing_keys = set(self.state_manager.get_tagged_dates(state_key).keys())
+
+        # A sibling stage may have tagged items after this rule snapshotted the
+        # collection. Re-read live sibling-owned items so this rewrite keeps them.
+        foreign_plex_items = self._refresh_foreign_plex_items(
+            library, plex_library, foreign_plex_items
+        )
 
         # Process leaving_soon - tag preview items for next run
         resolved_plex_items = self.media_cleaner.process_leaving_soon(

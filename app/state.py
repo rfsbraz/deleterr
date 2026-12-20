@@ -60,7 +60,9 @@ def _leaving_soon_peers(library: dict, libraries: list) -> list:
     return [
         lib
         for lib in libraries
-        if lib.get("name") == name and lib.get("leaving_soon")
+        if lib.get("name") == name
+        and lib.get("leaving_soon")
+        and not lib.get("_archive_stage")
     ]
 
 

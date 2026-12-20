@@ -1064,7 +1064,16 @@ class Config:
         )
 
         libraries = self.settings.get("libraries", [])
-        errors = find_leaving_soon_state_key_collisions(libraries)
+        from app.media_cleaner import archive_delete_library
+
+        expanded = list(libraries)
+        for library in libraries:
+            if not isinstance(library, dict):
+                continue
+            archive = archive_delete_library(library)
+            if archive is not None and archive.get("leaving_soon"):
+                expanded.append(archive)
+        errors = find_leaving_soon_state_key_collisions(expanded)
         if errors:
             self.log_and_exit(errors[0])
         state = StateManager().load().get("leaving_soon", {})

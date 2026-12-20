@@ -24,10 +24,32 @@ def parse_size_to_bytes(size_str):
     return int(size)
 
 
+def _is_windows_path(path):
+    """True for drive-letter and UNC paths. POSIX paths stay case-sensitive."""
+    if not path:
+        return False
+    if "\\" in path or path.startswith("//"):
+        return True
+    return len(path) >= 2 and path[0].isalpha() and path[1] == ":"
+
+
 def normalize_path(path):
-    """Strip a trailing slash so path prefix comparisons are segment-accurate."""
+    """Strip a trailing separator so path prefix comparisons are segment-accurate.
+
+    Windows drive and UNC paths are compared with backslashes and without case.
+    POSIX paths keep ``/`` and their original case.
+    """
     if not path:
         return path
+    if _is_windows_path(path):
+        normalized = path.replace("/", "\\")
+        stripped = normalized.rstrip("\\")
+        if not stripped:
+            return "\\"
+        # ``D:`` and ``D:\`` are the same drive root.
+        if len(stripped) == 2 and stripped[1] == ":":
+            stripped += "\\"
+        return stripped.casefold()
     return path.rstrip("/") or "/"
 
 
@@ -35,8 +57,13 @@ def path_is_under(path, base):
     """True if ``path`` is ``base`` itself or lives under it, on path-segment boundaries."""
     if not path or not base:
         return False
+    windows = _is_windows_path(path) or _is_windows_path(base)
     path = normalize_path(path)
     base = normalize_path(base)
+    if windows:
+        if base in ("\\",) or (len(base) == 3 and base[1] == ":" and base[2] == "\\"):
+            return path == base or path.startswith(base)
+        return path == base or path.startswith(base + "\\")
     if base == "/":
         return True
     return path == base or path.startswith(base + "/")
