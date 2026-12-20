@@ -42,3 +42,31 @@ def test_connect_helpers_build_pyarr_clients():
     assert isinstance(sonarr, Sonarr)
     assert str(radarr.http_utils.base_url) == "http://localhost:7878"
     assert str(sonarr.http_utils.base_url) == "http://localhost:8989"
+
+
+def test_encoded_base_path_is_not_encoded_twice():
+    kwargs = client_kwargs("https://radarr.example.com/arr%20server", "KEY")
+    radarr = connect_radarr("https://radarr.example.com/arr%20server", "KEY")
+
+    assert kwargs["base_path"] == "/arr server"
+    assert str(radarr.http_utils.base_url) == "https://radarr.example.com/arr%20server"
+
+
+def test_url_credentials_become_a_basic_auth_header():
+    kwargs = client_kwargs("https://user:p%40ss@arr.example.com/radarr", "KEY")
+    radarr = connect_radarr("https://user:p%40ss@arr.example.com/radarr", "KEY")
+
+    assert kwargs["host"] == "arr.example.com"
+    assert kwargs["headers"]["Authorization"] == "Basic dXNlcjpwQHNz"
+    assert radarr.http_utils.headers["Authorization"] == "Basic dXNlcjpwQHNz"
+    assert str(radarr.http_utils.base_url) == "https://arr.example.com/radarr"
+
+
+def test_pyarr_clients_expose_health_on_system():
+    radarr = connect_radarr("http://localhost:7878", "KEY")
+    sonarr = connect_sonarr("http://localhost:8989", "KEY")
+
+    assert not hasattr(radarr, "get_health")
+    assert not hasattr(sonarr, "get_health")
+    assert hasattr(radarr.system, "get_health")
+    assert hasattr(sonarr.system, "get_health")

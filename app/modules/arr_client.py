@@ -5,7 +5,8 @@ full URL, so this module parses that URL and keeps the same default ports
 requests used: 80 for http and 443 for https when the URL omits a port.
 """
 
-from urllib.parse import urlparse
+import base64
+from urllib.parse import unquote, urlparse
 
 from pyarr import Radarr, Sonarr
 
@@ -15,13 +16,20 @@ def client_kwargs(url, api_key):
     parsed = urlparse(url)
     if parsed.scheme and parsed.hostname:
         tls = parsed.scheme == "https"
-        return {
+        kwargs = {
             "host": parsed.hostname,
             "api_key": api_key,
             "port": parsed.port or (443 if tls else 80),
             "tls": tls,
-            "base_path": parsed.path.rstrip("/"),
+            # urlparse keeps percent-encoding. Decode before pyarr/yarl encode the path again.
+            "base_path": unquote(parsed.path).rstrip("/"),
         }
+        if parsed.username is not None:
+            user = unquote(parsed.username)
+            password = unquote(parsed.password or "")
+            token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            kwargs["headers"] = {"Authorization": f"Basic {token}"}
+        return kwargs
     return {"host": url, "api_key": api_key}
 
 

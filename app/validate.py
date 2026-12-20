@@ -438,7 +438,7 @@ def check_connections(settings):
         for index, item in enumerate(settings.get(key) or []):
             probes.append((
                 f"{key}[{index}]",
-                lambda client=client, item=item: client(item["name"], item["url"], item["api_key"]).instance.get_health(),
+                lambda client=client, item=item: client(item["name"], item["url"], item["api_key"]).instance.system.get_health(),
             ))
 
     issues = [issue for path, check in probes if (issue := _probe(path, secrets, check))]
