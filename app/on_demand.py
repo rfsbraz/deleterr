@@ -22,13 +22,19 @@ from datetime import datetime
 
 from app import logger
 from app.constants import COLLECTION_GROUP_KEY
-from app.media_cleaner import ConfigurationError, MediaCleaner, keeps_arr_entry
+from app.media_cleaner import (
+    ConfigurationError,
+    MediaCleaner,
+    archive_delete_library,
+    keeps_arr_entry,
+    moves_to_archive,
+)
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem
 from app.modules.plex import PlexMediaServer
 from app.modules.radarr import DRadarr
 from app.modules.sonarr import DSonarr
 from app.modules.tautulli import TautulliApiError
-from app.utils import print_readable_freed_space
+from app.utils import normalize_path, path_is_under, print_readable_freed_space
 
 # Re-query the arr's real free space after this many deletions to correct for
 # Radarr/Sonarr's lagging freeSpace (we optimistically sum sizeOnDisk between
@@ -36,25 +42,12 @@ from app.utils import print_readable_freed_space
 REQUERY_EVERY_N_DELETIONS = 10
 
 
-def normalize_path(path):
-    """Strip a trailing slash so path prefix comparisons are segment-accurate."""
-    if not path:
-        return path
-    return path.rstrip("/") or "/"
-
-
 def is_subpath(path, base):
     """
     Return True if ``path`` is ``base`` itself or lives under it, comparing on
     path-segment boundaries so ``/data`` is not treated as a prefix of ``/data2``.
     """
-    if not path or not base:
-        return False
-    path = normalize_path(path)
-    base = normalize_path(base)
-    if base == "/":
-        return True
-    return path == base or path.startswith(base + "/")
+    return path_is_under(path, base)
 
 
 def map_path_to_disk(item_path, disk_paths):
@@ -292,17 +285,32 @@ class OnDemandCleaner:
             if instance is None:
                 continue
 
-            try:
-                candidates = self.media_cleaner.get_ordered_candidates(
-                    library, instance, media_type, all_data
-                )
-            except (ConfigurationError, TautulliApiError) as e:
-                logger.error(f"Failed to gather candidates for library '{library_name}': {e}")
-                self.libraries_failed += 1
-                continue
-            except Exception as e:
-                logger.error(f"Unexpected error gathering candidates for library '{library_name}': {e}")
-                self.libraries_failed += 1
+            stages = [library]
+            archive = archive_delete_library(library)
+            if archive is not None:
+                stages.append(archive)
+
+            library_failed = False
+            stage_candidates = []
+            for stage in stages:
+                try:
+                    stage_candidates.append((
+                        stage,
+                        self.media_cleaner.get_ordered_candidates(
+                            stage, instance, media_type, all_data
+                        ),
+                    ))
+                except (ConfigurationError, TautulliApiError) as e:
+                    logger.error(f"Failed to gather candidates for library '{library_name}': {e}")
+                    self.libraries_failed += 1
+                    library_failed = True
+                    break
+                except Exception as e:
+                    logger.error(f"Unexpected error gathering candidates for library '{library_name}': {e}")
+                    self.libraries_failed += 1
+                    library_failed = True
+                    break
+            if library_failed:
                 continue
 
             self.libraries_processed += 1
@@ -321,27 +329,29 @@ class OnDemandCleaner:
                     return None
                 return disk_path if disk_path in disk_by_path else None
 
-            if library.get("keep_collections_together"):
-                candidates = self._whole_collections_on_one_disk(candidates, targeted_disk, library_name)
-
-            queue_by_disk = {}
+            mapped = 0
             unmapped = 0
-            for item in candidates:
-                disk_path = targeted_disk(item)
-                if disk_path is None:
-                    unmapped += 1
-                    continue
-                queue_by_disk.setdefault(disk_path, []).append(item)
+            for stage, candidates in stage_candidates:
+                if stage.get("keep_collections_together"):
+                    candidates = self._whole_collections_on_one_disk(candidates, targeted_disk, library_name)
 
-            for disk_path, items in queue_by_disk.items():
-                disk_by_path[disk_path]["libraries"].append({
-                    "library": library,
-                    "instance": instance,
-                    "media_type": media_type,
-                    "queue": items,
-                })
+                queue_by_disk = {}
+                for item in candidates:
+                    disk_path = targeted_disk(item)
+                    if disk_path is None:
+                        unmapped += 1
+                        continue
+                    queue_by_disk.setdefault(disk_path, []).append(item)
 
-            mapped = sum(len(v) for v in queue_by_disk.values())
+                for disk_path, items in queue_by_disk.items():
+                    disk_by_path[disk_path]["libraries"].append({
+                        "library": stage,
+                        "instance": instance,
+                        "media_type": media_type,
+                        "queue": items,
+                    })
+                mapped += sum(len(v) for v in queue_by_disk.values())
+
             logger.info(
                 "Library '%s': %d candidate(s) on targeted disks%s",
                 library_name,
@@ -458,7 +468,8 @@ class OnDemandCleaner:
         freed = None
         for member in members:
             # The queues are filled before anything is deleted, so two rules can hold the same item.
-            if (queue_entry["instance"], member.get("id")) in self.media_cleaner.files_deleted:
+            handled = (queue_entry["instance"], member.get("id"))
+            if handled in self.media_cleaner.files_deleted or handled in self.media_cleaner.files_moved:
                 logger.debug(f"'{member.get('title', 'Unknown')}' was already handled by another rule, skipping")
                 continue
             size = self._delete(queue_entry, member)
@@ -487,12 +498,26 @@ class OnDemandCleaner:
             media_type=media_type,
             is_dry_run=self.is_dry_run,
             unmonitor=keeps_arr_entry(library),
+            move=moves_to_archive(library),
         )
 
         if not self.is_dry_run:
             try:
                 if media_type == "movie":
-                    self.media_cleaner.delete_movie_if_allowed(library, instance, item)
+                    moved_or_deleted = self.media_cleaner.delete_movie_if_allowed(library, instance, item)
+                    if moves_to_archive(library) and not moved_or_deleted:
+                        logger.warning(
+                            f"Skipped '{title}' (move could not complete) - "
+                            "not counting toward the free-space target"
+                        )
+                        return None
+                elif moves_to_archive(library):
+                    if not self.media_cleaner.delete_show_if_allowed(library, instance, item):
+                        logger.warning(
+                            f"Skipped '{title}' (move could not complete) - "
+                            "not counting toward the free-space target"
+                        )
+                        return None
                 else:
                     if not self.media_cleaner.delete_series(
                         instance, item, keep_entry=keeps_arr_entry(library)
@@ -504,16 +529,23 @@ class OnDemandCleaner:
                         )
                         return None
                     self.media_cleaner._update_seerr_status(library, item, "tv")
+                if moves_to_archive(library):
+                    self.media_cleaner.scan_plex_library(library)
             except Exception as e:
                 logger.error(f"Failed to delete '{title}': {e}")
                 return None
 
         instance_name = library.get("radarr") or library.get("sonarr") or "Unknown"
         library_name = library.get("name", "Unknown")
-        if media_type == "movie":
-            self.run_result.add_deleted(DeletedItem.from_radarr(item, library_name, instance_name))
+        recorded = (
+            DeletedItem.from_radarr(item, library_name, instance_name)
+            if media_type == "movie"
+            else DeletedItem.from_sonarr(item, library_name, instance_name)
+        )
+        if moves_to_archive(library):
+            self.run_result.add_moved(recorded)
         else:
-            self.run_result.add_deleted(DeletedItem.from_sonarr(item, library_name, instance_name))
+            self.run_result.add_deleted(recorded)
 
         return size
 
@@ -560,6 +592,9 @@ class OnDemandCleaner:
 
         logger.info("-" * 40)
         logger.info(f"Total items deleted: {len(self.run_result.deleted_items)}")
+        if self.run_result.moved_items:
+            logger.info(f"Total items moved: {len(self.run_result.moved_items)}")
+            logger.info(f"Total size moved: {print_readable_freed_space(self.run_result.total_moved_bytes)}")
         total_freed = self.run_result.total_freed_bytes
         if total_freed > 0:
             logger.info(f"Total space freed: {print_readable_freed_space(total_freed)}")

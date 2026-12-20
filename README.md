@@ -269,7 +269,7 @@ It also applies to `--free-up`, which deletes a whole collection or skips it. Se
 
 ## Keep Entries in Radarr and Sonarr
 
-`action_mode: "delete"` removes an item from Radarr or Sonarr together with its files. With `action_mode: "delete_unmonitor"` Deleterr unmonitors the item and deletes only its files, so the entry stays. It works for movies and shows, with Leaving Soon and with `--free-up`. See [Action Modes](https://rfsbraz.github.io/deleterr/features/action-modes/).
+`action_mode: "delete"` removes an item from Radarr or Sonarr together with its files. With `action_mode: "delete_unmonitor"` Deleterr unmonitors the item and deletes only its files, so the entry stays. With `action_mode: "move"` Deleterr asks Radarr or Sonarr to move the files to `move.root_folder`, then scans Plex so the item stays playable. It works for movies and shows, with Leaving Soon and with `--free-up`. See [Action Modes](https://rfsbraz.github.io/deleterr/features/action-modes/).
 
 ## Let Your AI Agent Write the Config
 

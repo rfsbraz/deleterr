@@ -22,6 +22,7 @@ from app.modules.radarr import DRadarr
 from app.modules.sonarr import DSonarr
 from app.modules.tautulli import Tautulli
 from app.schema import DeleterrConfig, find_unknown_keys
+from app.utils import normalize_path
 
 
 @dataclass
@@ -299,7 +300,11 @@ RULE_FIELDS = {
     "validate_notifications": [("min_deletions_to_notify", "notifications.min_deletions_to_notify"), ("webhook method", "notifications.webhook.method")],
     "validate_library_connections": [("Sonarr '", "sonarr"), ("Radarr '", "radarr")],
     "validate_disk_size_threshold": [("", "disk_size_threshold")],
-    "validate_action_mode": [("Invalid action_mode", "action_mode"), ("can only be set", "{q}")],
+    "validate_action_mode": [
+        ("Invalid action_mode", "action_mode"),
+        ("can only be set", "{q}"),
+        ("move.root_folder", "move.root_folder"),
+    ],
     "validate_watch_status": [("Invalid watch_status", "watch_status"), ("", "apply_last_watch_threshold_to_collections")],
     "validate_sort_configuration": [("sort field", "sort.field"), ("sort order", "sort.order")],
     "validate_settings_for_instance": [("", "{q}")],
@@ -442,7 +447,47 @@ def check_connections(settings):
             ))
 
     issues = [issue for path, check in probes if (issue := _probe(path, secrets, check))]
-    return [path for path, _ in probes], issues
+    checked = [path for path, _ in probes]
+    if not issues:
+        issues += _move_root_folder_issues(settings, secrets)
+    return checked, issues
+
+
+def _move_root_folder_issues(settings, secrets):
+    """A move library's root folder must already exist on its Radarr or Sonarr instance."""
+    issues = []
+    instances = {
+        "radarr": {item["name"]: item for item in settings.get("radarr") or []},
+        "sonarr": {item["name"]: item for item in settings.get("sonarr") or []},
+    }
+    clients = {"radarr": DRadarr, "sonarr": DSonarr}
+    for index, library in enumerate(settings.get("libraries") or []):
+        if library.get("action_mode") != "move":
+            continue
+        kind = "radarr" if library.get("radarr") else "sonarr"
+        name = library.get(kind)
+        connection = instances[kind].get(name)
+        root = ((library.get("move") or {}).get("root_folder") or "").strip()
+        path = f"libraries[{index}].move.root_folder"
+        if connection is None or not root:
+            continue
+
+        def check(connection=connection, kind=kind, root=root, name=name, library=library):
+            folders = clients[kind](connection["name"], connection["url"], connection["api_key"]).get_root_folder() or []
+            known = {
+                normalize_path(folder.get("path"))
+                for folder in folders
+                if isinstance(folder, dict) and folder.get("path")
+            }
+            if normalize_path(root) not in known:
+                listed = ", ".join(sorted(known)) or "none"
+                raise ValueError(
+                    f"move.root_folder '{root}' does not exist in '{name}'. Existing root folders: {listed}."
+                )
+
+        if issue := _probe(path, secrets, check):
+            issues.append(issue)
+    return issues
 
 
 def _check_statically(path):

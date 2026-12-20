@@ -21,8 +21,10 @@ from app.media_cleaner import (
     MediaCleaner,
     PartialDeletionError,
     WatchDataError,
+    archive_delete_library,
     collection_info,
     keeps_arr_entry,
+    moves_to_archive,
     parse_leaving_soon_duration,
     take_batch,
     whole_groups_only,
@@ -782,6 +784,7 @@ class Deleterr:
 
         # Delete items that are in death row AND still match deletion rules
         keep_entry = keeps_arr_entry(library)
+        moving = moves_to_archive(library)
         failed_groups = set()
         retry_items = []  # not deleted this run and retried next run (keep_collections_together)
         for media_item in items_to_delete:
@@ -809,11 +812,26 @@ class Deleterr:
                 is_dry_run=is_dry_run,
                 extra_info=extra_info,
                 unmonitor=keep_entry,
+                move=moving,
             )
 
             if not is_dry_run:
                 try:
-                    if media_type == "movie":
+                    if moving:
+                        if media_type == "movie":
+                            moved_ok = self.media_cleaner.delete_movie_if_allowed(
+                                library, media_instance, media_item
+                            )
+                        else:
+                            moved_ok = self.media_cleaner.delete_show_if_allowed(
+                                library, media_instance, media_item
+                            )
+                        if not moved_ok:
+                            if group:
+                                failed_groups.add(group)
+                            retry_items.append(media_item)
+                            continue
+                    elif media_type == "movie":
                         if keep_entry:
                             self.media_cleaner.unmonitor_and_delete_movie_file(media_instance, media_item)
                         else:
@@ -834,8 +852,9 @@ class Deleterr:
                             continue
                         self.media_cleaner._update_seerr_status(library, media_item, "tv")
                 except Exception as e:
+                    action = "move" if moving else "delete"
                     logger.error(
-                        f"Failed to delete '{media_item['title']}' from "
+                        f"Failed to {action} '{media_item['title']}' from "
                         f"{'Radarr' if media_type == 'movie' else 'Sonarr'}: {e}. "
                         "Will retry on next run."
                     )
@@ -846,6 +865,9 @@ class Deleterr:
 
             saved_space += disk_size
             deleted_items.append(media_item)
+
+        if moving and deleted_items and not is_dry_run:
+            self.media_cleaner.scan_plex_library(library)
 
         # Clean up state for deleted items
         if deleted_items and not is_dry_run:
@@ -1137,6 +1159,43 @@ class Deleterr:
             self.configuration_failures = getattr(self, "configuration_failures", 0) + 1
         self.library_failures.append((library_name, message))
 
+    def _items_size(self, items, media_type):
+        if media_type == "movie":
+            return sum(item.get("sizeOnDisk", 0) for item in items)
+        return sum(item.get("statistics", {}).get("sizeOnDisk", 0) for item in items)
+
+    def _split_moved_and_deleted(self, library, deleted):
+        if moves_to_archive(library):
+            return list(self.media_cleaner.last_moved), list(self.media_cleaner.last_archive_deleted)
+        return [], list(deleted)
+
+    def _after_death_row_archive(self, library, media_instance, media_type, space, deleted):
+        """Death row moves first. Archive deletes, when configured, run after that."""
+        moved = list(deleted) if moves_to_archive(library) else []
+        remaining = [] if moves_to_archive(library) else list(deleted)
+        archive = archive_delete_library(library)
+        if archive is None:
+            return moved, remaining, space
+        if media_type == "movie":
+            archive_space, archive_deleted, _preview = self.media_cleaner.process_library_movies(
+                archive, media_instance
+            )
+        else:
+            archive_space, archive_deleted, _preview = self.media_cleaner.process_library(
+                archive, media_instance, media_instance.get_series()
+            )
+        return moved, list(archive_deleted), space + archive_space
+
+    def _record_library_actions(self, moved, deleted, library_name, instance_name, media_type):
+        factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
+        for item in moved:
+            self.run_result.add_moved(factory(item, library_name, instance_name))
+        for item in deleted:
+            self.run_result.add_deleted(factory(item, library_name, instance_name))
+
+    def _report_library_actions(self, library, media_type, instance, moved, deleted, preview):
+        self.report.add_library(library, media_type, instance, deleted, preview, moved=moved)
+
     def process_radarr(self):
         for name, radarr in self.radarr.items():
             logger.info(f"Processing radarr instance: '{name}'")
@@ -1149,6 +1208,7 @@ class Deleterr:
             total_libraries = len(libraries_for_instance)
 
             saved_space = 0
+            moved_space = 0
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
@@ -1163,22 +1223,23 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, radarr, "movie"
                         )
+                        moved, deleted, space = self._after_death_row_archive(
+                            library, radarr, "movie", space, deleted
+                        )
                     else:
                         # Normal deletion flow
                         space, deleted, preview = self.media_cleaner.process_library_movies(
                             library, radarr
                         )
+                        moved, deleted = self._split_moved_and_deleted(library, deleted)
                         saved = []
                         prior_death_row = None
                         foreign = []
 
-                    saved_space += space
+                    saved_space += space - self._items_size(moved, "movie")
+                    moved_space += self._items_size(moved, "movie")
 
-                    # Track deleted items for notifications
-                    for item in deleted:
-                        self.run_result.add_deleted(
-                            DeletedItem.from_radarr(item, library_name, name)
-                        )
+                    self._record_library_actions(moved, deleted, library_name, name, "movie")
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1194,7 +1255,7 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self.report.add_library(library, "movie", name, deleted, preview)
+                        self._report_library_actions(library, "movie", name, moved, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1208,6 +1269,8 @@ class Deleterr:
                         e = e.error
                     self._handle_library_failure(library_name, e)
 
+            if moved_space:
+                logger.log_moved_space(moved_space, "movie", self.config.settings.get("dry_run", True))
             logger.log_freed_space(saved_space, "movie", self.config.settings.get("dry_run", True))
 
             # Log preview of next scheduled deletions
@@ -1234,6 +1297,7 @@ class Deleterr:
                 continue
 
             saved_space = 0
+            moved_space = 0
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
@@ -1248,22 +1312,23 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, sonarr, "show", unfiltered_all_show_data
                         )
+                        moved, deleted, space = self._after_death_row_archive(
+                            library, sonarr, "show", space, deleted
+                        )
                     else:
                         # Normal deletion flow
                         space, deleted, preview = self.media_cleaner.process_library(
                             library, sonarr, unfiltered_all_show_data
                         )
+                        moved, deleted = self._split_moved_and_deleted(library, deleted)
                         saved = []
                         prior_death_row = None
                         foreign = []
 
-                    saved_space += space
+                    saved_space += space - self._items_size(moved, "show")
+                    moved_space += self._items_size(moved, "show")
 
-                    # Track deleted items for notifications
-                    for item in deleted:
-                        self.run_result.add_deleted(
-                            DeletedItem.from_sonarr(item, library_name, name)
-                        )
+                    self._record_library_actions(moved, deleted, library_name, name, "show")
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1279,7 +1344,7 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self.report.add_library(library, "show", name, deleted, preview)
+                        self._report_library_actions(library, "show", name, moved, deleted, preview)
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1293,6 +1358,8 @@ class Deleterr:
                         e = e.error
                     self._handle_library_failure(library_name, e)
 
+            if moved_space:
+                logger.log_moved_space(moved_space, "show", self.config.settings.get("dry_run", True))
             logger.log_freed_space(saved_space, "show", self.config.settings.get("dry_run", True))
 
             # Log preview of next scheduled deletions
@@ -1556,6 +1623,7 @@ class Deleterr:
                 seerr_url=seerr_url,
                 deletion_date=deletion_date,
                 saved_items=saved_items,
+                moving_to_archive=moves_to_archive(library),
             )
             if not success and (items or saved_items):
                 logger.error(
@@ -1648,6 +1716,12 @@ class Deleterr:
 
         logger.info(f"Total items deleted: {total_deleted}")
 
+        total_moved = len(self.run_result.moved_items)
+        if total_moved:
+            logger.info(f"Total items moved: {total_moved}")
+            for item in self.run_result.moved_items:
+                logger.info(f"  Moved: {item.format_title_with_library()} ({logger.format_size(item.size_bytes)})")
+
         if total_preview > 0:
             logger.info(f"Total items previewed: {total_preview}")
 
@@ -1655,6 +1729,10 @@ class Deleterr:
         total_freed = self.run_result.total_freed_bytes
         if total_freed > 0:
             logger.info(f"Total space freed: {logger.format_size(total_freed)}")
+
+        total_moved_bytes = self.run_result.total_moved_bytes
+        if total_moved_bytes:
+            logger.info(f"Total size moved: {logger.format_size(total_moved_bytes)}")
 
         # Per-library statistics (if tracked)
         if self.run_result.library_stats:

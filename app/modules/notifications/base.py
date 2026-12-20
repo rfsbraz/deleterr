@@ -72,18 +72,28 @@ class BaseNotificationProvider(ABC):
     def build_summary(self, result: RunResult) -> str:
         """Build the summary text."""
         if result.is_leaving_soon:
+            if result.moving_to_archive:
+                return "The following content is moving to archive"
             return "The following content is scheduled for removal"
         if result.error:
             return f"Run failed: {result.error}"
-        if result.failed_libraries and not (result.deleted_items or result.preview_items):
+        if result.failed_libraries and not (result.deleted_items or result.moved_items or result.preview_items):
             count = len(result.failed_libraries)
             return f"{count} {'library' if count == 1 else 'libraries'} failed this run"
         deleted_count = len(result.deleted_items)
         freed_size = self.format_size(result.total_freed_bytes)
+        moved_count = len(result.moved_items)
+        moved_size = self.format_size(result.total_moved_bytes)
 
         if result.is_dry_run:
-            return f"Would delete {deleted_count} items, freeing {freed_size}"
-        return f"Deleted {deleted_count} items, freed {freed_size}"
+            summary = f"Would delete {deleted_count} items, freeing {freed_size}"
+            if moved_count:
+                summary += f". Would move {moved_count} items ({moved_size}) to the archive"
+            return summary
+        summary = f"Deleted {deleted_count} items, freed {freed_size}"
+        if moved_count:
+            summary += f". Moved {moved_count} items ({moved_size}) to the archive"
+        return summary
 
     def build_failure_lines(self, result: RunResult) -> list[str]:
         """One "library: error" line per failed library."""

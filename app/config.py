@@ -23,7 +23,7 @@ from app.modules.sonarr import DSonarr
 from app.modules.trakt import Trakt
 from app.modules.seerr import Seerr
 from app.schema import find_unknown_keys
-from app.utils import validate_units
+from app.utils import normalize_path, validate_units
 
 def env_constructor(loader, node):
     env_var = loader.construct_scalar(node)
@@ -328,6 +328,7 @@ class Config:
                 and self.validate_seerr()
                 and self.validate_notifications()
                 and self.validate_libraries()
+                and self.validate_move_root_folders()
         )
 
     def validate_known_keys(self):
@@ -782,6 +783,53 @@ class Config:
                     f"{' or '.join(repr(mode) for mode in SETTINGS_PER_ACTION[setting])}, "
                     f"not '{library['action_mode']}', for library '{library['name']}'."
                 )
+
+        if library["action_mode"] == "move":
+            move = library.get("move")
+            root = move.get("root_folder") if isinstance(move, dict) else None
+            if not isinstance(root, str) or not root.strip():
+                self.log_and_exit(
+                    f"Library '{library['name']}': action_mode 'move' requires move.root_folder."
+                )
+
+    def validate_move_root_folders(self):
+        """Each move library's root folder must already exist on its Radarr or Sonarr instance."""
+        for library in self.settings.get("libraries", []):
+            if library.get("action_mode") != "move":
+                continue
+            root = ((library.get("move") or {}).get("root_folder") or "").strip()
+            instance_name = library.get("radarr") or library.get("sonarr")
+            connections = self.settings.get("radarr" if library.get("radarr") else "sonarr", [])
+            connection = next((item for item in connections if item.get("name") == instance_name), None)
+            if connection is None:
+                continue
+            client = (
+                DRadarr(connection["name"], connection["url"], connection["api_key"])
+                if library.get("radarr")
+                else DSonarr(connection["name"], connection["url"], connection["api_key"])
+            )
+            try:
+                folders = client.get_root_folder() or []
+            except Exception as err:
+                logger.error(
+                    f"Could not read root folders from '{instance_name}' to check "
+                    f"move.root_folder '{root}' for library '{library['name']}': {err}"
+                )
+                if is_transient_exception(err):
+                    self._last_failure_transient = True
+                return False
+            known = {
+                normalize_path(folder.get("path"))
+                for folder in folders
+                if isinstance(folder, dict) and folder.get("path")
+            }
+            if normalize_path(root) not in known:
+                listed = ", ".join(sorted(known)) or "none"
+                self.log_and_exit(
+                    f"Library '{library['name']}': move.root_folder '{root}' does not exist "
+                    f"in '{instance_name}'. Existing root folders: {listed}."
+                )
+        return True
 
     def validate_watch_status(self, library):
         if "watch_status" in library and library["watch_status"] not in [

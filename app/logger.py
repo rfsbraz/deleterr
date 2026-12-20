@@ -239,6 +239,7 @@ def log_deletion(
     max_actions: int = None,
     extra_info: str = None,
     unmonitor: bool = False,
+    move: bool = False,
 ):
     """
     Log a deletion action with consistent formatting.
@@ -252,9 +253,12 @@ def log_deletion(
         max_actions: Maximum actions per run (optional)
         extra_info: Additional info like episode count (optional)
         unmonitor: The item is unmonitored and only its files are deleted (action_mode delete_unmonitor)
+        move: The item is moved to the archive root folder (action_mode move)
     """
     prefix = "[DRY-RUN] " if is_dry_run else ""
-    if unmonitor:
+    if move:
+        action_verb = "Would have moved" if is_dry_run else "Moving"
+    elif unmonitor:
         action_verb = "Would have unmonitored and deleted the files of" if is_dry_run else "Unmonitoring and deleting the files of"
     else:
         action_verb = "Would have deleted" if is_dry_run else "Deleting"
@@ -285,3 +289,12 @@ def log_freed_space(saved_space: int, media_type: str, is_dry_run: bool):
     media_plural = "movies" if media_type == "movie" else "shows"
 
     logger.info(f"{prefix}{action_verb} {format_size(saved_space)} of space by deleting {media_plural}")
+
+
+def log_moved_space(saved_space: int, media_type: str, is_dry_run: bool):
+    """Log total space moved to the archive root folder."""
+    prefix = "[DRY-RUN] " if is_dry_run else ""
+    action_verb = "Would have moved" if is_dry_run else "Moved"
+    media_plural = "movies" if media_type == "movie" else "shows"
+
+    logger.info(f"{prefix}{action_verb} {format_size(saved_space)} of {media_plural} to the archive")

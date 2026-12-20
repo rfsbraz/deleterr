@@ -1,0 +1,36 @@
+# Config that moves movies and shows to an archive root folder through Radarr/Sonarr
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "move"
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+      last_watched_threshold: 365
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "move"
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"

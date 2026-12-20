@@ -212,6 +212,7 @@ class NotificationManager:
         seerr_url: Optional[str] = None,
         deletion_date: Optional[datetime] = None,
         saved_items: Optional[list[DeletedItem]] = None,
+        moving_to_archive: bool = False,
     ) -> bool:
         """
         Send leaving soon notifications to all configured leaving_soon providers.
@@ -248,12 +249,16 @@ class NotificationManager:
         if deletion_date:
             context["deletion_date"] = deletion_date
             context["deletion_date_str"] = deletion_date.strftime("%B %d, %Y").replace(" 0", " ")
+        context["moving_to_archive"] = moving_to_archive
 
         # Get template and subject from config
         template_path = self._leaving_soon_config.get("template")
-        subject = self._leaving_soon_config.get(
-            "subject", "Leaving Soon - Content scheduled for removal"
+        default_subject = (
+            "Leaving Soon - Content moving to archive"
+            if moving_to_archive
+            else "Leaving Soon - Content scheduled for removal"
         )
+        subject = self._leaving_soon_config.get("subject", default_subject)
 
         success_count = 0
         for provider in self.leaving_soon_providers:
@@ -277,6 +282,7 @@ class NotificationManager:
                     # For other providers, create a RunResult with preview items
                     # and attach deletion_date for providers that support it
                     result = RunResult(is_dry_run=False, is_leaving_soon=True)
+                    result.moving_to_archive = moving_to_archive
                     result.deletion_date = deletion_date
                     result.deletion_date_str = context.get("deletion_date_str")
                     for item in items:

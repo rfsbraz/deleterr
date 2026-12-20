@@ -623,6 +623,26 @@ class Inclusions(BaseModel):
     )
 
 
+class MoveConfig(BaseModel):
+    """Where action_mode `move` sends media, and the optional later delete from that folder."""
+
+    root_folder: str = Field(
+        ...,
+        description="Archive root folder that already exists in the Radarr or Sonarr instance. Matched items are moved here",
+        json_schema_extra={"example": "/data/archive/movies"},
+    )
+    last_watched_threshold: Optional[int] = Field(
+        default=None,
+        description="Days since last watch before an item already in the archive root folder is deleted. Same-library second stage",
+        json_schema_extra={"example": 365},
+    )
+    added_at_threshold: Optional[int] = Field(
+        default=None,
+        description="Days since added before an item already in the archive root folder is deleted. Same-library second stage",
+        json_schema_extra={"example": 365},
+    )
+
+
 class LibraryConfig(BaseModel):
     """Configuration for a Plex library."""
 
@@ -654,12 +674,22 @@ class LibraryConfig(BaseModel):
         default="standard",
         description="Series type filter for Sonarr libraries",
     )
-    action_mode: Literal["delete", "delete_unmonitor"] = Field(
+    action_mode: Literal["delete", "delete_unmonitor", "move"] = Field(
         ...,
         description=(
             "Action to perform on matching media. `delete` removes the item and its files from Radarr/Sonarr. "
-            "`delete_unmonitor` unmonitors the item and deletes only its files, so the entry stays in Radarr/Sonarr"
+            "`delete_unmonitor` unmonitors the item and deletes only its files, so the entry stays in Radarr/Sonarr. "
+            "`move` sends the item to `move.root_folder` and leaves it playable in Plex"
         ),
+    )
+    move: Optional[MoveConfig] = Field(
+        default=None,
+        description="Required when action_mode is `move`. `root_folder` must already exist in the Radarr or Sonarr instance",
+    )
+    root_folder: Optional[str] = Field(
+        default=None,
+        description="Only act on items whose Radarr/Sonarr path is this root folder. Use with a delete library to remove items already in the archive",
+        json_schema_extra={"example": "/data/archive/movies"},
     )
     watch_status: Optional[Literal["watched", "unwatched"]] = Field(
         default=None,
@@ -747,6 +777,15 @@ class LibraryConfig(BaseModel):
             raise ValueError("Either radarr or sonarr must be set")
         if self.radarr and self.sonarr:
             raise ValueError("Only one of radarr or sonarr can be set")
+        return self
+
+    @model_validator(mode="after")
+    def check_move_requires_root_folder(self):
+        if self.action_mode == "move":
+            if self.move is None or not (self.move.root_folder or "").strip():
+                raise ValueError("action_mode 'move' requires move.root_folder")
+        elif self.move is not None:
+            raise ValueError("move can only be set when action_mode is 'move'")
         return self
 
     @model_validator(mode="after")

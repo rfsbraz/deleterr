@@ -24,6 +24,24 @@ def parse_size_to_bytes(size_str):
     return int(size)
 
 
+def normalize_path(path):
+    """Strip a trailing slash so path prefix comparisons are segment-accurate."""
+    if not path:
+        return path
+    return path.rstrip("/") or "/"
+
+
+def path_is_under(path, base):
+    """True if ``path`` is ``base`` itself or lives under it, on path-segment boundaries."""
+    if not path or not base:
+        return False
+    path = normalize_path(path)
+    base = normalize_path(base)
+    if base == "/":
+        return True
+    return path == base or path.startswith(base + "/")
+
+
 def validate_units(threshold):
     unit = "".join([i for i in threshold if not i.isdigit() and i != "."]).strip()
 

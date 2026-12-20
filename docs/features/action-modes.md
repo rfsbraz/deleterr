@@ -6,6 +6,7 @@
 |------|---------------|------------------------|
 | `delete` | deleted | removed |
 | `delete_unmonitor` | deleted | kept and unmonitored |
+| `move` | moved to `move.root_folder` | kept, with the new path |
 
 ```yaml
 libraries:
@@ -66,3 +67,48 @@ The entry keeps its tags. That includes a tag from `include.radarr.tags` or `inc
 ### Leaving Soon, --free-up and dry runs
 
 `delete_unmonitor` works the same way in a normal run, with [Leaving Soon](leaving-soon.md) and with `--free-up`. A dry run changes nothing in Radarr or Sonarr and logs each item as `Would have unmonitored and deleted the files of ...`.
+
+## move
+
+Use this when old media should leave the main disk and stay playable from an archive folder.
+
+`move.root_folder` is required and must already exist as a root folder in the Radarr or Sonarr instance. Deleterr asks Radarr (`PUT /api/v3/movie/editor`) or Sonarr (`PUT /api/v3/series/editor`) to move the files, waits until the item's path is under that folder, then asks Plex to scan the library.
+
+Items already in the archive root folder are left alone. Disk thresholds and `--free-up` count the size only after the move finishes. The run summary lists moved titles and the total size moved. A dry run lists moves separately from deletions.
+
+Leaving Soon works the same way as for deletion. Notification text says the titles are moving to archive.
+
+### Two-tier cleanup
+
+Move after 90 days, then delete from the archive after 365 days. The second stage can live on the same library:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+      last_watched_threshold: 365
+```
+
+Or as a second library entry that only acts on the archive root folder:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    root_folder: "/data/archive/movies"
+    last_watched_threshold: 365
+```
+
+A missing or unknown `move.root_folder` is a startup error. Compressing files into tar or zip archives is out of scope.

@@ -9,7 +9,13 @@ from plexapi.server import PlexServer
 from pyarr.exceptions import PyarrResourceNotFound, PyarrServerError
 
 from app import logger
-from app.constants import ACTION_DELETE_UNMONITOR, COLLECTION_GROUP_KEY
+from app.constants import (
+    ACTION_DELETE_UNMONITOR,
+    ACTION_MOVE,
+    COLLECTION_GROUP_KEY,
+    MOVE_POLL_SECONDS,
+    MOVE_TIMEOUT_SECONDS,
+)
 from app.inclusions import InclusionIndex
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
@@ -17,12 +23,66 @@ from app.modules.watch_provider import create_watch_provider
 from app.modules.imdb import Imdb
 from app.modules.mdblist import Mdblist
 from app.modules.trakt import Trakt
-from app.utils import parse_size_to_bytes, print_readable_freed_space
+from app.utils import parse_size_to_bytes, path_is_under, print_readable_freed_space
 
 
 def keeps_arr_entry(library):
     """True if the library unmonitors items and deletes only their files (action_mode delete_unmonitor)."""
     return library.get("action_mode") == ACTION_DELETE_UNMONITOR
+
+
+def moves_to_archive(library):
+    """True if the library moves items to an archive root folder (action_mode move)."""
+    return library.get("action_mode") == ACTION_MOVE
+
+
+def move_root_folder(library):
+    """The archive root folder for a move library, or None."""
+    move = library.get("move") or {}
+    root = move.get("root_folder") if isinstance(move, dict) else None
+    return root.strip() if isinstance(root, str) and root.strip() else None
+
+
+def library_root_folder(library):
+    """Root folder this library is limited to, if any."""
+    root = library.get("root_folder")
+    return root.strip() if isinstance(root, str) and root.strip() else None
+
+
+def item_in_root_folder(media_data, root_folder):
+    """True if a Radarr movie or Sonarr series already lives under ``root_folder``."""
+    return path_is_under(media_data.get("path"), root_folder)
+
+
+def archive_delete_library(library):
+    """A delete rule for items already in the archive, or None when no second stage is set.
+
+    Same-library second stage: ``move.last_watched_threshold`` and/or
+    ``move.added_at_threshold`` delete items that already sit in ``move.root_folder``.
+    """
+    if not moves_to_archive(library):
+        return None
+    move = library.get("move") or {}
+    last_watched = move.get("last_watched_threshold")
+    added_at = move.get("added_at_threshold")
+    if last_watched is None and added_at is None:
+        return None
+    archive = {
+        **library,
+        "action_mode": "delete",
+        "root_folder": move_root_folder(library),
+        "leaving_soon": None,
+    }
+    archive.pop("move", None)
+    if last_watched is not None:
+        archive["last_watched_threshold"] = last_watched
+    else:
+        archive.pop("last_watched_threshold", None)
+    if added_at is not None:
+        archive["added_at_threshold"] = added_at
+    else:
+        archive.pop("added_at_threshold", None)
+    return archive
 
 
 def movie_file_id(radarr_movie):
@@ -457,6 +517,10 @@ class MediaCleaner:
         # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
         # entries still exist, so another rule on the same instance would match them again.
         self.files_deleted = set()
+        # (instance, id) of items moved to an archive root folder in this run.
+        self.files_moved = set()
+        self.last_moved = []
+        self.last_archive_deleted = []
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -676,6 +740,8 @@ class MediaCleaner:
                 - deleted_items: list of show data that was deleted
                 - preview_candidates: list of shows that would be deleted next
         """
+        self.last_moved = []
+        self.last_archive_deleted = []
         if not library_meets_disk_space_threshold(library, sonarr_instance):
             self._note_disk_threshold(library)
             return 0, [], []
@@ -718,7 +784,7 @@ class MediaCleaner:
         logger.info(f"Got {len(show_activity)} items in tautulli activity")
         self.guard_empty_watch_activity(library, show_activity, plex_library.totalSize)
 
-        return self.process_shows(
+        space, deleted, preview = self.process_shows(
             library,
             sonarr_instance,
             plex_library,
@@ -729,6 +795,12 @@ class MediaCleaner:
             preview_next,
             mdblist_items=mdblist_items,
             imdb_items=imdb_items,
+        )
+        return self._with_archive_delete(
+            library, space, deleted, preview,
+            lambda archive: self.process_library(
+                archive, sonarr_instance, sonarr_instance.get_series()
+            ),
         )
 
     def process_shows(
@@ -789,7 +861,7 @@ class MediaCleaner:
                 )
                 # A skipped deletion (e.g. episode file in use) is not counted as
                 # freed space or a completed action, but the Sonarr attempt still
-                # observes action_delay.
+                # observes action_delay. A move is counted only after it finishes.
                 if freed is not None:
                     saved_space += freed
                     deleted_items.append(sonarr_show)
@@ -803,6 +875,9 @@ class MediaCleaner:
             if not deleted_items:
                 raise
             raise PartialDeletionError(error, saved_space, deleted_items) from error
+
+        if moves_to_archive(library) and deleted_items and not self.config.settings.get("dry_run", True):
+            self.scan_plex_library(library)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -828,6 +903,7 @@ class MediaCleaner:
             max_actions=max_actions_per_run,
             extra_info=f"{total_episodes} episodes",
             unmonitor=keeps_arr_entry(library),
+            move=moves_to_archive(library),
         )
 
         if not is_dry_run:
@@ -846,6 +922,9 @@ class MediaCleaner:
             sonarr_instance,
             sonarr_show,
     ) -> bool:
+        if moves_to_archive(library):
+            return self.move_series_to_archive(library, sonarr_instance, sonarr_show)
+
         if not self.delete_series(sonarr_instance, sonarr_show, keep_entry=keeps_arr_entry(library)):
             return False
 
@@ -878,6 +957,8 @@ class MediaCleaner:
                 - deleted_items: list of movie data that was deleted
                 - preview_candidates: list of movies that would be deleted next
         """
+        self.last_moved = []
+        self.last_archive_deleted = []
         if not library_meets_disk_space_threshold(library, radarr_instance):
             self._note_disk_threshold(library)
             return 0, [], []
@@ -908,7 +989,7 @@ class MediaCleaner:
         movie_activity = self.get_movie_activity(library, movies_library)
         self.guard_empty_watch_activity(library, movie_activity, movies_library.totalSize)
 
-        return self.process_movies(
+        space, deleted, preview = self.process_movies(
             library,
             radarr_instance,
             movies_library,
@@ -919,6 +1000,32 @@ class MediaCleaner:
             mdblist_items=mdblist_movies,
             imdb_items=imdb_movies,
         )
+        return self._with_archive_delete(
+            library, space, deleted, preview,
+            lambda archive: self.process_library_movies(archive, radarr_instance),
+        )
+
+    def _with_archive_delete(self, library, space, deleted, preview, process_archive):
+        """After a move pass, delete items already in the archive when a second stage is set.
+
+        Returns moved items and archived deletions separately so the run summary
+        can list them apart. ``deleted`` stays the items this library acted on
+        for callers that only look at one list: moves first, then archive deletes.
+        """
+        archive = archive_delete_library(library)
+        moved = list(deleted) if moves_to_archive(library) else []
+        if archive is None:
+            self.last_archive_deleted = []
+            self.last_moved = moved
+            return space, deleted, preview
+        logger.info(
+            f"Checking archive root folder '{archive.get('root_folder')}' for library '{library.get('name')}'"
+        )
+        archive_space, archive_deleted, archive_preview = process_archive(archive)
+        self.last_moved = moved
+        self.last_archive_deleted = list(archive_deleted)
+        preview = list(preview or []) + list(archive_preview or [])
+        return space + archive_space, list(deleted) + list(archive_deleted), preview
 
     def process_movies(
             self,
@@ -981,13 +1088,16 @@ class MediaCleaner:
                     )
                     break
 
-                saved_space += self.process_movie(
+                freed = self.process_movie(
                     library,
                     radarr_instance,
                     radarr_movie,
                     actions_performed,
                     max_actions_per_run,
                 )
+                if freed is None:
+                    continue
+                saved_space += freed
                 deleted_items.append(radarr_movie)
                 actions_performed += 1
 
@@ -999,6 +1109,9 @@ class MediaCleaner:
             if not deleted_items:
                 raise
             raise PartialDeletionError(error, saved_space, deleted_items) from error
+
+        if moves_to_archive(library) and deleted_items and not self.config.settings.get("dry_run", True):
+            self.scan_plex_library(library)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -1023,14 +1136,16 @@ class MediaCleaner:
             max_actions=max_actions_per_run,
             extra_info=collection_info(radarr_movie),
             unmonitor=keeps_arr_entry(library),
+            move=moves_to_archive(library),
         )
 
         if not is_dry_run:
-            self.delete_movie_if_allowed(
+            if not self.delete_movie_if_allowed(
                 library,
                 radarr_instance,
                 radarr_movie,
-            )
+            ):
+                return None
 
         return disk_size
 
@@ -1102,7 +1217,10 @@ class MediaCleaner:
             library,
             radarr_instance,
             radarr_movie,
-    ):
+    ) -> bool:
+        if moves_to_archive(library):
+            return self.move_movie_to_archive(library, radarr_instance, radarr_movie)
+
         if keeps_arr_entry(library):
             self.unmonitor_and_delete_movie_file(radarr_instance, radarr_movie)
         else:
@@ -1114,6 +1232,7 @@ class MediaCleaner:
 
         # Update Seerr status after successful deletion
         self._update_seerr_status(library, radarr_movie, "movie")
+        return True
 
     def unmonitor_and_delete_movie_file(self, radarr_instance, radarr_movie):
         """
@@ -1136,6 +1255,63 @@ class MediaCleaner:
                 f"Movie file already deleted for '{radarr_movie['title']}' (file ID: {file_id})"
             )
         self.files_deleted.add((radarr_instance, radarr_movie["id"]))
+
+    def move_movie_to_archive(self, library, radarr_instance, radarr_movie) -> bool:
+        """Move a movie to the archive root folder and wait until Radarr finishes."""
+        root_folder = move_root_folder(library)
+        radarr_instance.move_movie(radarr_movie["id"], root_folder)
+        if not self._wait_until_moved(
+            lambda: radarr_instance.get_movie_by_id(radarr_movie["id"]),
+            root_folder,
+            radarr_movie["title"],
+        ):
+            return False
+        self.files_moved.add((radarr_instance, radarr_movie["id"]))
+        return True
+
+    def move_series_to_archive(self, library, sonarr_instance, sonarr_show) -> bool:
+        """Move a series to the archive root folder and wait until Sonarr finishes."""
+        root_folder = move_root_folder(library)
+        sonarr_instance.move_series(sonarr_show["id"], root_folder)
+        if not self._wait_until_moved(
+            lambda: sonarr_instance.get_series_by_id(sonarr_show["id"]),
+            root_folder,
+            sonarr_show["title"],
+        ):
+            return False
+        self.files_moved.add((sonarr_instance, sonarr_show["id"]))
+        return True
+
+    def _wait_until_moved(self, fetch_item, root_folder, title) -> bool:
+        """Poll Radarr/Sonarr until the item's path is under the archive root folder."""
+        deadline = time.time() + MOVE_TIMEOUT_SECONDS
+        while True:
+            try:
+                current = fetch_item() or {}
+            except Exception as e:
+                logger.error(f"Could not check whether '{title}' finished moving: {e}")
+                return False
+            if item_in_root_folder(current, root_folder):
+                return True
+            if time.time() >= deadline:
+                logger.error(
+                    f"Timed out waiting for '{title}' to move to '{root_folder}'. "
+                    "Will retry on next run."
+                )
+                return False
+            time.sleep(MOVE_POLL_SECONDS)
+
+    def scan_plex_library(self, library):
+        """Ask Plex to scan the library so moved files stay playable."""
+        try:
+            plex_library = self.get_plex_library(library)
+            plex_library.update()
+            logger.info(f"Triggered a Plex scan of library '{library.get('name')}'")
+        except Exception as e:
+            logger.warning(
+                f"Could not scan Plex library '{library.get('name')}' after moving: {e}. "
+                "Moved items may stay unavailable until the next Plex scan."
+            )
 
     def _update_seerr_status(self, library, media_data, media_type):
         """
@@ -1678,9 +1854,27 @@ class MediaCleaner:
                 logger.debug(f"{media_data['title']} ({media_data['year']}) was already handled by another rule, skipping")
                 continue
 
+            if (radarr_instance or sonarr_instance, media_data.get("id")) in self.files_moved:
+                logger.debug(f"{media_data['title']} ({media_data['year']}) was already moved by another rule, skipping")
+                continue
+
             if keep_entry and not has_files(media_data):
                 # Left by an earlier delete_unmonitor run, or never downloaded. There is nothing to delete.
                 logger.debug(f"{media_data['title']} ({media_data['year']}) has no files left, skipping")
+                continue
+
+            archive_root = move_root_folder(library_config)
+            if moves_to_archive(library_config) and archive_root and item_in_root_folder(media_data, archive_root):
+                logger.debug(
+                    f"{media_data['title']} ({media_data['year']}) is already in '{archive_root}', skipping"
+                )
+                continue
+
+            only_root = library_root_folder(library_config)
+            if only_root and not item_in_root_folder(media_data, only_root):
+                logger.debug(
+                    f"{media_data['title']} ({media_data['year']}) is not in '{only_root}', skipping"
+                )
                 continue
 
             if plex_media_item is None:

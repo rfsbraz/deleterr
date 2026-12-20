@@ -478,7 +478,7 @@ class DryRunReport:
         for buffer in (self._kept, self._matched, self._notes):
             buffer.pop(library, None)
 
-    def add_library(self, library, media_type, instance, deleted, preview):
+    def add_library(self, library, media_type, instance, deleted, preview, moved=None):
         """Close a library: what it would delete now, and what comes next."""
         name = library.get("name", "Unknown")
         conditions = self._matched.pop(name, {})
@@ -498,6 +498,7 @@ class DryRunReport:
             "instance": instance,
             "leaving_soon": bool(library.get("leaving_soon")),
             "would_delete": entries(deleted),
+            "would_move": entries(moved),
             "next_up": entries(preview),
             "kept": list(self._kept.pop(name, {}).values()),
             "notes": self._notes.pop(name, []),

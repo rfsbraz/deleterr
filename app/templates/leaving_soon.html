@@ -36,16 +36,16 @@
   <div class="container">
     <div class="header">
       <h1>⏰ Leaving Soon</h1>
-      <p>The following titles are scheduled for removal</p>
+      <p>{% if moving_to_archive %}The following titles are moving to archive{% else %}The following titles are scheduled for removal{% endif %}</p>
     </div>
     <div class="content">
       <div class="warning">
-        <div class="warning-title">⚠️ These titles will be removed soon</div>
+        <div class="warning-title">{% if moving_to_archive %}⚠️ These titles will be moved to archive soon{% else %}⚠️ These titles will be removed soon{% endif %}</div>
         <div class="warning-text">
           {% if deletion_date_str %}
-          The items below will be removed on <strong>{{ deletion_date_str }}</strong>.
+          The items below will be {% if moving_to_archive %}moved to archive{% else %}removed{% endif %} on <strong>{{ deletion_date_str }}</strong>.
           {% else %}
-          The items below are scheduled for deletion on the next cleanup cycle.
+          The items below are scheduled for {% if moving_to_archive %}moving to archive{% else %}deletion{% endif %} on the next cleanup cycle.
           {% endif %}
           If you want to keep any of them, <strong>watch them before then!</strong>
         </div>

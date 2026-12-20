@@ -1091,7 +1091,7 @@ libraries:
     general_table = "\n".join(general_lines)
 
     # Generate library table without nested objects
-    library_fields = ["name", "id", "radarr", "sonarr", "series_type", "action_mode", "watch_status",
+    library_fields = ["name", "id", "radarr", "sonarr", "series_type", "action_mode", "move", "root_folder", "watch_status",
                       "last_watched_threshold", "added_at_threshold", "apply_last_watch_threshold_to_collections",
                       "keep_collections_together", "allow_empty_watch_history",
                       "add_list_exclusion_on_delete", "max_actions_per_run", "preview_next", "disk_size_threshold", "sort",
@@ -1107,6 +1107,8 @@ libraries:
         if "SortConfig" in type_str:
             type_str = "object"
         if "LeavingSoonConfig" in type_str:
+            type_str = "object"
+        if "MoveConfig" in type_str:
             type_str = "object"
         required = is_required(field_info)
         default = get_default_str(field_info)

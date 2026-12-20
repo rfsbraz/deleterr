@@ -68,6 +68,27 @@ class DSonarr:
     def get_disk_space(self):
         return self.instance.get_disk_space()
 
+    def get_root_folder(self):
+        return self.instance.get_root_folder()
+
+    def move_series(self, series_id, root_folder):
+        """Move a series to another root folder.
+
+        pyarr 5.2.0 has no series editor helper, so this calls Sonarr directly.
+        """
+        return self.instance._put(
+            "series/editor",
+            self.instance.ver_uri,
+            data={
+                "seriesIds": [series_id],
+                "rootFolderPath": root_folder,
+                "moveFiles": True,
+            },
+        )
+
+    def get_series_by_id(self, series_id):
+        return self.instance.get_series(series_id)
+
     def get_episode(self, series_id, series=False):
         return self.instance.get_episode(series_id, series=series)
 

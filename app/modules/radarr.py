@@ -68,8 +68,22 @@ class DRadarr:
     def get_disk_space(self):
         return self.instance.get_disk_space()
 
+    def get_root_folder(self):
+        return self.instance.get_root_folder()
+
     def del_movie(self, movie_id, delete_files=False, add_exclusion=False):
         return self.instance.del_movie(movie_id, delete_files=delete_files, add_exclusion=add_exclusion)
+
+    def move_movie(self, movie_id, root_folder):
+        """Move a movie to another root folder. Radarr's movie editor moves the files."""
+        return self.instance.upd_movies({
+            "movieIds": [movie_id],
+            "rootFolderPath": root_folder,
+            "moveFiles": True,
+        })
+
+    def get_movie_by_id(self, movie_id):
+        return self.instance.get_movie(movie_id)
 
     def unmonitor_movie(self, movie_id):
         return self.instance.upd_movies({"movieIds": [movie_id], "monitored": False})

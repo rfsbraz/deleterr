@@ -50,7 +50,7 @@ def write_config(tmp_path, settings):
 class FakeService:
     """Stands in for one service. Only read-only calls are allowed, anything else fails the test."""
 
-    READ_ONLY = {"get_health", "test_connection"}
+    READ_ONLY = {"get_health", "test_connection", "get_root_folder"}
 
     def __init__(self, kind, calls, error=None):
         self.kind, self.calls, self.error = kind, calls, error
