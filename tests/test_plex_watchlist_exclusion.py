@@ -87,6 +87,30 @@ def test_guid_match_protects_a_title_without_arr_ids(cleaner):
     assert cleaner.check_plex_watchlist_items(media, plex_item, WATCHLIST) is False
 
 
+def test_extra_plex_imdb_guid_matches_watchlist_provider_index(cleaner):
+    media = {"title": "Show B"}
+    plex_item = _plex_item(99, "Show B", "show")
+    plex_item.guid = "plex://show/library"
+    plex_item.guids = [MagicMock(id="imdb://tt0000012")]
+    watchlist = {
+        "tmdb": {},
+        "tvdb": {},
+        "imdb": {"tt0000012": {"user": "friend", "title": "Show B"}},
+        "guids": {"plex://show/watchlist": {"user": "friend", "title": "Show B"}},
+    }
+
+    assert cleaner.check_plex_watchlist_items(media, plex_item, watchlist) is False
+
+
+def test_extra_plex_tmdb_guid_matches_watchlist_provider_index(cleaner):
+    media = {"title": "Beta"}
+    plex_item = _plex_item(99, "Beta", "movie")
+    plex_item.guid = "plex://movie/library"
+    plex_item.guids = [MagicMock(id="tmdb://2")]
+
+    assert cleaner.check_plex_watchlist_items(media, plex_item, WATCHLIST) is False
+
+
 def test_fetch_failure_is_not_treated_as_an_empty_watchlist(cleaner):
     cleaner.plex_watchlist.get_items.side_effect = PlexWatchlistError("watchlist down")
     library = {"name": "Movies", "exclude": {"plex_watchlist": True}}

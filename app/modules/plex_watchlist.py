@@ -373,7 +373,7 @@ class PlexWatchlist:
                 raise PlexWatchlistError(
                     f"Plex watchlist of {user_label} contained a malformed title"
                 )
-            media_type = item.get("type")
+            media_type = str(item.get("type") or "").strip().lower()
             if media_type not in ("movie", "show"):
                 continue
             tmdb_id, tvdb_id, imdb_id = _external_ids(item)
@@ -444,6 +444,16 @@ def _parse_user_list(response, key):
     return users
 
 
+def provider_ids_from_guid(value):
+    """Return TMDB, TVDB, and IMDb IDs parsed from one Plex GUID string."""
+    text = str(value or "")
+    return (
+        _guid_int(text, ("tmdb://", "com.plexapp.agents.themoviedb://")),
+        _guid_int(text, ("tvdb://", "com.plexapp.agents.thetvdb://")),
+        _guid_text(text, ("imdb://", "com.plexapp.agents.imdb://")),
+    )
+
+
 def _external_ids(item):
     tmdb_id = tvdb_id = None
     imdb_id = None
@@ -460,9 +470,10 @@ def _external_ids(item):
     if item.get("guid"):
         values.append(str(item["guid"]))
     for value in values:
-        tmdb_id = tmdb_id or _guid_int(value, ("tmdb://", "com.plexapp.agents.themoviedb://"))
-        tvdb_id = tvdb_id or _guid_int(value, ("tvdb://", "com.plexapp.agents.thetvdb://"))
-        imdb_id = imdb_id or _guid_text(value, ("imdb://", "com.plexapp.agents.imdb://"))
+        parsed_tmdb, parsed_tvdb, parsed_imdb = provider_ids_from_guid(value)
+        tmdb_id = tmdb_id or parsed_tmdb
+        tvdb_id = tvdb_id or parsed_tvdb
+        imdb_id = imdb_id or parsed_imdb
     return tmdb_id, tvdb_id, imdb_id
 
 

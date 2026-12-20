@@ -47,7 +47,7 @@ class FakePlexCloud:
         ]
         self.friends = [{"user": {"id": "friend-uuid", "username": "friend"}}]
         self.friend_nodes = [
-            {"id": "fm1", "title": "Friend Movie", "type": "movie", "guid": "plex://movie/friend"},
+            {"id": "fm1", "title": "Friend Movie", "type": "MOVIE", "guid": "plex://movie/friend"},
         ]
         self.friend_metadata = [
             _owner_item("Friend Movie", "movie", "plex://movie/friend", tmdb=12, imdb="tt0012", rating_key="fm1"),
@@ -189,3 +189,21 @@ def test_owner_pagination_collects_every_page():
         movies = PlexWatchlist("token").get_items("movie")
 
     assert set(movies["tmdb"]) == {1, 2}
+
+
+def test_uppercase_friend_watchlist_types_are_kept(cloud):
+    cloud.friend_nodes = [
+        {"id": "fm1", "title": "Friend Movie", "type": "MOVIE", "guid": "plex://movie/friend"},
+        {"id": "fs1", "title": "Friend Show", "type": "SHOW", "guid": "plex://show/friend"},
+    ]
+    cloud.friend_metadata = [
+        _owner_item("Friend Movie", "movie", "plex://movie/friend", tmdb=12, imdb="tt0012", rating_key="fm1"),
+        _owner_item("Friend Show", "show", "plex://show/friend", tvdb=22, imdb="tt0022", rating_key="fs1"),
+    ]
+
+    client = PlexWatchlist("token")
+    movies = client.get_items("movie")
+    shows = client.get_items("show")
+
+    assert movies["tmdb"][12]["user"] == "friend"
+    assert shows["tvdb"][22]["user"] == "friend"

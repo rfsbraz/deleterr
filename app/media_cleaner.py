@@ -16,7 +16,7 @@ from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
 from app.modules.imdb import Imdb
 from app.modules.mdblist import Mdblist
-from app.modules.plex_watchlist import PlexWatchlist
+from app.modules.plex_watchlist import PlexWatchlist, provider_ids_from_guid
 from app.modules.trakt import Trakt
 from app.utils import parse_size_to_bytes, print_readable_freed_space
 
@@ -2075,6 +2075,9 @@ class MediaCleaner:
                 if guid in guid_map:
                     match = guid_map[guid]
                     break
+                match = self._watchlist_match_from_provider_guid(guid, watchlist_items)
+                if match:
+                    break
 
         if match:
             user = match.get("user", "a Plex user")
@@ -2086,6 +2089,21 @@ class MediaCleaner:
             )
 
         return True
+
+    def _watchlist_match_from_provider_guid(self, guid, watchlist_items):
+        tmdb_id, tvdb_id, imdb_id = provider_ids_from_guid(guid)
+        if tmdb_id is not None and tmdb_id in watchlist_items.get("tmdb", {}):
+            return watchlist_items["tmdb"][tmdb_id]
+        if tvdb_id is not None and tvdb_id in watchlist_items.get("tvdb", {}):
+            return watchlist_items["tvdb"][tvdb_id]
+        if imdb_id:
+            candidates = {imdb_id}
+            if imdb_id.isdigit():
+                candidates.add(f"tt{imdb_id}")
+            for key in candidates:
+                if key in watchlist_items.get("imdb", {}):
+                    return watchlist_items["imdb"][key]
+        return None
 
     def check_added_date(self, media_data, plex_media_item, added_at_threshold):
         date_added = (datetime.now() - plex_media_item.addedAt).days

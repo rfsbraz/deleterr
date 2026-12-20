@@ -35,7 +35,7 @@ If Deleterr cannot list friends, or cannot read a watchlist it tried to fetch, i
 
 ## Matching
 
-Movies and shows are matched by TMDB, TVDB, IMDb, and Plex GUID.
+Movies and shows are matched by TMDB, TVDB, IMDb, and Plex GUID. Provider IDs on the Plex library item are checked as well, so a title can still match when Radarr or Sonarr is missing that ID.
 
 ## Full Example
 
