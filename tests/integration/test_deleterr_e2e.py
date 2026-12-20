@@ -17,8 +17,7 @@ import time
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
-from pyarr.radarr import RadarrAPI
-from pyarr.sonarr import SonarrAPI
+from pyarr import Radarr, Sonarr
 
 from tests.integration.conftest import RADARR_URL, SONARR_URL
 
@@ -73,7 +72,7 @@ class TestE2EMovieDeletionWithExclusions:
     """End-to-end tests for movie deletion with exclusion rules."""
 
     def test_excluded_title_not_deleted(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that movies with excluded titles are NOT deleted."""
         # Add test movies to Radarr
@@ -140,10 +139,10 @@ class TestE2EMovieDeletionWithExclusions:
             assert result_deletable is True, "Random Action Movie should be actionable"
 
             # Now actually delete only the deletable movie
-            radarr_client.del_movie(deletable_id, delete_files=True)
+            radarr_client.movie.delete(deletable_id, delete_files=True)
 
             # Verify protected movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids_after = [m["id"] for m in movies_after]
             assert protected_id in movie_ids_after, "The Godfather should NOT be deleted"
             assert deletable_id not in movie_ids_after, "Random Action Movie should be deleted"
@@ -152,12 +151,12 @@ class TestE2EMovieDeletionWithExclusions:
             # Cleanup
             for movie_id in [protected_id, deletable_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_excluded_genre_not_deleted(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that movies with excluded genres are NOT deleted."""
         # Add test movies
@@ -211,10 +210,10 @@ class TestE2EMovieDeletionWithExclusions:
             assert result_action is True, "Action movie should be actionable"
 
             # Delete only the action movie
-            radarr_client.del_movie(action_id, delete_files=True)
+            radarr_client.movie.delete(action_id, delete_files=True)
 
             # Verify horror movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert horror_id in movie_ids, "Horror movie should NOT be deleted"
             assert action_id not in movie_ids, "Action movie should be deleted"
@@ -222,12 +221,12 @@ class TestE2EMovieDeletionWithExclusions:
         finally:
             for movie_id in [horror_id, action_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_excluded_collection_not_deleted(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that movies in excluded Plex collections are NOT deleted."""
         # Add movies
@@ -282,17 +281,17 @@ class TestE2EMovieDeletionWithExclusions:
             assert result_regular is True, "Regular movie should be actionable"
 
             # Delete only the regular movie
-            radarr_client.del_movie(regular_id, delete_files=True)
+            radarr_client.movie.delete(regular_id, delete_files=True)
 
             # Verify MCU movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert mcu_id in movie_ids, "MCU movie should NOT be deleted"
 
         finally:
             for movie_id in [mcu_id, regular_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
@@ -301,7 +300,7 @@ class TestE2EMovieDeletionWithThresholds:
     """End-to-end tests for movie deletion with threshold rules."""
 
     def test_recently_added_not_deleted(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that recently added movies are NOT deleted (added_at_threshold)."""
         # Add two movies
@@ -354,17 +353,17 @@ class TestE2EMovieDeletionWithThresholds:
             assert days_since_old > added_at_threshold, "Old movie should be outside threshold"
 
             # Delete only the old movie
-            radarr_client.del_movie(old_id, delete_files=True)
+            radarr_client.movie.delete(old_id, delete_files=True)
 
             # Verify new movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert new_id in movie_ids, "Recently added movie should NOT be deleted"
 
         finally:
             for movie_id in [new_id, old_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
@@ -373,7 +372,7 @@ class TestE2ESeriesDeletion:
     """End-to-end tests for series deletion against real Sonarr."""
 
     def test_standard_series_deleted_anime_protected(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test series_type filtering - only standard series deleted, anime protected."""
         # Add a standard series and an anime series
@@ -396,7 +395,7 @@ class TestE2ESeriesDeletion:
 
         try:
             # Get all series and filter by type (simulating series_type config)
-            all_series = sonarr_client.get_series()
+            all_series = sonarr_client.series.get()
             series_type_filter = "standard"
 
             # Filter to only standard series
@@ -409,10 +408,10 @@ class TestE2ESeriesDeletion:
             assert anime_id not in standard_ids, "Anime series should NOT be in filtered list"
 
             # Delete only the standard series
-            sonarr_client.del_series(standard_id, delete_files=True)
+            sonarr_client.series.delete(standard_id, delete_files=True)
 
             # Verify anime series still exists
-            series_after = sonarr_client.get_series()
+            series_after = sonarr_client.series.get()
             series_ids = [s["id"] for s in series_after]
             assert anime_id in series_ids, "Anime series should NOT be deleted"
             assert standard_id not in series_ids, "Standard series should be deleted"
@@ -420,7 +419,7 @@ class TestE2ESeriesDeletion:
         finally:
             for series_id in [standard_id, anime_id]:
                 try:
-                    sonarr_client.del_series(series_id, delete_files=True)
+                    sonarr_client.series.delete(series_id, delete_files=True)
                 except Exception:
                     pass
 
@@ -429,7 +428,7 @@ class TestE2EMaxActionsLimit:
     """End-to-end tests for max_actions_per_run limit."""
 
     def test_deletion_stops_at_max_actions(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that deletion stops after reaching max_actions_per_run."""
         # Add 5 movies
@@ -458,14 +457,14 @@ class TestE2EMaxActionsLimit:
             for movie in added_movies:
                 if deleted_count >= max_actions:
                     break
-                radarr_client.del_movie(movie["id"], delete_files=True)
+                radarr_client.movie.delete(movie["id"], delete_files=True)
                 deleted_count += 1
 
             # Verify exactly max_actions were deleted
             assert deleted_count == max_actions
 
             # Verify remaining movies still exist
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids_after = [m["id"] for m in movies_after]
 
             remaining_movies = added_movies[max_actions:]
@@ -475,7 +474,7 @@ class TestE2EMaxActionsLimit:
         finally:
             for movie in added_movies:
                 try:
-                    radarr_client.del_movie(movie["id"], delete_files=True)
+                    radarr_client.movie.delete(movie["id"], delete_files=True)
                 except Exception:
                     pass
 
@@ -484,7 +483,7 @@ class TestE2EDryRunMode:
     """End-to-end tests for dry_run mode."""
 
     def test_dry_run_does_not_delete(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that dry_run mode does NOT delete any movies."""
         # Add a test movie
@@ -503,15 +502,15 @@ class TestE2EDryRunMode:
             dry_run = True
 
             # Get movie count before
-            movies_before = radarr_client.get_movie()
+            movies_before = radarr_client.movie.get()
             count_before = len(movies_before)
 
             # In dry_run mode, we would NOT call del_movie
             if not dry_run:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
 
             # Get movie count after
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             count_after = len(movies_after)
 
             # In dry_run mode, count should be unchanged
@@ -520,7 +519,7 @@ class TestE2EDryRunMode:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -529,7 +528,7 @@ class TestE2EAddListExclusion:
     """End-to-end tests for add_list_exclusion_on_delete feature."""
 
     def test_deleted_movie_added_to_exclusion_list(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that deleted movies are added to Radarr's exclusion list when configured."""
         import requests
@@ -550,7 +549,7 @@ class TestE2EAddListExclusion:
         try:
             # Delete with add_exclusion=True (simulating add_list_exclusion_on_delete config)
             add_list_exclusion_on_delete = True
-            radarr_client.del_movie(
+            radarr_client.movie.delete(
                 movie_id,
                 delete_files=True,
                 add_exclusion=add_list_exclusion_on_delete
@@ -597,7 +596,7 @@ class TestE2ECombinedRules:
     """End-to-end tests for combined exclusion and threshold rules."""
 
     def test_multiple_rules_all_must_pass(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that a movie must pass ALL rules to be deleted."""
         # Add movies with different characteristics
@@ -665,10 +664,10 @@ class TestE2ECombinedRules:
             assert check_excluded_titles(media_protected, plex_protected, exclude_config) is False
 
             # Delete only the fully deletable movie
-            radarr_client.del_movie(deletable_id, delete_files=True)
+            radarr_client.movie.delete(deletable_id, delete_files=True)
 
             # Verify protected movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert protected_id in movie_ids, "Protected movie should NOT be deleted"
             assert deletable_id not in movie_ids, "Deletable movie should be deleted"
@@ -676,7 +675,7 @@ class TestE2ECombinedRules:
         finally:
             for movie_id in [deletable_id, protected_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
@@ -685,7 +684,7 @@ class TestE2EJustWatchExclusions:
     """End-to-end tests for JustWatch streaming availability exclusions."""
 
     def test_available_on_excludes_streaming_movie(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI, mocker
+        self, docker_services, radarr_seeder, radarr_client: Radarr, mocker
     ):
         """Test that movies available on streaming services are NOT deleted when using available_on."""
         # Add test movies to Radarr
@@ -753,10 +752,10 @@ class TestE2EJustWatchExclusions:
             assert result_non_streaming is True, "Movie NOT on streaming should be actionable"
 
             # Delete only the non-streaming movie (the one that passed exclusion check)
-            radarr_client.del_movie(non_streaming_id, delete_files=True)
+            radarr_client.movie.delete(non_streaming_id, delete_files=True)
 
             # Verify streaming movie still exists (it was protected)
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert streaming_id in movie_ids, "Streaming movie should NOT be deleted"
             assert non_streaming_id not in movie_ids, "Non-streaming movie should be deleted"
@@ -764,12 +763,12 @@ class TestE2EJustWatchExclusions:
         finally:
             for movie_id in [streaming_id, non_streaming_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_not_available_on_excludes_non_streaming_movie(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI, mocker
+        self, docker_services, radarr_seeder, radarr_client: Radarr, mocker
     ):
         """Test that movies NOT available on streaming are excluded when using not_available_on."""
         # Add test movies
@@ -833,10 +832,10 @@ class TestE2EJustWatchExclusions:
             assert result_common is True, "Movie on streaming should be actionable with not_available_on"
 
             # Delete only the common movie
-            radarr_client.del_movie(common_id, delete_files=True)
+            radarr_client.movie.delete(common_id, delete_files=True)
 
             # Verify rare movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert rare_id in movie_ids, "Rare movie should NOT be deleted"
             assert common_id not in movie_ids, "Common movie should be deleted"
@@ -844,12 +843,12 @@ class TestE2EJustWatchExclusions:
         finally:
             for movie_id in [rare_id, common_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_justwatch_with_any_provider(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI, mocker
+        self, docker_services, radarr_seeder, radarr_client: Radarr, mocker
     ):
         """Test that 'any' provider matches movies available on ANY streaming service."""
         # Add test movies
@@ -913,22 +912,22 @@ class TestE2EJustWatchExclusions:
             assert result_none is True, "Movie not on streaming should be actionable"
 
             # Delete only the theatrical movie
-            radarr_client.del_movie(no_streaming_id, delete_files=True)
+            radarr_client.movie.delete(no_streaming_id, delete_files=True)
 
             # Verify streaming movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert any_streaming_id in movie_ids, "Streaming movie should NOT be deleted"
 
         finally:
             for movie_id in [any_streaming_id, no_streaming_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_justwatch_combined_with_other_exclusions(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI, mocker
+        self, docker_services, radarr_seeder, radarr_client: Radarr, mocker
     ):
         """Test JustWatch exclusions work correctly with other exclusion rules."""
         # Add test movies
@@ -997,10 +996,10 @@ class TestE2EJustWatchExclusions:
             assert jw_result_action is True, "JustWatch should not exclude (not on streaming)"
 
             # Delete only the action movie (passes all checks)
-            radarr_client.del_movie(action_id, delete_files=True)
+            radarr_client.movie.delete(action_id, delete_files=True)
 
             # Verify horror movie still exists
-            movies_after = radarr_client.get_movie()
+            movies_after = radarr_client.movie.get()
             movie_ids = [m["id"] for m in movies_after]
             assert horror_id in movie_ids, "Horror movie should NOT be deleted"
             assert action_id not in movie_ids, "Action movie should be deleted"
@@ -1008,12 +1007,12 @@ class TestE2EJustWatchExclusions:
         finally:
             for movie_id in [horror_id, action_id]:
                 try:
-                    radarr_client.del_movie(movie_id, delete_files=True)
+                    radarr_client.movie.delete(movie_id, delete_files=True)
                 except Exception:
                     pass
 
     def test_justwatch_detects_show_type_for_series(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI, mocker
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr, mocker
     ):
         """Test that JustWatch correctly identifies TV shows as 'show' type."""
         # Add test series to Sonarr
@@ -1061,7 +1060,7 @@ class TestE2EJustWatchExclusions:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -1081,7 +1080,7 @@ class TestE2EJustWatchRealAPI:
     """
 
     def test_real_justwatch_available_on_with_radarr(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """
         Test full flow with real JustWatch API: The Matrix should be available on streaming.
@@ -1145,12 +1144,12 @@ class TestE2EJustWatchRealAPI:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
     def test_real_justwatch_tv_show_with_sonarr(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """
         Test full flow with real JustWatch API for TV shows.
@@ -1211,12 +1210,12 @@ class TestE2EJustWatchRealAPI:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
     def test_real_justwatch_obscure_title(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """
         Test with a more obscure title that may not be on major streaming services.
@@ -1280,12 +1279,12 @@ class TestE2EJustWatchRealAPI:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
     def test_real_justwatch_multiple_providers(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """
         Test checking multiple specific streaming providers.
@@ -1345,6 +1344,6 @@ class TestE2EJustWatchRealAPI:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass

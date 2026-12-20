@@ -1,5 +1,5 @@
-from pyarr.sonarr import SonarrAPI
 from app import logger
+from app.modules.arr_client import connect_sonarr
 
 
 class DSonarr:
@@ -10,10 +10,10 @@ class DSonarr:
         self.sonarr_api_key = sonarr_api_key
         self.sonarr_name = sonarr_name
 
-        self.instance = SonarrAPI(sonarr_url, sonarr_api_key)
+        self.instance = connect_sonarr(sonarr_url, sonarr_api_key)
 
     def __getattr__(self, name):
-        """Delegate unknown attributes to the underlying SonarrAPI instance.
+        """Delegate unknown attributes to the underlying Sonarr client.
 
         This is a safeguard to prevent AttributeError when wrapper methods
         are missing. It logs a warning so developers know to add an explicit
@@ -21,7 +21,7 @@ class DSonarr:
         """
         if hasattr(self.instance, name):
             logger.warning(
-                "DSonarr.%s() not explicitly defined, delegating to SonarrAPI. "
+                "DSonarr.%s() not explicitly defined, delegating to Sonarr. "
                 "Consider adding an explicit wrapper method.",
                 name
             )
@@ -29,20 +29,20 @@ class DSonarr:
         raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def get_series(self):
-        return self.instance.get_series()
+        return self.instance.series.get()
 
     def get_series_by_tvdb(self, tvdb_id):
-        return self.instance.get_series(tvdb_id, tvdb=True)
+        return self.instance.series.get(tvdb_id, tvdb=True)
 
     def get_tags(self):
         if not self.tags:
-            self.tags = self.instance.get_tag()
+            self.tags = self.instance.tag.get()
 
         return self.tags
 
     def get_quality_profiles(self):
         if not self.quality_profiles:
-            self.quality_profiles = self.instance.get_quality_profile()
+            self.quality_profiles = self.instance.quality_profile.get()
 
         return self.quality_profiles
 
@@ -66,33 +66,37 @@ class DSonarr:
         return series_quality_profile in quality_profile_ids
 
     def get_disk_space(self):
-        return self.instance.get_disk_space()
+        return self.instance.system.get_diskspace()
 
     def get_episode(self, series_id, series=False):
-        return self.instance.get_episode(series_id, series=series)
+        if series:
+            return self.instance.episode.get(series_id=series_id)
+        return self.instance.episode.get(series_id)
 
     def upd_episode_monitor(self, episode_ids, monitored):
-        return self.instance.upd_episode_monitor(episode_ids, monitored)
+        return self.instance.episode.monitor(episode_ids, monitored)
 
     def del_episode_file(self, episode_file_id):
-        return self.instance.del_episode_file(episode_file_id)
+        return self.instance.episode_file.delete(episode_file_id)
 
-    def del_series(self, series_id, delete_files=False):
-        return self.instance.del_series(series_id, delete_files=delete_files)
+    def del_series(self, series_id, delete_files=False, add_exclusion=False):
+        return self.instance.series.delete(
+            series_id, delete_files=delete_files, add_exclusion=add_exclusion
+        )
 
     def unmonitor_series(self, series_id):
         # Sonarr has no partial update here, so send back a fresh copy of the whole series.
         # Seasons are unmonitored too: Sonarr only re-monitors episodes when a season's
         # flag changes, so a later request (e.g. from Seerr) would otherwise download nothing.
-        series = self.instance.get_series(series_id)
+        series = self.instance.series.get(series_id)
         series["monitored"] = False
         for season in series.get("seasons", []):
             season["monitored"] = False
-        return self.instance.upd_series(series)
+        return self.instance.series.update(series)
 
     def validate_connection(self):
         try:
-            self.instance.get_health()
+            self.instance.system.get_health()
             return True
         except Exception as e:
             logger.debug("Error: %s", e)

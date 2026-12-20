@@ -151,6 +151,7 @@ libraries:
     sonarr: "Sonarr"
     series_type: "standard"
     action_mode: "delete"
+    add_list_exclusion_on_delete: true
     last_watched_threshold: 90
     added_at_threshold: 180
     max_actions_per_run: 20

@@ -676,7 +676,7 @@ NOT_TRUTHINESS = {
     "libraries.exclude.radarr.monitored": "compared with == against a boolean, a known break",
     "libraries.exclude.sonarr.monitored": "compared with == against a boolean, a known break",
     "ssl_verify": "read as a CA bundle path when it is text, a known break",
-    "libraries.add_list_exclusion_on_delete": "passed on to Radarr as written",
+    "libraries.add_list_exclusion_on_delete": "passed on to Radarr or Sonarr as written",
     "libraries.leaving_soon.collection.promote_home": "passed on to Plex, which calls int() on it",
     "libraries.leaving_soon.collection.promote_shared": "passed on to Plex, which calls int() on it",
     "plex_library_scan_after_actions": "not read by the app",

@@ -869,7 +869,7 @@
         },
         "add_list_exclusion_on_delete": {
           "default": false,
-          "description": "Prevent Radarr from re-importing deleted media from lists. Radarr and action_mode `delete` only",
+          "description": "Prevent Radarr or Sonarr from re-importing deleted media from lists. action_mode `delete` only",
           "title": "Add List Exclusion On Delete",
           "type": "boolean"
         },

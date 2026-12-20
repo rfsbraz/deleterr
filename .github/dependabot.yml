@@ -26,11 +26,9 @@ updates:
       # pip resolution impossible. Remove when tautulli lifts the pin.
       - dependency-name: "PlexAPI"
         versions: [">=4.16.0"]
-      # tautulli -> objectrest 2.0.0 pins httpx==0.23.*, while pyarr>=6
-      # requires httpx>=0.28. Remove when tautulli/objectrest move to a
-      # modern httpx.
+      # pyarr 7 requires Python >=3.14.2. Deleterr stays on 3.12.
       - dependency-name: "pyarr"
-        versions: [">=6.0.0"]
+        versions: [">=7.0.0"]
       # Pinned at 0.13: 0.17+ requires httpx>=0.28.1 (same tautulli conflict),
       # so ignore all updates. Remove when tautulli/objectrest allow httpx>=0.28.
       - dependency-name: "simple-justwatch-python-api"

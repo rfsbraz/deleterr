@@ -27,7 +27,7 @@ SETTINGS_PER_ACTION = {
 }
 
 SETTINGS_PER_INSTANCE = {
-    "add_list_exclusion_on_delete": ["radarr"],
+    "add_list_exclusion_on_delete": ["radarr", "sonarr"],
     "keep_collections_together": ["radarr"],
 }
 
