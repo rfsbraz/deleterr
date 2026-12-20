@@ -841,6 +841,13 @@ def test_bundled_configs_still_pass_the_strict_schema_check(path):
     assert validate.check_schema(settings) == []
 
 
+def test_shipped_example_passes_startup_validation():
+    """Copying settings.yaml.example must pass the same file, schema, and rule checks as startup."""
+    issues = validate.static_issues("config/settings.yaml.example")
+
+    assert issues == [], issues
+
+
 class TestNeverDeletes:
     """--validate only reads. The fakes fail on any other call, and no run object is ever built."""
 

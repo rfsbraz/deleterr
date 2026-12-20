@@ -106,7 +106,7 @@ libraries:
     add_list_exclusion_on_delete: True # Prevents radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
     last_watched_threshold: 30  # Time threshold in days. Media not watched in this period will be subject to actions
     watch_status: watched # Watched status of the media
-    apply_last_watch_threshold_to_collections: true  # If true, the last watched threshold will be applied to all other items in the collection
+    # apply_last_watch_threshold_to_collections cannot be set while watch_status is set
     added_at_threshold: 90  # Media not added in this period will be subject to actions
     max_actions_per_run: 10  # Maximum number of actions to perform per run
     # keep_collections_together: true  # Radarr only. Treat each Plex collection as one unit: delete a movie in a collection only when every movie in it qualifies, then delete them all together. Off by default
