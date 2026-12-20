@@ -52,6 +52,21 @@ def test_encoded_base_path_is_not_encoded_twice():
     assert str(radarr.http_utils.base_url) == "https://radarr.example.com/arr%20server"
 
 
+def test_encoded_slash_in_base_path_is_preserved():
+    radarr = connect_radarr("https://radarr.example.com/arr%2Fserver", "KEY")
+
+    assert str(radarr.http_utils.base_url) == "https://radarr.example.com/arr%2Fserver"
+    assert radarr.http_utils.base_url.raw_path == "/arr%2Fserver"
+
+
+def test_semicolon_base_path_is_preserved():
+    kwargs = client_kwargs("https://arr.example/arr;tenant", "KEY")
+    radarr = connect_radarr("https://arr.example/arr;tenant", "KEY")
+
+    assert kwargs["base_path"] == "/arr;tenant"
+    assert str(radarr.http_utils.base_url) == "https://arr.example/arr;tenant"
+
+
 def test_url_credentials_become_a_basic_auth_header():
     kwargs = client_kwargs("https://user:p%40ss@arr.example.com/radarr", "KEY")
     radarr = connect_radarr("https://user:p%40ss@arr.example.com/radarr", "KEY")
