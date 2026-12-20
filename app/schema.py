@@ -654,9 +654,12 @@ class LibraryConfig(BaseModel):
         default="standard",
         description="Series type filter for Sonarr libraries",
     )
-    action_mode: Literal["delete"] = Field(
+    action_mode: Literal["delete", "delete_unmonitor"] = Field(
         ...,
-        description="Action to perform on matching media",
+        description=(
+            "Action to perform on matching media. `delete` removes the item and its files from Radarr/Sonarr. "
+            "`delete_unmonitor` unmonitors the item and deletes only its files, so the entry stays in Radarr/Sonarr"
+        ),
     )
     watch_status: Optional[Literal["watched", "unwatched"]] = Field(
         default=None,
@@ -693,7 +696,7 @@ class LibraryConfig(BaseModel):
     )
     add_list_exclusion_on_delete: bool = Field(
         default=False,
-        description="Prevent Radarr from re-importing deleted media from lists. Radarr only",
+        description="Prevent Radarr from re-importing deleted media from lists. Radarr and action_mode `delete` only",
     )
     max_actions_per_run: int = Field(
         default=10,

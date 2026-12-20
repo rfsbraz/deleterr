@@ -541,6 +541,7 @@ def _gathered(cleaner, candidates, disks=("/data",)):
     cleaner.media_cleaner.get_ordered_candidates.return_value = candidates
     targets = [{"path": p, "free_space": 0, "target": 1000, "deficit": 1000,
                 "libraries": [], "instance": MagicMock()} for p in disks]
+    cleaner.disks_by_instance = {("radarr", "R"): set(disks)}
     cleaner._gather_candidates(targets, target_bytes=1000)
     return targets
 

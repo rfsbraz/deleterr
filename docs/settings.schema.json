@@ -796,8 +796,11 @@
           "type": "string"
         },
         "action_mode": {
-          "const": "delete",
-          "description": "Action to perform on matching media",
+          "description": "Action to perform on matching media. `delete` removes the item and its files from Radarr/Sonarr. `delete_unmonitor` unmonitors the item and deletes only its files, so the entry stays in Radarr/Sonarr",
+          "enum": [
+            "delete",
+            "delete_unmonitor"
+          ],
           "title": "Action Mode",
           "type": "string"
         },
@@ -866,7 +869,7 @@
         },
         "add_list_exclusion_on_delete": {
           "default": false,
-          "description": "Prevent Radarr from re-importing deleted media from lists. Radarr only",
+          "description": "Prevent Radarr from re-importing deleted media from lists. Radarr and action_mode `delete` only",
           "title": "Add List Exclusion On Delete",
           "type": "boolean"
         },

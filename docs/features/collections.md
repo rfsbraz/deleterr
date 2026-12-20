@@ -35,7 +35,7 @@ With Leaving Soon, a collection is deleted only when every one of its movies is 
 
 ## On-demand cleanup
 
-With `keep_collections_together`, `--free-up` deletes a whole collection or none of it. It can go past the free-space target to finish a collection. A collection is only considered when all of its movies sit on one targeted disk. If a movie is on another disk, or on a disk that is not targeted, the collection is skipped. If a delete fails, the rest of that collection is left alone.
+With `keep_collections_together`, `--free-up` deletes a whole collection or none of it. It can go past the free-space target to finish a collection. A collection is only considered when all of its movies sit on one targeted disk. If a movie is on another disk, on a disk that is not targeted, or outside `--free-up-path`, the collection is skipped. If a delete fails, the rest of that collection is left alone.
 
 ## Output
 

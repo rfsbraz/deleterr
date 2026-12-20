@@ -80,6 +80,16 @@ class DSonarr:
     def del_series(self, series_id, delete_files=False):
         return self.instance.del_series(series_id, delete_files=delete_files)
 
+    def unmonitor_series(self, series_id):
+        # Sonarr has no partial update here, so send back a fresh copy of the whole series.
+        # Seasons are unmonitored too: Sonarr only re-monitors episodes when a season's
+        # flag changes, so a later request (e.g. from Seerr) would otherwise download nothing.
+        series = self.instance.get_series(series_id)
+        series["monitored"] = False
+        for season in series.get("seasons", []):
+            season["monitored"] = False
+        return self.instance.upd_series(series)
+
     def validate_connection(self):
         try:
             self.instance.get_health()
