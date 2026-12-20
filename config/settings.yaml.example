@@ -73,10 +73,11 @@ trakt:
 # Schedule presets:
 #   - "hourly"   - Every hour at minute 0
 #   - "daily"    - Daily at 3 AM
-#   - "weekly"   - Sunday at 3 AM
+#   - "weekly"   - Monday at 3 AM
 #   - "monthly"  - First day of month at 3 AM
 #
-# Or use cron expressions: "0 3 * * 0" (minute hour day month day_of_week)
+# Or use cron expressions: "0 3 * * 0" (Monday at 3 AM; minute hour day month day_of_week)
+# Numeric day-of-week: 0 is Monday, 6 is Sunday. Named days such as sun also work.
 
 # If true, Deleterr will only log what it would do but not perform the actions
 # Check this file before a run with: deleterr --validate
