@@ -222,6 +222,112 @@ class Deleterr:
 
         return items_to_delete
 
+    def _respect_manual_removals(self, library) -> bool:
+        """Whether this rule keeps titles a user removed from Leaving Soon."""
+        leaving_soon = library.get("leaving_soon") or {}
+        return bool(leaving_soon.get("respect_manual_removals"))
+
+    def _load_manual_removals(self, library, state_key, persist=True) -> set[str]:
+        """Remembered manual removals for this rule, adopting previous state keys."""
+        getter = getattr(self.state_manager, "get_manual_removals", None)
+        if not callable(getter):
+            return set()
+        previous = previous_leaving_soon_state_keys(
+            library, self.config.settings.get("libraries", [])
+        )
+        adopt = getattr(self.state_manager, "adopt_manual_removals", None)
+        if callable(adopt):
+            remembered = adopt(state_key, previous_keys=previous, persist=persist)
+            if isinstance(remembered, set):
+                return {str(key) for key in remembered}
+        remembered = getter(state_key)
+        if isinstance(remembered, set):
+            return {str(key) for key in remembered}
+        return set()
+
+    def _save_manual_removals(self, state_key, rating_keys, persist=True):
+        saver = getattr(self.state_manager, "set_manual_removals", None)
+        if callable(saver):
+            saver(state_key, set(rating_keys), persist=persist)
+
+    def _sync_manual_removals(
+        self,
+        library,
+        state_key,
+        tagged_dates,
+        death_row_items,
+        persist=True,
+        candidate_keys=None,
+        extra_tagged_keys=None,
+    ) -> set[str]:
+        """Record titles that left Leaving Soon while this rule still had their timer.
+
+        Plex only reports current collection and label membership. A rating key
+        that is still in this rule's timers, but is no longer on death row, was
+        removed after the previous run. Timer cleanup would otherwise forget
+        that, so the removal is stored separately.
+
+        When ``candidate_keys`` is given, remembered titles that are no longer
+        deletion candidates are forgotten. Passing ``None`` records removals
+        without expiring them, which is what a duration wait needs.
+        """
+        if not self._respect_manual_removals(library):
+            return set()
+
+        remembered = self._load_manual_removals(library, state_key, persist=persist)
+        death_row_keys = {str(item.ratingKey) for item in death_row_items}
+        restored = remembered & death_row_keys
+        if restored:
+            remembered -= restored
+
+        tagged_keys = {str(key) for key in tagged_dates}
+        if extra_tagged_keys:
+            tagged_keys |= {str(key) for key in extra_tagged_keys}
+        detected = tagged_keys - death_row_keys
+        remembered |= detected
+
+        if candidate_keys is not None:
+            candidate_keys = {str(key) for key in candidate_keys}
+            remembered = {
+                key for key in remembered
+                if key in candidate_keys or key in death_row_keys
+            }
+
+        self._save_manual_removals(state_key, remembered, persist=persist)
+        return remembered
+
+    def _log_manual_removal_skips(self, plex_library, removed_keys):
+        """Log remembered removals when the candidate scan was skipped."""
+        fetch = getattr(plex_library, "fetchItem", None)
+        if not removed_keys or not callable(fetch):
+            return
+        for key in sorted(removed_keys):
+            try:
+                item = fetch(int(key))
+            except Exception:
+                continue
+            title = getattr(item, "title", None)
+            if isinstance(title, str) and title:
+                logger.info("Skipped %s - manually removed from leaving_soon", title)
+
+    def _skip_manually_removed_candidates(self, candidates, candidate_by_plex_key, removed_keys):
+        """Drop remembered removals from the candidate list and log each skip."""
+        if not removed_keys:
+            return candidates
+        skipped_ids = set()
+        for plex_key, media_item in list(candidate_by_plex_key.items()):
+            if str(plex_key) not in removed_keys:
+                continue
+            logger.info(
+                "Skipped %s - manually removed from leaving_soon",
+                media_item.get("title", "Unknown"),
+            )
+            skipped_ids.add(media_item.get("id"))
+            del candidate_by_plex_key[plex_key]
+        if not skipped_ids:
+            return candidates
+        return [item for item in candidates if item.get("id") not in skipped_ids]
+
     def _leaving_soon_state_key(self, library):
         """State bucket key for this library rule's leaving-soon timers."""
         return leaving_soon_state_key(
@@ -563,8 +669,9 @@ class Deleterr:
         # items as their own. Also adopt timers from previous keys (v1 library name,
         # fingerprint after a sibling is removed, or before an explicit id was set).
         # Dry runs simulate adoption in memory so the preview matches a real run.
+        persist_state = self._leaving_soon_persist(is_dry_run)
         tagged_dates = self._resolve_leaving_soon_tagged_dates(
-            library, state_key, persist=self._leaving_soon_persist(is_dry_run)
+            library, state_key, persist=persist_state
         )
         own_timer_keys = set(tagged_dates.keys())
         sibling_owned_keys = self._sibling_owned_rating_keys(library, state_key)
@@ -645,6 +752,17 @@ class Deleterr:
                 len(own_death_row),
                 library_name,
             )
+            # A waiting batch skips collection rewrite and timer cleanup, but a
+            # title removed during the wait still has to be remembered now.
+            # Otherwise the later cleanup would drop the only evidence.
+            removed_keys = self._sync_manual_removals(
+                library,
+                state_key,
+                tagged_dates,
+                own_death_row,
+                persist=persist_state,
+            )
+            self._log_manual_removal_skips(plex_library, removed_keys)
             return 0, [], None, [], all_death_row_plex_items, foreign_from_collection
 
         death_row_keys = {item.ratingKey for item in death_row_plex_items}
@@ -724,6 +842,26 @@ class Deleterr:
             else:
                 death_row_plex_items.extend(newly_claimed)
             death_row_keys = {item.ratingKey for item in death_row_plex_items}
+
+        # Manual removals are titles this rule had timed that are no longer on
+        # death row. Do this after claims so a newly claimed title is not treated
+        # as removed, and before deletion so a remembered title cannot be tagged
+        # again while it still matches.
+        removed_keys = self._sync_manual_removals(
+            library,
+            state_key,
+            tagged_dates,
+            own_death_row,
+            persist=persist_state,
+            candidate_keys=set(candidate_by_plex_key),
+            extra_tagged_keys={
+                key for key in legacy_claimable
+                if key in {str(plex_key) for plex_key in candidate_by_plex_key}
+            },
+        )
+        all_deletion_candidates = self._skip_manually_removed_candidates(
+            all_deletion_candidates, candidate_by_plex_key, removed_keys
+        )
 
         # Items to delete = intersection of death row AND current candidates
         items_to_delete = []

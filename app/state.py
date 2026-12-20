@@ -402,6 +402,56 @@ class StateManager:
 
         self.save(state)
 
+    def get_manual_removals(self, state_key: str) -> set[str]:
+        """Rating keys this rule recorded after a manual Leaving Soon removal."""
+        state = self.load()
+        bucket = state.get("leaving_soon_removals", {}).get(state_key, [])
+        if isinstance(bucket, dict):
+            return {str(key) for key in bucket}
+        if isinstance(bucket, list):
+            return {str(key) for key in bucket}
+        return set()
+
+    def set_manual_removals(self, state_key: str, rating_keys: set[str], persist: bool = True):
+        """Replace this rule's remembered manual removals.
+
+        ``persist`` False skips the write. Dry runs that started a memory
+        session still pass persist True, and those writes stay in memory.
+        """
+        if not persist:
+            return
+        state = self.load()
+        removals = state.setdefault("leaving_soon_removals", {})
+        keys = sorted({str(key) for key in rating_keys})
+        if keys:
+            removals[state_key] = keys
+        else:
+            removals.pop(state_key, None)
+            if not removals:
+                state.pop("leaving_soon_removals", None)
+        self.save(state)
+
+    def adopt_manual_removals(
+        self,
+        state_key: str,
+        previous_keys: list[str] | None = None,
+        persist: bool = True,
+    ) -> set[str]:
+        """Move remembered removals from previous state keys into ``state_key``."""
+        remembered = self.get_manual_removals(state_key)
+        for source_key in previous_keys or []:
+            if not source_key or source_key == state_key:
+                continue
+            source = self.get_manual_removals(source_key)
+            if not source:
+                continue
+            remembered |= source
+            if persist:
+                self.set_manual_removals(source_key, set(), persist=True)
+        if persist:
+            self.set_manual_removals(state_key, remembered, persist=True)
+        return remembered
+
     def cleanup_library(self, state_key: str, active_rating_keys: set):
         """Remove stale entries that are no longer in any collection.
 

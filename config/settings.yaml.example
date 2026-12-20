@@ -158,6 +158,11 @@ libraries:
     #   plex_labels: ["remove"]  # Add this label to a title in Plex to have it deleted
     #   radarr:
     #     tags: ["remove"]  # Or add this tag to the movie in Radarr
+    # leaving_soon:
+    #   collection:
+    #     name: "Leaving Soon"
+    #   # Keep a title after someone removes it from Leaving Soon in Plex. Off unless set.
+    #   respect_manual_removals: true
   - name: "TV Shows"
     # id: "tv-shows-standard"  # Set a unique id when multiple leaving_soon rules share this Plex library and would otherwise collide (same instance/series_type)
     action_mode: delete

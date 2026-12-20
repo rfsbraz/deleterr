@@ -59,6 +59,7 @@ class TestLeavingSoonConfig:
         assert config.collection is None
         assert config.labels is None
         assert config.batch_size is None
+        assert config.respect_manual_removals is False
 
     def test_with_collection(self):
         """Test configuring with collection."""
