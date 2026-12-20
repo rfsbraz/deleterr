@@ -224,10 +224,19 @@ class Deleterr:
 
         return items_to_delete
 
+    def _leaving_soon_libraries(self):
+        """Configured libraries plus archive-delete stages that keep Leaving Soon."""
+        libraries = list(self.config.settings.get("libraries", []))
+        for library in list(libraries):
+            archive = archive_delete_library(library)
+            if archive is not None and archive.get("leaving_soon"):
+                libraries.append(archive)
+        return libraries
+
     def _leaving_soon_state_key(self, library):
         """State bucket key for this library rule's leaving-soon timers."""
         return leaving_soon_state_key(
-            library, self.config.settings.get("libraries", [])
+            library, self._leaving_soon_libraries()
         )
 
     def _leaving_soon_persist(self, is_dry_run):
@@ -240,7 +249,7 @@ class Deleterr:
     def _resolve_leaving_soon_tagged_dates(self, library, state_key, persist=True):
         """Load this rule's timers, adopting from previous keys when identity changed."""
         previous = previous_leaving_soon_state_keys(
-            library, self.config.settings.get("libraries", [])
+            library, self._leaving_soon_libraries()
         )
         resolve = getattr(self.state_manager, "resolve_tagged_dates", None)
         if callable(resolve):
@@ -261,7 +270,7 @@ class Deleterr:
         not depend on which rule runs first after an identity change (for
         example a sibling that just gained an explicit ``id``).
         """
-        libraries = self.config.settings.get("libraries", [])
+        libraries = self._leaving_soon_libraries()
         library_name = library.get("name", "Unknown")
         is_dry_run = self.config.settings.get("dry_run", True)
         persist = self._leaving_soon_persist(is_dry_run)
@@ -574,7 +583,7 @@ class Deleterr:
         # Claim unassigned v1 library-name timers that no sibling owns yet. For
         # multi-rule upgrades the claim is finalized after the candidate scan so
         # only items this rule still matches are adopted.
-        libraries = self.config.settings.get("libraries", [])
+        libraries = self._leaving_soon_libraries()
         sibling_rules = [
             lib for lib in libraries
             if lib.get("name") == library_name and lib.get("leaving_soon")
@@ -1169,22 +1178,59 @@ class Deleterr:
             return list(self.media_cleaner.last_moved), list(self.media_cleaner.last_archive_deleted)
         return [], list(deleted)
 
-    def _after_death_row_archive(self, library, media_instance, media_type, space, deleted):
+    def _after_death_row_archive(self, library, media_instance, media_type, space, deleted, all_data=None):
         """Death row moves first. Archive deletes, when configured, run after that."""
         moved = list(deleted) if moves_to_archive(library) else []
         remaining = [] if moves_to_archive(library) else list(deleted)
         archive = archive_delete_library(library)
+        self.media_cleaner.last_moved = moved
+        self.media_cleaner.last_archive_deleted = []
         if archive is None:
             return moved, remaining, space
-        if media_type == "movie":
+        if archive.get("leaving_soon"):
+            archive_space, archive_deleted, archive_preview, saved, prior_death_row, foreign = (
+                self._process_death_row(archive, media_instance, media_type, all_data)
+            )
+            if archive_preview is not None:
+                self._process_library_leaving_soon(
+                    archive, archive_preview, media_type, saved_plex_items=saved,
+                    death_row_plex_items=prior_death_row,
+                    foreign_plex_items=foreign,
+                )
+        elif media_type == "movie":
             archive_space, archive_deleted, _preview = self.media_cleaner.process_library_movies(
                 archive, media_instance
             )
         else:
             archive_space, archive_deleted, _preview = self.media_cleaner.process_library(
-                archive, media_instance, media_instance.get_series()
+                archive, media_instance, all_data if all_data is not None else media_instance.get_series()
             )
+        self.media_cleaner.last_archive_deleted = list(archive_deleted)
         return moved, list(archive_deleted), space + archive_space
+
+    def _record_partial_library_result(self, library, error, library_name, instance_name, media_type):
+        """Keep completed moves and deletions when a library fails mid-run."""
+        factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
+        recorded_moves = False
+        saved_space = 0
+        moved_space = 0
+        if isinstance(error, PartialDeletionError):
+            if error.moved:
+                moved_space += error.saved_space
+                for item in error.deleted_items:
+                    self.run_result.add_moved(factory(item, library_name, instance_name))
+                recorded_moves = True
+            else:
+                saved_space += error.saved_space
+                for item in error.deleted_items:
+                    self.run_result.add_deleted(factory(item, library_name, instance_name))
+            error = error.error
+        if moves_to_archive(library) and not recorded_moves:
+            moved = list(getattr(self.media_cleaner, "last_moved", []) or [])
+            moved_space += self._items_size(moved, media_type)
+            for item in moved:
+                self.run_result.add_moved(factory(item, library_name, instance_name))
+        return error, saved_space, moved_space
 
     def _record_library_actions(self, moved, deleted, library_name, instance_name, media_type):
         factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
@@ -1216,6 +1262,8 @@ class Deleterr:
                 library_start = time.time()
 
                 try:
+                    self.media_cleaner.last_moved = []
+                    self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
                     if leaving_soon_config:
@@ -1262,11 +1310,11 @@ class Deleterr:
                     library_duration = time.time() - library_start
                     logger.info(f"Library '{library_name}' completed in {logger.format_duration(library_duration)}")
                 except Exception as e:
-                    if isinstance(e, PartialDeletionError):
-                        saved_space += e.saved_space
-                        for item in e.deleted_items:
-                            self.run_result.add_deleted(DeletedItem.from_radarr(item, library_name, name))
-                        e = e.error
+                    e, partial_saved, partial_moved = self._record_partial_library_result(
+                        library, e, library_name, name, "movie"
+                    )
+                    saved_space += partial_saved
+                    moved_space += partial_moved
                     self._handle_library_failure(library_name, e)
 
             if moved_space:
@@ -1305,6 +1353,8 @@ class Deleterr:
                 library_start = time.time()
 
                 try:
+                    self.media_cleaner.last_moved = []
+                    self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
                     if leaving_soon_config:
@@ -1313,7 +1363,7 @@ class Deleterr:
                             library, sonarr, "show", unfiltered_all_show_data
                         )
                         moved, deleted, space = self._after_death_row_archive(
-                            library, sonarr, "show", space, deleted
+                            library, sonarr, "show", space, deleted, unfiltered_all_show_data
                         )
                     else:
                         # Normal deletion flow
@@ -1351,11 +1401,11 @@ class Deleterr:
                     library_duration = time.time() - library_start
                     logger.info(f"Library '{library_name}' completed in {logger.format_duration(library_duration)}")
                 except Exception as e:
-                    if isinstance(e, PartialDeletionError):
-                        saved_space += e.saved_space
-                        for item in e.deleted_items:
-                            self.run_result.add_deleted(DeletedItem.from_sonarr(item, library_name, name))
-                        e = e.error
+                    e, partial_saved, partial_moved = self._record_partial_library_result(
+                        library, e, library_name, name, "show"
+                    )
+                    saved_space += partial_saved
+                    moved_space += partial_moved
                     self._handle_library_failure(library_name, e)
 
             if moved_space:

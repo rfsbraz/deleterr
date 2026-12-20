@@ -124,7 +124,20 @@ class BaseNotificationProvider(ABC):
         preview_count = len(result.preview_items)
         preview_size = self.format_size(result.total_preview_bytes)
 
-        lines = [f"Next scheduled deletions ({preview_count} items, {preview_size}):"]
+        heading = self.preview_heading(result)
+        lines = [f"{heading} ({preview_count} items, {preview_size}):"]
         lines.extend(self.build_item_list(result.preview_items, max_items))
 
         return "\n".join(lines)
+
+    def preview_heading(self, result: RunResult) -> str:
+        """Heading for items scheduled on the next run."""
+        if result.is_leaving_soon and result.moving_to_archive:
+            return "Moving to archive"
+        return "Next Scheduled Deletions"
+
+    def preview_date_label(self, result: RunResult) -> str:
+        """Label for the date Leaving Soon items will be acted on."""
+        if result.moving_to_archive:
+            return "Move date"
+        return "Removal date"

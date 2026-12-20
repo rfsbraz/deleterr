@@ -140,6 +140,16 @@ class RunResult:
         return [item for item in self.deleted_items if item.media_type == "show"]
 
     @property
+    def moved_movies(self) -> list[DeletedItem]:
+        """Get moved movies only."""
+        return [item for item in self.moved_items if item.media_type == "movie"]
+
+    @property
+    def moved_shows(self) -> list[DeletedItem]:
+        """Get moved shows only."""
+        return [item for item in self.moved_items if item.media_type == "show"]
+
+    @property
     def preview_movies(self) -> list[DeletedItem]:
         """Get preview movies only."""
         return [item for item in self.preview_items if item.media_type == "movie"]

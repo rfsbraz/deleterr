@@ -7,11 +7,16 @@ import pytest
 from app.config import Config
 from app.media_cleaner import (
     MediaCleaner,
+    PartialDeletionError,
     archive_delete_library,
     item_in_root_folder,
     moves_to_archive,
 )
+from app.modules.notifications.manager import NotificationManager
 from app.modules.notifications.providers.discord import DiscordProvider
+from app.modules.notifications.providers.slack import SlackProvider
+from app.modules.notifications.providers.telegram import TelegramProvider
+from app.modules.notifications.providers.webhook import WebhookProvider
 from app.modules.notifications.models import DeletedItem, RunResult
 from app.modules.radarr import DRadarr
 from app.modules.sonarr import DSonarr
@@ -243,6 +248,108 @@ class TestMove:
         assert archive["last_watched_threshold"] == 365
         assert "move" not in archive
 
+    def test_archive_stage_keeps_leaving_soon(self):
+        library = _movie_library(
+            leaving_soon={"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+        archive = archive_delete_library(library)
+
+        assert archive["leaving_soon"]["duration"] == "7d"
+        assert archive["id"] == "Movies-archive"
+        assert archive["action_mode"] == "delete"
+
+    def test_archive_deletes_wait_through_leaving_soon(self, cleaner, config):
+        from app.deleterr import Deleterr
+
+        deleterr = object.__new__(Deleterr)
+        deleterr.config = config
+        deleterr.media_cleaner = cleaner
+        deleterr._process_death_row = MagicMock(return_value=(0, [], [], [], [], []))
+        deleterr._process_library_leaving_soon = MagicMock()
+        cleaner.process_library_movies = MagicMock()
+        library = _movie_library(
+            leaving_soon={"collection": {"name": "Leaving Soon"}, "duration": "7d"},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+
+        moved, deleted, _space = deleterr._after_death_row_archive(
+            library, MagicMock(), "movie", 1000, [dict(MOVIE)]
+        )
+
+        assert [item["title"] for item in moved] == ["Movie A"]
+        assert deleted == []
+        cleaner.process_library_movies.assert_not_called()
+        archive = deleterr._process_death_row.call_args.args[0]
+        assert archive["action_mode"] == "delete"
+        assert archive["leaving_soon"]["duration"] == "7d"
+        deleterr._process_library_leaving_soon.assert_called_once()
+
+    def test_archive_stage_uses_the_remaining_action_budget(self, cleaner):
+        library = _movie_library(
+            max_actions_per_run=1,
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+        seen = {}
+
+        def process_archive(archive):
+            seen["archive"] = archive
+            return 0, [], []
+
+        cleaner._with_archive_delete(library, 1000, [dict(MOVIE)], [], process_archive)
+
+        assert seen["archive"]["_no_actions"] is True
+
+        library["max_actions_per_run"] = 3
+        cleaner._with_archive_delete(library, 1000, [dict(MOVIE)], [], process_archive)
+        assert seen["archive"]["max_actions_per_run"] == 2
+        assert "_no_actions" not in seen["archive"]
+
+    def test_archive_failure_keeps_completed_moves(self, cleaner):
+        library = _movie_library(
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )
+
+        def process_archive(_archive):
+            raise RuntimeError("archive unavailable")
+
+        with pytest.raises(RuntimeError, match="archive unavailable"):
+            cleaner._with_archive_delete(library, 1000, [dict(MOVIE)], [], process_archive)
+
+        assert [item["title"] for item in cleaner.last_moved] == ["Movie A"]
+
+    def test_partial_move_failure_scans_plex_and_keeps_the_move(self, cleaner):
+        movie_b = {**MOVIE, "id": 102, "title": "Movie B", "path": "/data/movies/Movie B"}
+        plex_library = MagicMock()
+        cleaner.get_plex_library.return_value = plex_library
+        cleaner.process_library_rules = MagicMock(return_value=[dict(MOVIE), movie_b])
+        cleaner.process_movie = MagicMock(side_effect=[1000, RuntimeError("radarr down")])
+
+        with pytest.raises(PartialDeletionError) as caught:
+            cleaner.process_movies(
+                _movie_library(), MagicMock(), MagicMock(), {}, {}, 10,
+            )
+
+        assert caught.value.moved is True
+        assert [item["title"] for item in caught.value.deleted_items] == ["Movie A"]
+        plex_library.update.assert_called_once()
+
+    def test_partial_show_move_failure_scans_plex(self, cleaner):
+        show_b = {**SHOW, "id": 202, "title": "Show B", "path": "/data/tv/Show B"}
+        plex_library = MagicMock()
+        cleaner.get_plex_library.return_value = plex_library
+        cleaner.process_library_rules = MagicMock(return_value=[dict(SHOW), show_b])
+        cleaner.process_show = MagicMock(side_effect=[5000, RuntimeError("sonarr down")])
+
+        with pytest.raises(PartialDeletionError) as caught:
+            cleaner.process_shows(
+                _show_library(), MagicMock(), MagicMock(), [dict(SHOW), show_b], {}, {}, 10,
+            )
+
+        assert caught.value.moved is True
+        assert [item["title"] for item in caught.value.deleted_items] == ["Show A"]
+        plex_library.update.assert_called_once()
+
 
 class TestLeavingSoonAndFreeUp:
     def test_death_row_moves_instead_of_deleting(self, cleaner, config):
@@ -289,6 +396,35 @@ class TestLeavingSoonAndFreeUp:
         assert freed == 1000
         assert [item.title for item in on_demand.run_result.moved_items] == ["Movie A"]
         assert on_demand.run_result.deleted_items == []
+
+    def test_free_up_does_not_count_a_same_disk_move(self, cleaner, config):
+        with patch("app.on_demand.PlexMediaServer", return_value=MagicMock()), \
+             patch("app.on_demand.MediaCleaner", return_value=cleaner), \
+             patch("app.on_demand.NotificationManager", return_value=MagicMock()):
+            on_demand = OnDemandCleaner(config)
+        on_demand.disks_by_instance = {("radarr", "Radarr"): {"/data"}}
+        radarr = MagicMock()
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        entry = {"library": _movie_library(), "instance": radarr, "media_type": "movie", "queue": []}
+
+        freed = on_demand._delete(entry, dict(MOVIE))
+
+        assert freed == 0
+        assert [item.title for item in on_demand.run_result.moved_items] == ["Movie A"]
+
+    def test_free_up_counts_a_move_to_another_disk(self, cleaner, config):
+        with patch("app.on_demand.PlexMediaServer", return_value=MagicMock()), \
+             patch("app.on_demand.MediaCleaner", return_value=cleaner), \
+             patch("app.on_demand.NotificationManager", return_value=MagicMock()):
+            on_demand = OnDemandCleaner(config)
+        on_demand.disks_by_instance = {("radarr", "Radarr"): {"/data/movies", "/data/archive/movies"}}
+        radarr = MagicMock()
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        entry = {"library": _movie_library(), "instance": radarr, "media_type": "movie", "queue": []}
+
+        freed = on_demand._delete(entry, dict(MOVIE))
+
+        assert freed == 1000
 
 
 class TestConfigAndReport:
@@ -343,6 +479,64 @@ class TestConfigAndReport:
 
         assert "Moved 1 items" in summary
         assert result.total_moved_bytes == 1000
+
+    def test_providers_list_moved_titles(self):
+        result = RunResult(is_dry_run=False)
+        result.add_moved(DeletedItem.from_radarr(MOVIE, "Movies", "Radarr"))
+
+        discord = DiscordProvider({"webhook_url": "https://discord.example/webhook"})._build_payload(
+            result, "Deleterr", None
+        )
+        assert any(embed.get("title") == "Moved to Archive" for embed in discord["embeds"])
+        assert "Movie A" in discord["embeds"][1]["description"]
+
+        slack = SlackProvider({"webhook_url": "https://slack.example/webhook"})._build_payload(
+            result, None, "Deleterr", ":wastebasket:"
+        )
+        slack_text = str(slack)
+        assert "Moved to Archive" in slack_text
+        assert "Movie A" in slack_text
+        assert "Moved *1* items" in slack_text
+
+        telegram = TelegramProvider({"bot_token": "token", "chat_id": "1"})._build_message(result)
+        assert "Moved to Archive" in telegram
+        assert "Movie A" in telegram
+
+        webhook = WebhookProvider({"url": "https://example.com/webhook"})._build_payload(result)
+        assert webhook["summary"]["moved_count"] == 1
+        assert webhook["summary"]["total_moved_bytes"] == 1000
+        assert webhook["moved"]["movies"][0]["title"] == "Movie A"
+
+    def test_leaving_soon_previews_say_moving_to_archive(self):
+        result = RunResult(is_dry_run=False, is_leaving_soon=True)
+        result.moving_to_archive = True
+        result.deletion_date_str = "December 27, 2026"
+        result.add_preview(DeletedItem.from_radarr(MOVIE, "Movies", "Radarr"))
+
+        discord = DiscordProvider({"webhook_url": "https://discord.example/webhook"})._build_preview_embed(result)
+        assert discord["title"] == "Moving to archive"
+        assert "Move date: December 27, 2026" in discord["description"]
+
+        slack = str(SlackProvider({"webhook_url": "https://slack.example/webhook"})._build_preview_blocks(result))
+        assert "Moving to archive" in slack
+        assert "Move date" in slack
+
+        telegram = TelegramProvider({"bot_token": "token", "chat_id": "1"})._build_message(result)
+        assert "Moving to archive" in telegram
+        assert "Move date" in telegram
+
+    def test_move_only_run_sends_a_summary(self):
+        manager = NotificationManager(MagicMock(settings={
+            "notifications": {
+                "enabled": True,
+                "include_preview": False,
+                "webhook": {"url": "https://example.com"},
+            }
+        }))
+        result = RunResult(is_dry_run=False)
+        result.add_moved(DeletedItem.from_radarr(MOVIE, "Movies", "Radarr"))
+
+        assert manager.should_notify(result) is True
 
     def test_existing_delete_modes_are_unchanged(self):
         assert moves_to_archive({"action_mode": "delete"}) is False

@@ -90,6 +90,10 @@ class DiscordProvider(BaseNotificationProvider):
         if result.deleted_items:
             embeds.append(self._build_deleted_embed(result))
 
+        # Moved items embed (if any)
+        if result.moved_items:
+            embeds.append(self._build_moved_embed(result))
+
         # Preview embed (if any)
         if result.preview_items:
             embeds.append(self._build_preview_embed(result))
@@ -149,6 +153,18 @@ class DiscordProvider(BaseNotificationProvider):
             "inline": True,
         })
 
+        if result.moved_items:
+            fields.append({
+                "name": "Moved",
+                "value": str(len(result.moved_items)),
+                "inline": True,
+            })
+            fields.append({
+                "name": "Size Moved",
+                "value": self.format_size(result.total_moved_bytes),
+                "inline": True,
+            })
+
         if result.failed_libraries:
             color = self.COLOR_WARNING
             fields.append({
@@ -195,6 +211,33 @@ class DiscordProvider(BaseNotificationProvider):
             "color": self.COLOR_SUCCESS if not result.is_dry_run else self.COLOR_DRY_RUN,
         }
 
+    def _build_moved_embed(self, result: RunResult) -> dict:
+        """Build embed for items moved to the archive."""
+        lines = []
+
+        if result.moved_movies:
+            lines.append("**Movies:**")
+            for item in result.moved_movies[:5]:
+                lines.append(f"• {item.format_title()} - {self.format_size(item.size_bytes)}")
+            if len(result.moved_movies) > 5:
+                lines.append(f"*...and {len(result.moved_movies) - 5} more*")
+
+        if result.moved_shows:
+            if lines:
+                lines.append("")
+            lines.append("**TV Shows:**")
+            for item in result.moved_shows[:5]:
+                lines.append(f"• {item.format_title()} - {self.format_size(item.size_bytes)}")
+            if len(result.moved_shows) > 5:
+                lines.append(f"*...and {len(result.moved_shows) - 5} more*")
+
+        title = "Would Move to Archive" if result.is_dry_run else "Moved to Archive"
+        return {
+            "title": title,
+            "description": "\n".join(lines),
+            "color": self.COLOR_SUCCESS if not result.is_dry_run else self.COLOR_DRY_RUN,
+        }
+
     def _build_preview_embed(self, result: RunResult) -> dict:
         """Build embed for preview items."""
         preview_size = self.format_size(result.total_preview_bytes)
@@ -202,7 +245,7 @@ class DiscordProvider(BaseNotificationProvider):
 
         deletion_date_str = getattr(result, "deletion_date_str", None)
         if deletion_date_str:
-            lines.append(f"**Removal date: {deletion_date_str}**")
+            lines.append(f"**{self.preview_date_label(result)}: {deletion_date_str}**")
             lines.append("")
 
         use_library_name = getattr(result, "is_leaving_soon", False)
@@ -214,7 +257,7 @@ class DiscordProvider(BaseNotificationProvider):
             lines.append(f"*...and {len(result.preview_items) - 5} more*")
 
         return {
-            "title": "Next Scheduled Deletions",
+            "title": self.preview_heading(result),
             "description": "\n".join(lines),
             "color": self.COLOR_WARNING,
         }

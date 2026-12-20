@@ -27,6 +27,7 @@ from app.media_cleaner import (
     MediaCleaner,
     archive_delete_library,
     keeps_arr_entry,
+    move_root_folder,
     moves_to_archive,
 )
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem
@@ -433,7 +434,10 @@ class OnDemandCleaner:
                 free_space += size
                 since_requery += 1
 
-                if not self.is_dry_run and since_requery >= REQUERY_EVERY_N_DELETIONS:
+                moved = moves_to_archive(q["library"])
+                if not self.is_dry_run and (
+                    moved or since_requery >= REQUERY_EVERY_N_DELETIONS
+                ):
                     since_requery = 0
                     requeried = self._requery_free_space(disk)
                     if requeried is not None:
@@ -544,10 +548,25 @@ class OnDemandCleaner:
         )
         if moves_to_archive(library):
             self.run_result.add_moved(recorded)
+            if self._archive_move_stays_on_disk(queue_entry, item):
+                logger.info(
+                    f"'{title}' moved on the same disk, so it does not count toward the free-space target"
+                )
+                return 0
         else:
             self.run_result.add_deleted(recorded)
 
         return size
+
+    def _archive_move_stays_on_disk(self, queue_entry, item):
+        """True when the item and the archive root folder map to the same disk."""
+        root = move_root_folder(queue_entry["library"])
+        if not root or not self.disks_by_instance:
+            return False
+        disks = set().union(*self.disks_by_instance.values())
+        source = map_path_to_disk(item.get("path"), disks)
+        dest = map_path_to_disk(root, disks)
+        return bool(source and dest and normalize_path(source) == normalize_path(dest))
 
     def _requery_free_space(self, disk):
         """Re-query an arr for the current free space of this disk's path."""

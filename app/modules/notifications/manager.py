@@ -105,20 +105,22 @@ class NotificationManager:
             logger.debug("Skipping notification: dry run notifications disabled")
             return False
 
-        # Check minimum deletions threshold
+        # Check minimum deletions threshold. Moves count as actions for this check
+        # so a move-only run still notifies under the default of 0.
         min_deletions = self._notification_config.get("min_deletions_to_notify", 0)
-        if len(result.deleted_items) < min_deletions:
+        action_count = len(result.deleted_items) + len(result.moved_items)
+        if action_count < min_deletions:
             logger.debug(
-                f"Skipping notification: {len(result.deleted_items)} deletions < {min_deletions} minimum"
+                f"Skipping notification: {action_count} deletions < {min_deletions} minimum"
             )
             return False
 
         # Check if there's any content to report
         include_preview = self._notification_config.get("include_preview", True)
-        has_deletions = bool(result.deleted_items)
+        has_actions = bool(result.deleted_items or result.moved_items)
         has_preview = include_preview and bool(result.preview_items)
 
-        if not has_deletions and not has_preview:
+        if not has_actions and not has_preview:
             logger.debug("Skipping notification: no content to report")
             return False
 

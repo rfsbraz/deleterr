@@ -71,9 +71,13 @@ def archive_delete_library(library):
         **library,
         "action_mode": "delete",
         "root_folder": move_root_folder(library),
-        "leaving_soon": None,
     }
     archive.pop("move", None)
+    archive["_archive_stage"] = True
+    if library.get("leaving_soon"):
+        # Keep the warning period, but store archive timers apart from the move stage.
+        base_id = str(library.get("id") or library.get("name") or "library").strip() or "library"
+        archive["id"] = f"{base_id}-archive"
     if last_watched is not None:
         archive["last_watched_threshold"] = last_watched
     else:
@@ -740,8 +744,9 @@ class MediaCleaner:
                 - deleted_items: list of show data that was deleted
                 - preview_candidates: list of shows that would be deleted next
         """
-        self.last_moved = []
-        self.last_archive_deleted = []
+        if not library.get("_archive_stage"):
+            self.last_moved = []
+            self.last_archive_deleted = []
         if not library_meets_disk_space_threshold(library, sonarr_instance):
             self._note_disk_threshold(library)
             return 0, [], []
@@ -838,7 +843,9 @@ class MediaCleaner:
                     sonarr_instance=sonarr_instance, mdblist_items=mdblist_items,
                     imdb_items=imdb_items,
             ):
-                if max_actions_per_run and actions_performed >= max_actions_per_run:
+                if library.get("_no_actions") or (
+                    max_actions_per_run and actions_performed >= max_actions_per_run
+                ):
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(sonarr_show)
@@ -874,10 +881,12 @@ class MediaCleaner:
         except Exception as error:
             if not deleted_items:
                 raise
-            raise PartialDeletionError(error, saved_space, deleted_items) from error
+            self._scan_after_moves(library, deleted_items)
+            raise PartialDeletionError(
+                error, saved_space, deleted_items, moved=moves_to_archive(library)
+            ) from error
 
-        if moves_to_archive(library) and deleted_items and not self.config.settings.get("dry_run", True):
-            self.scan_plex_library(library)
+        self._scan_after_moves(library, deleted_items)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -957,8 +966,9 @@ class MediaCleaner:
                 - deleted_items: list of movie data that was deleted
                 - preview_candidates: list of movies that would be deleted next
         """
-        self.last_moved = []
-        self.last_archive_deleted = []
+        if not library.get("_archive_stage"):
+            self.last_moved = []
+            self.last_archive_deleted = []
         if not library_meets_disk_space_threshold(library, radarr_instance):
             self._note_disk_threshold(library)
             return 0, [], []
@@ -1012,20 +1022,53 @@ class MediaCleaner:
         can list them apart. ``deleted`` stays the items this library acted on
         for callers that only look at one list: moves first, then archive deletes.
         """
-        archive = archive_delete_library(library)
-        moved = list(deleted) if moves_to_archive(library) else []
-        if archive is None:
-            self.last_archive_deleted = []
-            self.last_moved = moved
+        if library.get("_archive_stage") or not moves_to_archive(library):
+            if library.get("_archive_stage"):
+                self.last_archive_deleted = list(deleted)
+            else:
+                self.last_moved = []
+                self.last_archive_deleted = []
             return space, deleted, preview
+        archive = archive_delete_library(library)
+        moved = list(deleted)
+        self.last_moved = moved
+        self.last_archive_deleted = []
+        if archive is None:
+            return space, deleted, preview
+        self._share_action_budget(library, archive, len(moved))
         logger.info(
             f"Checking archive root folder '{archive.get('root_folder')}' for library '{library.get('name')}'"
         )
-        archive_space, archive_deleted, archive_preview = process_archive(archive)
-        self.last_moved = moved
+        try:
+            archive_space, archive_deleted, archive_preview = process_archive(archive)
+        except PartialDeletionError as error:
+            self.last_archive_deleted = list(error.deleted_items)
+            raise
         self.last_archive_deleted = list(archive_deleted)
         preview = list(preview or []) + list(archive_preview or [])
         return space + archive_space, list(deleted) + list(archive_deleted), preview
+
+    def _share_action_budget(self, library, archive, actions_used):
+        """Give the archive stage only the actions the move stage did not use."""
+        max_actions = _get_config_value(
+            library, "max_actions_per_run", DEFAULT_MAX_ACTIONS_PER_RUN
+        )
+        preview_next = library.get("preview_next")
+        if preview_next is None:
+            preview_next = max_actions or 0
+        archive["preview_next"] = preview_next
+        if not max_actions:
+            return
+        remaining = max_actions - actions_used
+        if remaining <= 0:
+            archive["_no_actions"] = True
+            archive["max_actions_per_run"] = max_actions
+            return
+        archive["max_actions_per_run"] = remaining
+
+    def _scan_after_moves(self, library, moved_items):
+        if moves_to_archive(library) and moved_items and not self.config.settings.get("dry_run", True):
+            self.scan_plex_library(library)
 
     def process_movies(
             self,
@@ -1066,7 +1109,10 @@ class MediaCleaner:
             grouped = library.get("keep_collections_together")
             if grouped:
                 candidates = list(candidates)
-                batch = take_batch(candidates, max_actions_per_run or len(candidates))
+                if library.get("_no_actions"):
+                    batch = []
+                else:
+                    batch = take_batch(candidates, max_actions_per_run or len(candidates))
                 in_batch = {id(m) for m in batch}
                 preview_candidates = take_batch(
                     [m for m in candidates if id(m) not in in_batch], preview_next
@@ -1074,7 +1120,10 @@ class MediaCleaner:
                 candidates = batch
 
             for radarr_movie in candidates:
-                if not grouped and max_actions_per_run and actions_performed >= max_actions_per_run:
+                if not grouped and (
+                    library.get("_no_actions")
+                    or (max_actions_per_run and actions_performed >= max_actions_per_run)
+                ):
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(radarr_movie)
@@ -1108,10 +1157,12 @@ class MediaCleaner:
         except Exception as error:
             if not deleted_items:
                 raise
-            raise PartialDeletionError(error, saved_space, deleted_items) from error
+            self._scan_after_moves(library, deleted_items)
+            raise PartialDeletionError(
+                error, saved_space, deleted_items, moved=moves_to_archive(library)
+            ) from error
 
-        if moves_to_archive(library) and deleted_items and not self.config.settings.get("dry_run", True):
-            self.scan_plex_library(library)
+        self._scan_after_moves(library, deleted_items)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -3181,11 +3232,12 @@ def _get_config_value(config, key, default=None):
 class PartialDeletionError(Exception):
     """A library stopped after confirmed deletions; keep those results with the original failure."""
 
-    def __init__(self, error, saved_space, deleted_items):
+    def __init__(self, error, saved_space, deleted_items, moved=False):
         super().__init__(str(error))
         self.error = error
         self.saved_space = saved_space
         self.deleted_items = tuple(deleted_items)
+        self.moved = moved
 
 
 class ConfigurationError(Exception):

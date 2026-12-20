@@ -74,9 +74,9 @@ Use this when old media should leave the main disk and stay playable from an arc
 
 `move.root_folder` is required and must already exist as a root folder in the Radarr or Sonarr instance. Deleterr asks Radarr (`PUT /api/v3/movie/editor`) or Sonarr (`PUT /api/v3/series/editor`) to move the files, waits until the item's path is under that folder, then asks Plex to scan the library.
 
-Items already in the archive root folder are left alone. Disk thresholds and `--free-up` count the size only after the move finishes. The run summary lists moved titles and the total size moved. A dry run lists moves separately from deletions.
+Items already in the archive root folder are left alone. Disk thresholds and `--free-up` count a move only after it finishes. `--free-up` does not treat a move onto the same disk as freed space, and it re-checks free space after each move. The run summary lists moved titles and the total size moved. A dry run lists moves separately from deletions.
 
-Leaving Soon works the same way as for deletion. Notification text says the titles are moving to archive.
+Leaving Soon works the same way as for deletion. Notification text says the titles are moving to archive. If the library also deletes from the archive, those titles wait through the same Leaving Soon period before they are removed.
 
 ### Two-tier cleanup
 
