@@ -33,7 +33,7 @@ libraries:
 | `exclude.quality.min_bitrate` | integer | unset | Keep files at or above this video bitrate, in kbps |
 | `exclude.quality.max_bitrate` | integer | unset | Keep files at or below this video bitrate, in kbps |
 
-A file matches a block when it satisfies every field that is set. A list matches if the file is any of the listed values. `2160p`, `4k` and `3840x2160` are the same resolution. `hevc`, `h265` and `x265` are the same codec, as are `h264`, `x264` and `avc`.
+A file matches a block when it satisfies every field that is set. A list matches if the file is any of the listed values. `2160p`, `4k` and `3840x2160` are the same resolution. `4320p`, `8k` and `7680x4320` are the same resolution, and they are not treated as 4K. `hevc`, `h265` and `x265` are the same codec, as are `h264`, `x264` and `avc`.
 
 ## Where the values come from
 

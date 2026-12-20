@@ -101,6 +101,10 @@ class TestNormalize:
         assert normalize_resolution("4K") == 2160
         assert normalize_resolution("2160p") == 2160
         assert normalize_resolution("3840x2160") == 2160
+        assert normalize_resolution("8K") == 4320
+        assert normalize_resolution("4320p") == 4320
+        assert normalize_resolution("7680x4320") == 4320
+        assert normalize_resolution("5120x2880") is None
         assert normalize_resolution("1920x800") == 1080
         assert normalize_resolution(1080) == 1080
         assert normalize_resolution("0x0") is None
@@ -130,6 +134,15 @@ class TestFileMatching:
         assert file_matches(quality, {"resolutions": ["1080p"]}) is False
         assert file_matches(quality, {"min_bitrate": 40000}) is True
         assert file_matches(quality, {"max_bitrate": 20000}) is False
+
+    def test_known_resolution_mismatch_does_not_need_other_fields(self):
+        quality = file_quality(movie_file("1920x1080", "x264", 0, 1080))
+        assert file_matches(quality, {"resolutions": ["2160p"], "min_bitrate": 40000}) is False
+
+    def test_eight_k_is_not_four_k(self):
+        quality = file_quality(movie_file("7680x4320", "hevc", 80_000_000, 4320))
+        assert file_matches(quality, {"resolutions": ["2160p"]}) is False
+        assert file_matches(quality, {"resolutions": ["8k"]}) is True
 
     def test_missing_needed_field_is_unknown(self):
         quality = file_quality({"mediaInfo": {"resolution": "1920x1080"}})
@@ -173,6 +186,18 @@ class TestMovieLibraryRules:
         movies = [
             radarr_movie("HD Film", movie_file(), 1),
             radarr_movie("UHD Film", movie_file("3840x2160", "hevc", 40_000_000, 2160), 2),
+        ]
+        radarr = _setup_movies(media_cleaner, movies)
+        library = {**LIBRARY, "quality": {"resolutions": ["2160p"]}}
+
+        titles = _titles(media_cleaner.get_ordered_candidates(library, radarr, "movie"))
+
+        assert titles == ["UHD Film"]
+
+    def test_quality_limit_does_not_treat_eight_k_as_four_k(self, media_cleaner):
+        movies = [
+            radarr_movie("UHD Film", movie_file("3840x2160", "hevc", 40_000_000, 2160), 1),
+            radarr_movie("Eight K Film", movie_file("7680x4320", "hevc", 80_000_000, 4320), 2),
         ]
         radarr = _setup_movies(media_cleaner, movies)
         library = {**LIBRARY, "quality": {"resolutions": ["2160p"]}}

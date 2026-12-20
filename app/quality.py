@@ -10,6 +10,9 @@ from typing import Optional
 
 # Common names people write, mapped to the height Radarr and Sonarr use.
 RESOLUTION_ALIASES = {
+    "8k": 4320,
+    "4320": 4320,
+    "4320p": 4320,
     "4k": 2160,
     "uhd": 2160,
     "2160": 2160,
@@ -225,13 +228,21 @@ def _bps_to_kbps(bits_per_second: int) -> Optional[int]:
 
 
 def _bucket_height(height: int) -> Optional[int]:
-    """Group a pixel height with the usual 480p/720p/1080p/2160p class."""
+    """Group a pixel height with the usual 480p/720p/1080p/2160p/4320p class."""
     return _bucket_size(0, height)
 
 
 def _bucket_size(width: int, height: int) -> Optional[int]:
-    """Group a frame size. Widescreen crops keep the class of their width."""
+    """Group a frame size. Widescreen crops keep the class of their width.
+
+    Sizes above 4K that are not 8K stay unknown, so a 2160p rule cannot
+    match them by accident.
+    """
     if width <= 0 and height <= 0:
+        return None
+    if width >= 7000 or height >= 4000:
+        return 4320
+    if width > 4096 or height > 2400:
         return None
     if width >= 3200 or height >= 2000:
         return 2160

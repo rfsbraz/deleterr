@@ -454,7 +454,7 @@ class QualityRules(BaseModel):
 
     resolutions: list[str] = Field(
         default_factory=list,
-        description="Resolutions to match, such as 2160p, 1080p, 4k or 1920x1080. A file matches if its resolution is in this list",
+        description="Resolutions to match, such as 4320p, 2160p, 1080p, 8k, 4k or 1920x1080. A file matches if its resolution is in this list",
         json_schema_extra={"example": ["2160p", "1080p"]},
     )
     video_codecs: list[str] = Field(
