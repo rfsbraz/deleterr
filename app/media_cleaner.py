@@ -787,12 +787,13 @@ class MediaCleaner:
                     actions_performed,
                     max_actions_per_run,
                 )
-                if freed is None:
-                    # Deletion skipped (e.g. episode file in use) - don't count it.
-                    continue
-                saved_space += freed
-                deleted_items.append(sonarr_show)
-                actions_performed += 1
+                # A skipped deletion (e.g. episode file in use) is not counted as
+                # freed space or a completed action, but the Sonarr attempt still
+                # observes action_delay.
+                if freed is not None:
+                    saved_space += freed
+                    deleted_items.append(sonarr_show)
+                    actions_performed += 1
 
                 if self.config.settings.get("action_delay"):
                     # sleep in seconds
