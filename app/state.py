@@ -352,6 +352,32 @@ class StateManager:
                 pass
             raise
 
+    def get_archive_moves(self) -> dict:
+        """Outstanding archive moves that have not yet been reported and scanned."""
+        moves = self.load().get("archive_moves") or {}
+        return dict(moves) if isinstance(moves, dict) else {}
+
+    def remember_archive_move(self, key: str, payload: dict):
+        """Record a move that Radarr or Sonarr has started."""
+        state = self.load()
+        moves = state.setdefault("archive_moves", {})
+        if not isinstance(moves, dict):
+            moves = {}
+            state["archive_moves"] = moves
+        moves[key] = payload
+        self.save(state)
+
+    def forget_archive_move(self, key: str):
+        """Drop a move after it has been reported and Plex has been asked to scan."""
+        state = self.load()
+        moves = state.get("archive_moves")
+        if not isinstance(moves, dict) or key not in moves:
+            return
+        moves.pop(key, None)
+        if not moves:
+            state.pop("archive_moves", None)
+        self.save(state)
+
     def get_tagged_dates(self, state_key: str) -> dict:
         """Get {rating_key: iso_timestamp} for a rule's state bucket.
 

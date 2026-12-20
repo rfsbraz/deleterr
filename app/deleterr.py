@@ -896,6 +896,7 @@ class Deleterr:
 
         if moving and deleted_items and not is_dry_run:
             self.media_cleaner.scan_plex_library(library)
+            self.media_cleaner._forget_recorded_archive_moves(library, media_type)
 
         # Clean up state for deleted items
         if deleted_items and not is_dry_run:
@@ -1205,16 +1206,15 @@ class Deleterr:
         self.media_cleaner.last_moved = moved
         self.media_cleaner.last_archive_deleted = []
         if archive is None:
-            return moved, remaining, space
+            return moved, remaining, space, None
+        archive_refresh = None
         if archive.get("leaving_soon"):
             archive_space, archive_deleted, archive_preview, saved, prior_death_row, foreign = (
                 self._process_death_row(archive, media_instance, media_type, all_data)
             )
             if archive_preview is not None:
-                self._process_library_leaving_soon(
-                    archive, archive_preview, media_type, saved_plex_items=saved,
-                    death_row_plex_items=prior_death_row,
-                    foreign_plex_items=foreign,
+                archive_refresh = (
+                    archive, archive_preview, media_type, saved, prior_death_row, foreign
                 )
         elif media_type == "movie":
             archive_space, archive_deleted, _preview = self.media_cleaner.process_library_movies(
@@ -1225,7 +1225,18 @@ class Deleterr:
                 archive, media_instance, all_data if all_data is not None else media_instance.get_series()
             )
         self.media_cleaner.last_archive_deleted = list(archive_deleted)
-        return moved, list(archive_deleted), space + archive_space
+        return moved, list(archive_deleted), space + archive_space, archive_refresh
+
+    def _refresh_archive_leaving_soon(self, archive_refresh):
+        """Rewrite the archive Leaving Soon collection after completed actions are recorded."""
+        if not archive_refresh:
+            return
+        archive, preview, media_type, saved, prior_death_row, foreign = archive_refresh
+        self._process_library_leaving_soon(
+            archive, preview, media_type, saved_plex_items=saved,
+            death_row_plex_items=prior_death_row,
+            foreign_plex_items=foreign,
+        )
 
     def _record_partial_library_result(self, library, error, library_name, instance_name, media_type):
         """Keep completed moves and deletions when a library fails mid-run."""
@@ -1246,9 +1257,30 @@ class Deleterr:
             error = error.error
         if moves_to_archive(library) and not recorded_moves:
             moved = list(getattr(self.media_cleaner, "last_moved", []) or [])
-            moved_space += self._items_size(moved, media_type)
-            for item in moved:
+            already = {
+                (item.title, item.library_name)
+                for item in self.run_result.moved_items
+            }
+            fresh = [
+                item for item in moved
+                if (item.get("title"), library_name) not in already
+            ]
+            moved_space += self._items_size(fresh, media_type)
+            for item in fresh:
                 self.run_result.add_moved(factory(item, library_name, instance_name))
+        if moves_to_archive(library):
+            deleted = list(getattr(self.media_cleaner, "last_archive_deleted", []) or [])
+            already_deleted = {
+                (item.title, item.library_name)
+                for item in self.run_result.deleted_items
+            }
+            fresh_deleted = [
+                item for item in deleted
+                if (item.get("title"), library_name) not in already_deleted
+            ]
+            saved_space += self._items_size(fresh_deleted, media_type)
+            for item in fresh_deleted:
+                self.run_result.add_deleted(factory(item, library_name, instance_name))
         return error, saved_space, moved_space
 
     def _record_library_actions(self, moved, deleted, library_name, instance_name, media_type):
@@ -1285,12 +1317,13 @@ class Deleterr:
                     self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
+                    archive_refresh = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, radarr, "movie"
                         )
-                        moved, deleted, space = self._after_death_row_archive(
+                        moved, deleted, space, archive_refresh = self._after_death_row_archive(
                             library, radarr, "movie", space, deleted
                         )
                     else:
@@ -1307,6 +1340,7 @@ class Deleterr:
                     moved_space += self._items_size(moved, "movie")
 
                     self._record_library_actions(moved, deleted, library_name, name, "movie")
+                    self._refresh_archive_leaving_soon(archive_refresh)
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1376,12 +1410,13 @@ class Deleterr:
                     self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
+                    archive_refresh = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, sonarr, "show", unfiltered_all_show_data
                         )
-                        moved, deleted, space = self._after_death_row_archive(
+                        moved, deleted, space, archive_refresh = self._after_death_row_archive(
                             library, sonarr, "show", space, deleted, unfiltered_all_show_data
                         )
                     else:
@@ -1398,6 +1433,7 @@ class Deleterr:
                     moved_space += self._items_size(moved, "show")
 
                     self._record_library_actions(moved, deleted, library_name, name, "show")
+                    self._refresh_archive_leaving_soon(archive_refresh)
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run

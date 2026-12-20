@@ -563,7 +563,9 @@ class OnDemandCleaner:
         root = move_root_folder(queue_entry["library"])
         if not root or not self.disks_by_instance:
             return False
-        disks = set().union(*self.disks_by_instance.values())
+        library = queue_entry["library"]
+        service = "radarr" if library.get("radarr") else "sonarr"
+        disks = self.disks_by_instance.get((service, library.get(service))) or set()
         source = map_path_to_disk(item.get("path"), disks)
         dest = map_path_to_disk(root, disks)
         return bool(source and dest and normalize_path(source) == normalize_path(dest))

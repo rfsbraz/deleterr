@@ -641,6 +641,7 @@ class MediaCleaner:
         # Radarr command lists, keyed by instance. One fetch covers a whole
         # library pass; a wait refreshes the list while a move is running.
         self._radarr_command_lists = {}
+        self.state_manager = None
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -1192,6 +1193,8 @@ class MediaCleaner:
     def _scan_after_moves(self, library, moved_items):
         if moves_to_archive(library) and moved_items and not self.config.settings.get("dry_run", True):
             self.scan_plex_library(library)
+            media_type = "movie" if library.get("radarr") else "show"
+            self._forget_recorded_archive_moves(library, media_type)
 
     def process_movies(
             self,
@@ -1445,10 +1448,51 @@ class MediaCleaner:
             )
         self.files_deleted.add((radarr_instance, radarr_movie["id"]))
 
+    def _archive_move_key(self, library, item_id, media_type):
+        instance = library.get("radarr") or library.get("sonarr") or "unknown"
+        return f"{instance}:{media_type}:{item_id}"
+
+    def _state(self):
+        if self.state_manager is None:
+            from app.state import StateManager
+
+            self.state_manager = StateManager()
+        return self.state_manager
+
+    def _remember_archive_move(self, library, item_id, media_type):
+        if self.config.settings.get("dry_run", True):
+            return
+        self._state().remember_archive_move(
+            self._archive_move_key(library, item_id, media_type),
+            {
+                "root_folder": move_root_folder(library),
+                "media_type": media_type,
+            },
+        )
+
+    def _forget_recorded_archive_moves(self, library, media_type):
+        """Clear outstanding moves that this run has already confirmed."""
+        instance_name = library.get("radarr") or library.get("sonarr")
+        state = self._state()
+        outstanding = state.get_archive_moves()
+        for key, payload in outstanding.items():
+            if not isinstance(payload, dict) or payload.get("media_type") != media_type:
+                continue
+            parts = str(key).split(":")
+            if len(parts) != 3 or parts[0] != str(instance_name):
+                continue
+            try:
+                item_id = int(parts[2])
+            except ValueError:
+                continue
+            if any(moved_id == item_id for _instance, moved_id in self.files_moved):
+                state.forget_archive_move(key)
+
     def move_movie_to_archive(self, library, radarr_instance, radarr_movie) -> bool:
         """Move a movie to the archive root folder and wait until Radarr finishes."""
         root_folder = move_root_folder(library)
         radarr_instance.move_movie(radarr_movie["id"], root_folder)
+        self._remember_archive_move(library, radarr_movie["id"], "movie")
         if not self._wait_until_moved(
             lambda: radarr_instance.get_movie_by_id(radarr_movie["id"]),
             root_folder,
@@ -1464,6 +1508,7 @@ class MediaCleaner:
         """Move a series to the archive root folder and wait until Sonarr finishes."""
         root_folder = move_root_folder(library)
         sonarr_instance.move_series(sonarr_show["id"], root_folder)
+        self._remember_archive_move(library, sonarr_show["id"], "show")
         if not self._wait_until_moved(
             lambda: sonarr_instance.get_series_by_id(sonarr_show["id"]),
             root_folder,
@@ -1623,7 +1668,69 @@ class MediaCleaner:
             self.files_moved.add((media_instance, item["id"]))
             moved.append(item)
             saved_space += size
+
+        finished_space, finished_items = self._collect_finished_archive_moves(
+            library, media_instance, items, media_type
+        )
+        saved_space += finished_space
+        moved.extend(finished_items)
         return saved_space, moved
+
+    def _collect_finished_archive_moves(self, library, media_instance, items, media_type):
+        """Record moves that finished after an earlier run stopped waiting.
+
+        A timed-out move can complete later. The item then already sits in the
+        archive, so the normal rules skip it. The outstanding-move record is
+        what lets this run report that completion and scan Plex.
+        """
+        root_folder = move_root_folder(library)
+        outstanding = self._state().get_archive_moves()
+        moved = []
+        saved_space = 0
+        for item in items:
+            if (media_instance, item.get("id")) in self.files_moved:
+                continue
+            key = self._archive_move_key(library, item.get("id"), media_type)
+            payload = outstanding.get(key)
+            if not isinstance(payload, dict):
+                continue
+            stored_root = payload.get("root_folder")
+            if stored_root and stored_root != root_folder:
+                continue
+            if not self._outstanding_move_finished(
+                media_instance, item, root_folder, media_type
+            ):
+                if media_type == "movie":
+                    state = self._radarr_move_state(
+                        media_instance, item.get("id"), item.get("title", "Unknown")
+                    )
+                    if state == "failed":
+                        self._state().forget_archive_move(key)
+                continue
+            self.files_moved.add((media_instance, item["id"]))
+            moved.append(item)
+            if media_type == "movie":
+                saved_space += item.get("sizeOnDisk", 0)
+            else:
+                saved_space += item.get("statistics", {}).get("sizeOnDisk", 0)
+            logger.info(
+                f"'{item.get('title', 'Unknown')}' finished moving to '{root_folder}' after an earlier run"
+            )
+        return saved_space, moved
+
+    def _outstanding_move_finished(self, media_instance, item, root_folder, media_type):
+        """True when a previously started move is now in the archive and no longer running."""
+        if not item_in_root_folder(item, root_folder):
+            return False
+        if media_type != "movie":
+            return not item.get("pendingPath")
+        state = self._radarr_move_state(
+            media_instance, item.get("id"), item.get("title", "Unknown")
+        )
+        # The path is updated when the move is queued, so a missing command is
+        # only treated as finished for a move this run already recorded as started.
+        # A running or unreadable command is not finished. A failed command is not either.
+        return state in {"completed", "absent"}
 
     def _move_still_running(self, media_instance, item, root_folder, media_type):
         """True if this item has a confirmed move into ``root_folder`` that is still running.
