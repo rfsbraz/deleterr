@@ -749,6 +749,15 @@ class LibraryConfig(BaseModel):
         default=None,
         description="Exclusion rules to protect media",
     )
+    @field_validator("root_folder")
+    @classmethod
+    def _root_folder_is_a_path(cls, value):
+        if value is None:
+            return value
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("root_folder must be a non-empty path")
+        return value.strip()
+
     @field_validator("exclude", mode="before")
     @classmethod
     def _exclude_is_not_null(cls, value):
