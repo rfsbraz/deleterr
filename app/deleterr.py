@@ -801,8 +801,6 @@ class Deleterr:
                 total_episodes = media_item.get("statistics", {}).get("episodeFileCount", 0)
                 extra_info = f"{total_episodes} episodes"
 
-            saved_space += disk_size
-
             # Log the deletion
             logger.log_deletion(
                 title=media_item["title"],
@@ -846,6 +844,7 @@ class Deleterr:
                     retry_items.append(media_item)
                     continue
 
+            saved_space += disk_size
             deleted_items.append(media_item)
 
         # Clean up state for deleted items

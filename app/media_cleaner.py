@@ -780,13 +780,17 @@ class MediaCleaner:
                     )
                     break
 
-                saved_space += self.process_show(
+                freed = self.process_show(
                     library,
                     sonarr_instance,
                     sonarr_show,
                     actions_performed,
                     max_actions_per_run,
                 )
+                if freed is None:
+                    # Deletion skipped (e.g. episode file in use) - don't count it.
+                    continue
+                saved_space += freed
                 deleted_items.append(sonarr_show)
                 actions_performed += 1
 
@@ -826,11 +830,12 @@ class MediaCleaner:
         )
 
         if not is_dry_run:
-            self.delete_show_if_allowed(
+            if not self.delete_show_if_allowed(
                 library,
                 sonarr_instance,
                 sonarr_show,
-            )
+            ):
+                return None
 
         return disk_size
 
@@ -839,12 +844,13 @@ class MediaCleaner:
             library,
             sonarr_instance,
             sonarr_show,
-    ):
+    ) -> bool:
         if not self.delete_series(sonarr_instance, sonarr_show, keep_entry=keeps_arr_entry(library)):
-            return
+            return False
 
         # Update Seerr status after successful deletion
         self._update_seerr_status(library, sonarr_show, "tv")
+        return True
 
     def _note_disk_threshold(self, library):
         if self.report is not None:
