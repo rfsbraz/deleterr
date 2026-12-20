@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6](https://github.com/rfsbraz/deleterr/compare/v0.3.5...v0.3.6) (2026-12-20)
+
+
+### Features
+
+* **action-mode:** add delete_unmonitor to keep Radarr/Sonarr entries ([#470](https://github.com/rfsbraz/deleterr/issues/470)) ([24dcf81](https://github.com/rfsbraz/deleterr/commit/24dcf810c88c488b54bd5f7fcbd3af0c6acd2fa4))
+* **exclusions:** add IMDb list exclusions for public lists ([#463](https://github.com/rfsbraz/deleterr/issues/463)) ([f36c191](https://github.com/rfsbraz/deleterr/commit/f36c191ec7809f63e6e4f20b7aa1df6cca164587))
+* **include:** force-delete titles by Plex label or Radarr/Sonarr tag ([#466](https://github.com/rfsbraz/deleterr/issues/466)) ([8733b71](https://github.com/rfsbraz/deleterr/commit/8733b7182f3a504a254784d0dff161931a265b14))
+* **unraid:** add ca_profile.xml for Community Apps portal ([#459](https://github.com/rfsbraz/deleterr/issues/459)) ([336ff13](https://github.com/rfsbraz/deleterr/commit/336ff135615862af7ea77ebccc9fe73bbec1982a))
+
+
+### Bug Fixes
+
+* **exclusions:** re-check Plex tags after mid-pass auto-reload ([#454](https://github.com/rfsbraz/deleterr/issues/454)) ([7c3ee39](https://github.com/rfsbraz/deleterr/commit/7c3ee395f0bd8bcb905397c7f4f297ee8ac20c6c))
+* **free-up:** only delete titles from the disks being freed ([#472](https://github.com/rfsbraz/deleterr/issues/472)) ([aad48eb](https://github.com/rfsbraz/deleterr/commit/aad48eba9a52c3d6b920f477af753fb8b335c6e3))
+* **leaving-soon:** keep a failed delete in the collection ([#468](https://github.com/rfsbraz/deleterr/issues/468)) ([9e7c461](https://github.com/rfsbraz/deleterr/commit/9e7c4619e2fc780fe2cb3cfc7b4d574f29829216))
+* **report:** bind --report-json so a symlink swap cannot redirect the write ([#456](https://github.com/rfsbraz/deleterr/issues/456)) ([30ceae8](https://github.com/rfsbraz/deleterr/commit/30ceae81a442e9c14c892a4836aee4935c5586bb))
+* **sonarr:** don't report skipped show deletions as freed space ([#473](https://github.com/rfsbraz/deleterr/issues/473)) ([5b04095](https://github.com/rfsbraz/deleterr/commit/5b04095ade11595689dadfb0d0bbc410bb7baccb))
+* **state:** isolate Leaving Soon timers per library rule ([#457](https://github.com/rfsbraz/deleterr/issues/457)) ([05469ec](https://github.com/rfsbraz/deleterr/commit/05469ece70f0da0ab8901f28b669603e09287403))
+
 ## [0.3.5](https://github.com/rfsbraz/deleterr/compare/v0.3.4...v0.3.5) (2026-12-15)
 
 
