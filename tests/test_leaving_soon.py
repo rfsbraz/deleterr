@@ -2011,6 +2011,8 @@ class TestDeathRowDeletionErrorHandling:
         # Only Movie B should be in deleted (Movie A failed)
         assert len(deleted) == 1
         assert deleted[0]["title"] == "Movie B"
+        # Failed movie size must not inflate the Freed log line
+        assert saved_space == 2000
 
     def test_movie_deletion_failure_not_in_deleted_items(self, deleterr_instance):
         """A movie that fails deletion is NOT counted as deleted."""
@@ -2039,6 +2041,7 @@ class TestDeathRowDeletionErrorHandling:
 
         # Failed movie should NOT be in deleted items
         assert len(deleted) == 0
+        assert saved_space == 0
 
     def test_movie_deletion_failure_logged(self, deleterr_instance, caplog):
         """Error is logged with movie title when deletion fails."""
@@ -2129,6 +2132,7 @@ class TestDeathRowDeletionErrorHandling:
         # Only Show B should be in deleted (Show A failed)
         assert len(deleted) == 1
         assert deleted[0]["title"] == "Show B"
+        assert saved_space == 3000
 
     def test_show_skipped_deletion_keeps_state_for_retry(self, deleterr_instance):
         """A show whose deletion was skipped (delete_series returns False) is not
@@ -2165,6 +2169,7 @@ class TestDeathRowDeletionErrorHandling:
         )
         # The show was not deleted, so it must not be counted as deleted
         assert len(deleted) == 0
+        assert saved_space == 0
         # Seerr must not be told the show was deleted
         deleterr_instance.media_cleaner._update_seerr_status.assert_not_called()
         # State must be kept so the show is retried on the next run
@@ -2303,6 +2308,55 @@ class TestDeathRowDeletionErrorHandling:
         )
         removed = deleterr_instance.state_manager.remove_items.call_args.args[1]
         assert removed == [2002]
+
+    def test_death_row_saved_space_excludes_failed_movie_and_skipped_show(self, deleterr_instance):
+        """Leaving Soon counts freed space only after a deletion succeeds."""
+        movie_library = {
+            "name": "Movies",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}},
+            "preview_next": 5,
+        }
+        plex_movie = MagicMock(ratingKey=1001)
+        movie = {"id": 101, "title": "Failing Movie", "tmdbId": 550, "sizeOnDisk": 1000}
+        radarr_instance = deleterr_instance.radarr["Radarr"]
+        radarr_instance.del_movie.side_effect = Exception("API error 500")
+        deleterr_instance.media_server.get_library.return_value = MagicMock()
+        deleterr_instance.media_server.get_collection.return_value = MagicMock()
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_movie])
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[movie])
+        deleterr_instance.media_server.find_item.return_value = plex_movie
+
+        with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+            movie_saved, movie_deleted, *_ = deleterr_instance._process_death_row(
+                movie_library, radarr_instance, "movie"
+            )
+
+        assert movie_deleted == []
+        assert movie_saved == 0
+
+        show_library = {
+            "name": "TV Shows",
+            "leaving_soon": {"collection": {"name": "Leaving Soon"}},
+            "preview_next": 5,
+        }
+        plex_show = MagicMock(ratingKey=2001)
+        show = {
+            "id": 201, "title": "Stuck Show", "tvdbId": 81189,
+            "statistics": {"sizeOnDisk": 5000, "episodeFileCount": 10},
+        }
+        sonarr_instance = deleterr_instance.sonarr["Sonarr"]
+        deleterr_instance.media_cleaner.delete_series.return_value = False
+        deleterr_instance._get_death_row_items = MagicMock(return_value=[plex_show])
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[show])
+        deleterr_instance.media_server.find_item.return_value = plex_show
+
+        with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+            show_saved, show_deleted, *_ = deleterr_instance._process_death_row(
+                show_library, sonarr_instance, "show"
+            )
+
+        assert show_deleted == []
+        assert show_saved == 0
 
 
 class TestSharedCollectionPreservation:

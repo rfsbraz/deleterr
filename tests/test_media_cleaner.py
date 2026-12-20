@@ -493,6 +493,51 @@ def test_process_shows_max_actions(
     assert len(preview_candidates) == 0
 
 
+def test_process_shows_does_not_count_skipped_show(standard_config):
+    """A show Sonarr could not delete is not reported as deleted or freed."""
+    skipped = {
+        "id": 1,
+        "title": "Show A",
+        "statistics": {"sizeOnDisk": 5 * 1024 ** 3, "episodeFileCount": 2},
+    }
+    deleted = {
+        "id": 2,
+        "title": "Show B",
+        "statistics": {"sizeOnDisk": 1024 ** 3, "episodeFileCount": 1},
+    }
+    sonarr = MagicMock()
+    sonarr.get_episode.side_effect = lambda series_id, series=True: (
+        [{"id": 11, "episodeFileId": 101}]
+        if series_id == 1
+        else [{"id": 21, "episodeFileId": 201}]
+    )
+
+    def delete_episode_file(file_id):
+        if file_id == 101:
+            raise PyarrServerError("Episode file is in use", {})
+
+    sonarr.del_episode_file.side_effect = delete_episode_file
+
+    media_cleaner = MediaCleaner(standard_config)
+    media_cleaner.config.settings = {"dry_run": False}
+    media_cleaner.process_library_rules = MagicMock(return_value=[skipped, deleted])
+
+    saved_space, deleted_items, preview_candidates = media_cleaner.process_shows(
+        {"name": "TV Shows", "action_mode": "delete"},
+        sonarr,
+        MagicMock(),
+        [skipped, deleted],
+        {},
+        {},
+        10,
+    )
+
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    assert saved_space == deleted["statistics"]["sizeOnDisk"]
+    assert [item["title"] for item in deleted_items] == ["Show B"]
+    assert preview_candidates == []
+
+
 @patch.object(MediaCleaner, "delete_show_if_allowed")
 def test_process_show_dry_run(mock_delete_show_if_allowed, standard_config):
     # Arrange
@@ -549,6 +594,31 @@ def test_process_show_not_dry_run(mock_delete_show_if_allowed, standard_config):
     # Assert
     mock_delete_show_if_allowed.assert_called_once()
     assert result == 100
+
+
+@patch.object(MediaCleaner, "delete_show_if_allowed", return_value=False)
+def test_process_show_returns_none_when_deletion_skipped(
+    mock_delete_show_if_allowed, standard_config
+):
+    library = {}
+    sonarr_show = {
+        "title": "Test Show",
+        "statistics": {"sizeOnDisk": 100, "episodeFileCount": 10},
+    }
+
+    media_cleaner_instance = MediaCleaner(standard_config)
+    media_cleaner_instance.config.settings = {"dry_run": False}
+
+    result = media_cleaner_instance.process_show(
+        library,
+        MagicMock(),
+        sonarr_show,
+        0,
+        1,
+    )
+
+    mock_delete_show_if_allowed.assert_called_once()
+    assert result is None
 
 
 @patch.object(MediaCleaner, "delete_show_if_allowed")
@@ -1225,11 +1295,12 @@ def test_delete_show_if_allowed_skips_seerr_update_when_deletion_skipped(standar
         MediaCleaner, "_update_seerr_status"
     ) as mock_update_seerr:
         # Act
-        media_cleaner_instance.delete_show_if_allowed(library, mock_sonarr, sonarr_show)
+        result = media_cleaner_instance.delete_show_if_allowed(library, mock_sonarr, sonarr_show)
 
     # Assert
     mock_delete_series.assert_called_once_with(mock_sonarr, sonarr_show)
     mock_update_seerr.assert_not_called()
+    assert result is False
 
 
 def test_delete_movie_if_allowed(standard_config):
