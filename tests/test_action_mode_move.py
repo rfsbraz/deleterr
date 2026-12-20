@@ -925,3 +925,102 @@ class TestConfigAndReport:
         })
 
         assert any(issue.path == "libraries[0].root_folder" for issue in issues)
+
+    def test_reconcile_reads_radarr_commands_once_for_the_library(self, cleaner):
+        movies = [
+            {**MOVIE, "id": 101, "title": "Movie A"},
+            {**MOVIE, "id": 102, "title": "Movie B", "path": "/data/movies/Movie B"},
+            {**MOVIE, "id": 103, "title": "Movie C", "path": "/data/movies/Movie C"},
+        ]
+        radarr = MagicMock()
+        radarr.get_commands.return_value = []
+
+        space, moved = cleaner._reconcile_pending_moves(
+            _movie_library(), radarr, movies, "movie"
+        )
+
+        assert space == 0
+        assert moved == []
+        radarr.get_commands.assert_called_once()
+
+    def test_archive_rule_reads_radarr_commands_once_for_the_library(self, cleaner):
+        movies = [
+            {**ARCHIVED_MOVIE, "id": 101, "title": "Movie A"},
+            {**ARCHIVED_MOVIE, "id": 102, "title": "Movie B", "path": "/data/archive/movies/Movie B"},
+        ]
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "action_mode": "delete",
+            "root_folder": "/data/archive/movies",
+        }
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        radarr = MagicMock()
+        radarr.get_commands.return_value = []
+
+        with patch.object(cleaner, "_find_plex_item", return_value=MagicMock()), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=movies):
+            candidates = list(cleaner.process_library_rules(
+                library, plex_library, movies, {}, {}, radarr_instance=radarr
+            ))
+
+        assert [item["id"] for item in candidates] == [101, 102]
+        radarr.get_commands.assert_called_once()
+
+    def test_reconcile_ignores_a_radarr_move_to_another_root(self, cleaner):
+        pending = {**MOVIE, "path": "/data/other/movies/Movie A"}
+        radarr = MagicMock()
+        radarr.get_commands.return_value = [{
+            "id": 3,
+            "name": "BulkMoveMovie",
+            "status": "started",
+            "body": {
+                "movies": [{"movieId": 101}],
+                "destinationRootFolder": "/data/other/movies",
+            },
+        }]
+
+        with patch("app.media_cleaner.time.sleep") as slept:
+            space, moved = cleaner._reconcile_pending_moves(
+                _movie_library(), radarr, [pending], "movie"
+            )
+
+        assert space == 0
+        assert moved == []
+        slept.assert_not_called()
+        radarr.get_movie_by_id.assert_not_called()
+
+    def test_reconcile_ignores_a_sonarr_move_to_another_root(self, cleaner):
+        pending = {**SHOW, "pendingPath": "/data/other/tv/Show A"}
+        sonarr = MagicMock()
+
+        with patch("app.media_cleaner.time.sleep") as slept:
+            space, moved = cleaner._reconcile_pending_moves(
+                _show_library(), sonarr, [pending], "show"
+            )
+
+        assert space == 0
+        assert moved == []
+        slept.assert_not_called()
+        sonarr.get_series_by_id.assert_not_called()
+
+    def test_unreadable_commands_do_not_make_reconcile_wait(self, cleaner):
+        radarr = MagicMock()
+        radarr.get_commands.side_effect = RuntimeError("command list unavailable")
+        movies = [
+            dict(MOVIE),
+            {**MOVIE, "id": 102, "title": "Movie B", "path": "/data/movies/Movie B"},
+        ]
+
+        with patch("app.media_cleaner.time.sleep") as slept:
+            space, moved = cleaner._reconcile_pending_moves(
+                _movie_library(), radarr, movies, "movie"
+            )
+
+        assert space == 0
+        assert moved == []
+        slept.assert_not_called()
+        radarr.get_movie_by_id.assert_not_called()
+        radarr.get_commands.assert_called_once()

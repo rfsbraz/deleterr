@@ -116,6 +116,44 @@ def _command_moves_movie(command, movie_id):
     return movie_id in movie_ids
 
 
+def _radarr_command_status(command):
+    """Map a Radarr command status to failed, running, or completed."""
+    status = str(command.get("status") or "").lower()
+    if status in {"failed", "aborted", "cancelled", "canceled", "orphaned"}:
+        return "failed"
+    if status in {"queued", "started"}:
+        return "running"
+    if status == "completed":
+        return "completed"
+    return "running"
+
+
+def _radarr_move_destination(command):
+    """Destination root folder of a Radarr bulk move, if the command names one."""
+    body = command.get("body") or {}
+    if not isinstance(body, dict):
+        return None
+    destination = body.get("destinationRootFolder") or body.get("rootFolderPath")
+    if isinstance(destination, str) and destination.strip():
+        return destination.strip()
+    return None
+
+
+def radarr_move_targets_root(command, media_data, root_folder):
+    """True if this Radarr move is headed for ``root_folder``.
+
+    Radarr records the destination on the command. When that field is missing,
+    the movie path is the fallback: Radarr updates it to the destination as
+    soon as the move is queued.
+    """
+    if not root_folder or not isinstance(command, dict):
+        return False
+    destination = _radarr_move_destination(command)
+    if destination:
+        return path_is_under(destination, root_folder)
+    return item_in_root_folder(media_data or {}, root_folder)
+
+
 def archive_leaving_soon_id(library):
     """Stable Leaving Soon id for the archive-delete stage of ``library``."""
     explicit = library.get("id")
@@ -600,6 +638,9 @@ class MediaCleaner:
         self.files_moved = set()
         self.last_moved = []
         self.last_archive_deleted = []
+        # Radarr command lists, keyed by instance. One fetch covers a whole
+        # library pass; a wait refreshes the list while a move is running.
+        self._radarr_command_lists = {}
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -1181,6 +1222,8 @@ class MediaCleaner:
         preview_candidates = []
 
         all_movie_data = radarr_instance.get_movies()
+        if moves_to_archive(library):
+            self._radarr_commands(radarr_instance, library.get("name", "Movies"), refresh=True)
         reconciled_space, reconciled_items = self._reconcile_pending_moves(
             library, radarr_instance, all_movie_data, "movie"
         )
@@ -1430,42 +1473,67 @@ class MediaCleaner:
         self.files_moved.add((sonarr_instance, sonarr_show["id"]))
         return True
 
-    def _radarr_move_state(self, radarr_instance, movie_id, title):
-        """Return failed, running, completed, or absent for this movie's Radarr move.
+    def _radarr_commands(self, radarr_instance, title, refresh=False):
+        """Return this instance's command list, or None when it cannot be read.
 
-        Radarr queues ``BulkMoveMovie`` and updates the stored movie path before
-        the files have moved. A missing command is not success by itself: the
-        command may not be listed yet, or it may already have been cleared.
+        The list is fetched once per instance and reused for every movie in the
+        same pass. ``refresh`` loads it again while a move is being waited on.
         """
+        key = id(radarr_instance)
+        if not refresh and key in self._radarr_command_lists:
+            return self._radarr_command_lists[key]
+
         get_commands = getattr(radarr_instance, "get_commands", None)
         if not callable(get_commands):
-            return "absent"
+            self._radarr_command_lists[key] = []
+            return []
         try:
             commands = get_commands() or []
         except Exception as e:
             logger.error(f"Could not check whether '{title}' finished moving: {e}")
-            return "unknown"
+            self._radarr_command_lists[key] = None
+            return None
         if not isinstance(commands, list):
-            return "unknown"
+            self._radarr_command_lists[key] = None
+            return None
+        self._radarr_command_lists[key] = commands
+        return commands
+
+    def _newest_radarr_move(self, radarr_instance, movie_id, title, refresh=False):
+        """Newest Radarr move command for ``movie_id``.
+
+        Returns ``(state, command)``. ``state`` is failed, running, completed,
+        absent, or unknown. ``command`` is None unless a matching command exists.
+        """
+        commands = self._radarr_commands(radarr_instance, title, refresh=refresh)
+        if commands is None:
+            return "unknown", None
         matching = [
             (index, command)
             for index, command in enumerate(commands)
             if _command_moves_movie(command, movie_id)
         ]
         if not matching:
-            return "absent"
+            return "absent", None
         # Older attempts stay in Radarr's command list. Only the newest one
         # describes the move that is running or just finished.
         _, command = max(matching, key=lambda item: (_command_id(item[1]), item[0]))
-        status = str(command.get("status") or "").lower()
-        if status in {"failed", "aborted", "cancelled", "canceled", "orphaned"}:
+        state = _radarr_command_status(command)
+        if state == "failed":
             logger.error(f"Radarr failed to move '{title}' to the archive. Will retry on next run.")
-            return "failed"
-        if status in {"queued", "started"}:
-            return "running"
-        if status == "completed":
-            return "completed"
-        return "running"
+        return state, command
+
+    def _radarr_move_state(self, radarr_instance, movie_id, title, refresh=False):
+        """Return failed, running, completed, absent, or unknown for this movie's Radarr move.
+
+        Radarr queues ``BulkMoveMovie`` and updates the stored movie path before
+        the files have moved. A missing command is not success by itself: the
+        command may not be listed yet, or it may already have been cleared.
+        """
+        state, _command = self._newest_radarr_move(
+            radarr_instance, movie_id, title, refresh=refresh
+        )
+        return state
 
     def _wait_until_moved(self, fetch_item, root_folder, title, radarr_instance=None, movie_id=None) -> bool:
         """Poll until the files are under the archive root folder.
@@ -1484,7 +1552,10 @@ class MediaCleaner:
 
             command_state = "absent"
             if radarr_instance is not None and movie_id is not None:
-                command_state = self._radarr_move_state(radarr_instance, movie_id, title)
+                # Refresh while waiting. The cached list is from before this poll.
+                command_state = self._radarr_move_state(
+                    radarr_instance, movie_id, title, refresh=True
+                )
                 if command_state == "failed":
                     return False
 
@@ -1555,15 +1626,19 @@ class MediaCleaner:
         return saved_space, moved
 
     def _move_still_running(self, media_instance, item, root_folder, media_type):
-        """True if this item's archive move has started and has not finished."""
+        """True if this item has a confirmed move into ``root_folder`` that is still running.
+
+        A move aimed at another root folder is left alone. An unreadable Radarr
+        command list is not treated as a running move, so reconciliation does
+        not wait out the move timeout for every title.
+        """
         if media_type != "movie":
-            return item_move_unfinished(item, root_folder)
-        state = self._radarr_move_state(
+            pending_path = item.get("pendingPath")
+            return bool(pending_path) and path_is_under(pending_path, root_folder)
+        state, command = self._newest_radarr_move(
             media_instance, item.get("id"), item.get("title", "Unknown")
         )
-        # A failed command can be retried. A running command, or a command list
-        # that could not be read, means completion is still unconfirmed.
-        return state in {"running", "unknown"}
+        return state == "running" and radarr_move_targets_root(command, item, root_folder)
 
     def scan_plex_library(self, library):
         """Ask Plex to scan the library so moved files stay playable."""
@@ -2113,6 +2188,13 @@ class MediaCleaner:
 
         unmatched = 0
         keep_entry = keeps_arr_entry(library_config)
+        if radarr_instance is not None and (
+            moves_to_archive(library_config) or library_root_folder(library_config) is not None
+        ):
+            # One command list covers every movie in this rule.
+            self._radarr_commands(
+                radarr_instance, library_config.get("name", "Movies"), refresh=True
+            )
         for media_data, plex_media_item in candidates:
             if (radarr_instance or sonarr_instance, media_data.get("id")) in self.files_deleted:
                 logger.debug(f"{media_data['title']} ({media_data['year']}) was already handled by another rule, skipping")
