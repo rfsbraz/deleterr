@@ -155,10 +155,18 @@ libraries:
       #   request_status: ["approved"]  # Only consider requests with these statuses (pending, approved, declined)
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
+      # quality:  # Keep files that match. Read from Radarr file info
+      #   min_bitrate: 40000  # Video bitrate in kbps. Remuxes usually sit well above a typical encode
+      #   # resolutions: ["2160p"]
+      #   # video_codecs: ["hevc"]  # h265 and x265 mean the same codec
     # include:  # Force delete: titles with these labels or tags skip the watch and age thresholds and go first. Exclusions still win
     #   plex_labels: ["remove"]  # Add this label to a title in Plex to have it deleted
     #   radarr:
     #     tags: ["remove"]  # Or add this tag to the movie in Radarr
+    # quality:  # Only delete titles whose files match. Read from Radarr file info
+    #   resolutions: ["2160p"]  # 4k and 3840x2160 mean the same
+    #   # video_codecs: ["hevc"]
+    #   # max_bitrate: 20000  # Video bitrate in kbps
   - name: "TV Shows"
     # id: "tv-shows-standard"  # Set a unique id when multiple leaving_soon rules share this Plex library and would otherwise collide (same instance/series_type)
     action_mode: delete

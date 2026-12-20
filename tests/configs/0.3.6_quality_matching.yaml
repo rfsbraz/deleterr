@@ -1,0 +1,47 @@
+# Config file for testing quality matching on resolution, codec and bitrate.
+# Validates that the new keys parse next to existing exclude and library settings.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 90
+    added_at_threshold: 180
+    max_actions_per_run: 10
+    quality:
+      resolutions: ["2160p"]
+    exclude:
+      plex_labels: ["keep"]
+      quality:
+        min_bitrate: 40000
+        video_codecs: ["hevc"]
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "delete"
+    last_watched_threshold: 365
+    exclude:
+      sonarr:
+        status: ["continuing"]
+      quality:
+        resolutions: ["2160p"]
