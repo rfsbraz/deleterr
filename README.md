@@ -139,7 +139,7 @@ For a one-time run (no scheduler), add `--run-once`:
 docker run -v ./config:/config ghcr.io/rfsbraz/deleterr:latest --run-once
 ```
 
-Installing on Unraid? See [Install on Unraid](#install-on-unraid) for the Community Applications user template.
+Installing on Unraid? See [Install on Unraid](#install-on-unraid) to install from Community Applications.
 
 ## deleterr, Maintainerr, or Janitorr?
 
@@ -186,16 +186,23 @@ Deleterr and Maintainerr can put titles in a Plex collection for a grace period 
 
 ## Install on Unraid
 
-This repository includes a Community Applications XML template at [templates/deleterr.xml](templates/deleterr.xml). It is not listed in the Community Applications store yet. Install it as a user template.
+Deleterr is available in Unraid Community Applications. Open the **Apps** tab, search for **Deleterr**, and install it from [Community Applications](https://ca.unraid.net/apps/deleterr-1o9d2r40bg7au4).
 
-### Add the template
+1. Open the **Apps** tab and search for **Deleterr**.
+2. Open the Deleterr listing and click **Install**.
+3. Confirm the **Config** host path (default `/mnt/user/appdata/deleterr`). This is `/config` in the container. Logs go in `logs/` under that path.
+4. Set **Timezone** if you want container time to match the server. The scheduler timezone is set in `settings.yaml`.
+5. Click **Apply**.
 
-1. Copy `templates/deleterr.xml` to `/boot/config/plugins/dockerMan/templates-user/deleterr.xml` on your Unraid server.
+### Alternative: user template
+
+If Community Applications is unavailable, install the repository template as a user template instead.
+
+1. Copy [templates/deleterr.xml](templates/deleterr.xml) to `/boot/config/plugins/dockerMan/templates-user/deleterr.xml` on your Unraid server.
 2. Open the **Docker** tab and click **Add Container**.
 3. Select **deleterr** from the **Template** dropdown.
-4. Confirm the **Config** host path (default `/mnt/user/appdata/deleterr`). This is `/config` in the container. Logs go in `logs/` under that path.
-5. Set **Timezone** if you want container time to match the server. The scheduler timezone is set in `settings.yaml`.
-6. Click **Apply**.
+4. Confirm the **Config** host path, **Timezone**, and other fields as above.
+5. Click **Apply**.
 
 ### Add settings.yaml
 
@@ -208,7 +215,7 @@ The container reads `/config/settings.yaml`. If that file is missing, Deleterr l
 5. The example Movies library cannot keep both `watch_status` and `apply_last_watch_threshold_to_collections`, so remove one of them.
 6. Restart the container.
 
-The template pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
+The app pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
 
 ## Leaving Soon: Give Users Time to Watch
 
