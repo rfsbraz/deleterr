@@ -211,6 +211,8 @@ Plex only reports who is in the collection or label right now. It does not say w
 
 The keep lasts while the title still matches those rules. Once it no longer matches, Deleterr forgets the removal. If the title matches again later, it can be tagged, and you can remove it from Leaving Soon again. Putting the title back into the Leaving Soon collection or label clears the keep and lets the normal death-row cycle continue.
 
+If `keep_collections_together` is on, keeping one movie also holds the rest of that Plex collection. Those movies are not deleted and are not tagged again while the keep lasts. If Plex cannot be searched for a title, Deleterr leaves the keep in place and waits for a later run instead of treating the failed lookup as a reason to tag the title again.
+
 Configs that omit `respect_manual_removals`, or set it to `false`, keep the previous behavior.
 
 To keep the item even after it stops matching, add an [exclusion](exclusions.md). The most direct option is a Plex label listed under `exclude.plex_labels`.
