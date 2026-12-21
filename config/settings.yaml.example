@@ -158,6 +158,7 @@ libraries:
       #   request_status: ["approved"]  # Only consider requests with these statuses (pending, approved, declined)
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
+      # plex_watchlist: true  # Keep titles on the owner's or a readable friend's Plex watchlist. Off unless set
       # quality:  # Keep files that match. Read from Radarr file info
       #   min_bitrate: 40000  # Video bitrate in kbps. Remuxes usually sit well above a typical encode
       #   # resolutions: ["2160p"]

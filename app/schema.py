@@ -620,6 +620,12 @@ class Exclusions(BaseModel):
         default=None,
         description="Seerr/Overseerr request-based exclusions",
     )
+    plex_watchlist: bool = Field(
+        default=False,
+        description="When true, protect media that is on the Plex watchlist of the token owner "
+                    "or of a Plex friend whose watchlist is visible to that account. "
+                    "Default false keeps existing configs unchanged",
+    )
     quality: Optional[QualityRules] = Field(
         default=None,
         description="Protect titles whose files match these resolution, video codec and bitrate rules. "
