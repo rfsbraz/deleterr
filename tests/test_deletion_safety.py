@@ -9,6 +9,7 @@ from app.media_cleaner import MediaCleaner
 from app.modules.tautulli import Tautulli
 from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
+from app.modules.plex_watchlist import PlexWatchlistError
 from app.modules.trakt import TraktError
 
 
@@ -36,6 +37,8 @@ def safety_library(request, monkeypatch):
     cleaner.mdblist.get_all_items_for_url.return_value = {}
     cleaner.imdb = MagicMock()
     cleaner.imdb.get_all_items_for_url.return_value = {}
+    cleaner.plex_watchlist = MagicMock()
+    cleaner.plex_watchlist.get_items.return_value = {}
     cleaner.plex = MagicMock()
     cleaner.plex.library.section.return_value = MagicMock(key="section-1", totalSize=1)
     cleaner.seerr = None
@@ -94,12 +97,16 @@ def test_degraded_history_skips_real_library_before_any_deletion(safety_library,
 @pytest.mark.parametrize("safety_library", ["radarr", "sonarr"], indirect=True)
 @pytest.mark.parametrize(
     "service,error_type",
-    [("trakt", TraktError), ("mdblist", MdblistError), ("imdb", ImdbError)],
+    [("trakt", TraktError), ("mdblist", MdblistError), ("imdb", ImdbError), ("plex_watchlist", PlexWatchlistError)],
 )
 def test_exclusion_fetch_failure_skips_real_library_before_any_deletion(safety_library, service, error_type, assert_no_deletions):
     run, cleaner, watch, client, library = safety_library
-    library["exclude"] = {service: {"lists": ["synthetic-protected-list"]}}
-    getattr(cleaner, service).get_all_items_for_url.side_effect = error_type("Synthetic fetch failed")
+    if service == "plex_watchlist":
+        library["exclude"] = {"plex_watchlist": True}
+        cleaner.plex_watchlist.get_items.side_effect = error_type("Synthetic fetch failed")
+    else:
+        library["exclude"] = {service: {"lists": ["synthetic-protected-list"]}}
+        getattr(cleaner, service).get_all_items_for_url.side_effect = error_type("Synthetic fetch failed")
 
     run_library(safety_library)
 

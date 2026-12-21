@@ -579,6 +579,15 @@ exclude:
     - "rewatch"
 ```
 
+### Protect Plex Watchlists
+
+```yaml
+exclude:
+  plex_watchlist: true
+```
+
+This keeps titles on the token owner's watchlist and on readable friends' watchlists. See [Plex Watchlists](integrations/plex-watchlist.md) for which accounts can be covered.
+
 ### Protect Trending/Popular Content
 
 ```yaml
