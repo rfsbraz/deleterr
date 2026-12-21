@@ -17,6 +17,7 @@ from app import logger
 from app.config import hang_on_error, load_config
 from app.constants import COLLECTION_GROUP_KEY
 from app.media_cleaner import (
+    COLLECTIONS_UNAVAILABLE,
     ConfigurationError,
     MediaCleaner,
     PartialDeletionError,
@@ -252,24 +253,43 @@ class Deleterr:
             saver(state_key, set(rating_keys), persist=persist)
 
     def _sibling_manual_removals(self, library, state_key) -> set[str]:
-        """Rating keys a sibling rule is keeping after a manual Leaving Soon removal."""
+        """Rating keys a sibling rule is keeping after a manual Leaving Soon removal.
+
+        Only siblings that currently enable the option are consulted. A sibling
+        that gained an explicit id may still have its keep under the previous
+        state key, so those previous keys are resolved the same way timers are.
+        """
         getter = getattr(self.state_manager, "get_manual_removals", None)
         if not callable(getter):
             return set()
         libraries = self.config.settings.get("libraries", [])
         library_name = library.get("name", "Unknown")
+        persist = self._leaving_soon_persist(self.config.settings.get("dry_run", True))
         owned = set()
         for peer in libraries:
             if peer is library:
                 continue
             if peer.get("name") != library_name or not peer.get("leaving_soon"):
                 continue
+            if not self._respect_manual_removals(peer):
+                continue
             peer_key = leaving_soon_state_key(peer, libraries)
             if peer_key == state_key:
                 continue
+            previous = previous_leaving_soon_state_keys(peer, libraries)
+            adopt = getattr(self.state_manager, "adopt_manual_removals", None)
+            if callable(adopt):
+                remembered = adopt(peer_key, previous_keys=previous, persist=persist)
+                if isinstance(remembered, set):
+                    owned.update(str(key) for key in remembered)
+                    continue
             remembered = getter(peer_key)
             if isinstance(remembered, set):
                 owned.update(str(key) for key in remembered)
+            for previous_key in previous:
+                previous_keys = getter(previous_key)
+                if isinstance(previous_keys, set):
+                    owned.update(str(key) for key in previous_keys)
         return owned
 
     def _claim_library_name_removals(
@@ -302,7 +322,11 @@ class Deleterr:
             if key in claimable and key not in sibling_blocked
         }
         if claimed:
-            self._save_manual_removals(library_name, shared - claimed, persist=persist)
+            transfer = getattr(self.state_manager, "transfer_manual_removals", None)
+            if callable(transfer):
+                transfer(state_key, library_name, claimed, persist=persist)
+            else:
+                self._save_manual_removals(library_name, shared - claimed, persist=persist)
         return claimed
 
     def _sync_manual_removals(
@@ -916,6 +940,13 @@ class Deleterr:
         # as removed, and before deletion so a remembered title cannot be tagged
         # again while it still matches.
         # A failed Plex lookup must not expire a keep: the title may still match.
+        # An incomplete collection scan also yields no candidates, which is not
+        # proof that a kept title stopped matching.
+        incomplete_scan = (
+            bool(library.get("keep_collections_together"))
+            and getattr(getattr(self, "media_cleaner", None), "_collection_membership", None)
+            is COLLECTIONS_UNAVAILABLE
+        )
         legacy_removed_candidates = {
             key for key in legacy_claimable
             if key in {str(plex_key) for plex_key in candidate_by_plex_key}
@@ -926,7 +957,7 @@ class Deleterr:
             tagged_dates,
             own_death_row,
             persist=persist_state,
-            candidate_keys=None if unresolved_lookup else set(candidate_by_plex_key),
+            candidate_keys=None if unresolved_lookup or incomplete_scan else set(candidate_by_plex_key),
             extra_tagged_keys=legacy_removed_candidates,
         )
         # A removal detected from the old library-name timer bucket has to move
@@ -956,11 +987,21 @@ class Deleterr:
                 if isinstance(shared, set):
                     removed_keys |= {str(key) for key in shared}
 
+        sibling_removed = self._sibling_manual_removals(library, state_key)
         kept_groups = set()
-        if library.get("keep_collections_together") and removed_keys:
-            for plex_key, media_item in candidate_by_plex_key.items():
-                if str(plex_key) in removed_keys and media_item.get(COLLECTION_GROUP_KEY):
-                    kept_groups.add(media_item.get(COLLECTION_GROUP_KEY))
+        if library.get("keep_collections_together"):
+            protected_keys = set(removed_keys) | sibling_removed
+            if protected_keys:
+                for plex_key, media_item in candidate_by_plex_key.items():
+                    if str(plex_key) in protected_keys and media_item.get(COLLECTION_GROUP_KEY):
+                        kept_groups.add(media_item.get(COLLECTION_GROUP_KEY))
+            # A failed lookup can hide the kept movie. Hold any group that still
+            # has an unresolved candidate while a keep is outstanding.
+            if unresolved_lookup and protected_keys:
+                resolved_ids = {id(media) for media in candidate_by_plex_key.values()}
+                for media_item in all_deletion_candidates:
+                    if id(media_item) not in resolved_ids and media_item.get(COLLECTION_GROUP_KEY):
+                        kept_groups.add(media_item.get(COLLECTION_GROUP_KEY))
 
         all_deletion_candidates = self._skip_manually_removed_candidates(
             all_deletion_candidates, candidate_by_plex_key, removed_keys
@@ -974,7 +1015,6 @@ class Deleterr:
                     blocked_group_members.append((plex_key, media_item))
                     del candidate_by_plex_key[plex_key]
 
-        sibling_removed = self._sibling_manual_removals(library, state_key)
         sibling_removed_ids = set()
         if sibling_removed:
             for plex_key in list(candidate_by_plex_key):
