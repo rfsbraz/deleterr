@@ -6,7 +6,7 @@ with real Sonarr containers for status, tags, quality profiles, paths, and monit
 """
 
 import pytest
-from pyarr.sonarr import SonarrAPI
+from pyarr import Sonarr
 
 from app.modules.sonarr import DSonarr
 from tests.integration.conftest import SONARR_URL
@@ -19,7 +19,7 @@ class TestSonarrStatusExclusions:
     """Test Sonarr status-based exclusions with real Sonarr instance."""
 
     def test_series_has_status_field(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that series have a status field from Sonarr API."""
         # Add a test series - using unique TVDB ID to avoid conflicts with seed data
@@ -34,19 +34,19 @@ class TestSonarrStatusExclusions:
 
         try:
             # Get the series and verify status field exists
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             assert "status" in series
             # Valid status values: continuing, ended, upcoming, deleted
             assert series["status"] in ["continuing", "ended", "upcoming", "deleted"]
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
     def test_ended_series_status(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that ended series are correctly identified."""
         # Mad Men ended in 2015 - using different TVDB ID from seed data
@@ -60,12 +60,12 @@ class TestSonarrStatusExclusions:
         series_id = result["id"]
 
         try:
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             assert series["status"] == "ended"
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -88,7 +88,7 @@ class TestSonarrTagExclusions:
         assert "test-keep-tag" in tag_labels
 
     def test_add_tag_to_series(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that we can add a tag to a series."""
         # Create a tag
@@ -117,12 +117,12 @@ class TestSonarrTagExclusions:
         finally:
             # Cleanup
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
     def test_series_without_matching_tag(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that series without matching tag is not flagged as having it."""
         # Create a tag but don't assign it
@@ -141,13 +141,13 @@ class TestSonarrTagExclusions:
         try:
             # Verify the series doesn't have the tag
             dsonarr = DSonarr("TestSonarr", SONARR_URL, sonarr_seeder.api_key)
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             has_tag = dsonarr.check_series_has_tags(series, ["never-delete"])
             assert has_tag is False
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -166,7 +166,7 @@ class TestSonarrQualityProfileExclusions:
         assert "name" in profiles[0]
 
     def test_series_has_quality_profile(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test quality profile detection on series."""
         # Add a test series
@@ -181,7 +181,7 @@ class TestSonarrQualityProfileExclusions:
 
         try:
             # Get the series and its quality profile
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             quality_profile_id = series["qualityProfileId"]
 
             # Get profile name
@@ -207,7 +207,7 @@ class TestSonarrQualityProfileExclusions:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -216,7 +216,7 @@ class TestSonarrMonitoredStatusExclusions:
     """Test Sonarr monitored status-based exclusions."""
 
     def test_series_monitored_status(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that we can detect and update monitored status."""
         # Add a test series (by default, seeder sets monitored=False)
@@ -232,19 +232,19 @@ class TestSonarrMonitoredStatusExclusions:
 
         try:
             # Verify initial monitored status is False
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             assert series["monitored"] is False
 
             # Update monitored status to True - fetch fresh data to avoid stale state
             updated = sonarr_seeder.update_series_monitored(series_id, True)
 
             # Verify the change by fetching fresh data (Sonarr PUT response may not reflect change)
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             assert series["monitored"] is True
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -253,7 +253,7 @@ class TestSonarrPathExclusions:
     """Test Sonarr path-based exclusions."""
 
     def test_series_path_detection(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test that series paths are correctly detected."""
         # Add a test series
@@ -269,7 +269,7 @@ class TestSonarrPathExclusions:
 
         try:
             # Get the series and verify path
-            series = sonarr_client.get_series(series_id)
+            series = sonarr_client.series.get(series_id)
             assert "path" in series
             assert series["path"].startswith("/tv")
 
@@ -286,7 +286,7 @@ class TestSonarrPathExclusions:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -331,7 +331,7 @@ class TestDSonarrIntegration:
         assert profiles1 == profiles2
 
     def test_dsonarr_get_series(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test DSonarr can get series from Sonarr."""
         # Add a test series
@@ -355,7 +355,7 @@ class TestDSonarrIntegration:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass
 
@@ -364,7 +364,7 @@ class TestSonarrCombinedExclusions:
     """Test multiple Sonarr exclusion criteria together."""
 
     def test_series_with_multiple_exclusion_criteria(
-        self, docker_services, sonarr_seeder, sonarr_client: SonarrAPI
+        self, docker_services, sonarr_seeder, sonarr_client: Sonarr
     ):
         """Test a series that matches multiple exclusion criteria."""
         # Create tags
@@ -418,6 +418,6 @@ class TestSonarrCombinedExclusions:
 
         finally:
             try:
-                sonarr_client.del_series(series_id, delete_files=True)
+                sonarr_client.series.delete(series_id, delete_files=True)
             except Exception:
                 pass

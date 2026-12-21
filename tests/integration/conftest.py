@@ -17,9 +17,9 @@ import requests
 from pathlib import Path
 from typing import Generator
 
-from pyarr.radarr import RadarrAPI
-from pyarr.sonarr import SonarrAPI
+from pyarr import Radarr, Sonarr
 
+from app.modules.arr_client import connect_radarr, connect_sonarr
 from app.modules.radarr import DRadarr
 from app.modules.sonarr import DSonarr
 
@@ -328,15 +328,15 @@ def tautulli_api_key(docker_services) -> str:
 
 
 @pytest.fixture(scope="session")
-def radarr_client(radarr_api_key) -> RadarrAPI:
+def radarr_client(radarr_api_key) -> Radarr:
     """Provides a configured Radarr API client."""
-    return RadarrAPI(RADARR_URL, radarr_api_key)
+    return connect_radarr(RADARR_URL, radarr_api_key)
 
 
 @pytest.fixture(scope="session")
-def sonarr_client(sonarr_api_key) -> SonarrAPI:
+def sonarr_client(sonarr_api_key) -> Sonarr:
     """Provides a configured Sonarr API client."""
-    return SonarrAPI(SONARR_URL, sonarr_api_key)
+    return connect_sonarr(SONARR_URL, sonarr_api_key)
 
 
 @pytest.fixture(scope="session")
@@ -458,7 +458,7 @@ def tautulli_seeder(tautulli_api_key) -> TautulliSeeder:
 
 
 @pytest.fixture(scope="session")
-def seeded_radarr(radarr_seeder, radarr_client) -> Generator[RadarrAPI, None, None]:
+def seeded_radarr(radarr_seeder, radarr_client) -> Generator[Radarr, None, None]:
     """
     Provides a Radarr instance with seeded test data.
     Cleans up data after tests.
@@ -489,14 +489,14 @@ def seeded_radarr(radarr_seeder, radarr_client) -> Generator[RadarrAPI, None, No
     # Cleanup: delete all seeded movies
     for movie in seeded_movies:
         try:
-            radarr_client.del_movie(movie["id"], delete_files=True)
+            radarr_client.movie.delete(movie["id"], delete_files=True)
         except Exception:
             # Best-effort cleanup; don't fail tests on cleanup errors
             pass
 
 
 @pytest.fixture(scope="session")
-def seeded_sonarr(sonarr_seeder, sonarr_client) -> Generator[SonarrAPI, None, None]:
+def seeded_sonarr(sonarr_seeder, sonarr_client) -> Generator[Sonarr, None, None]:
     """
     Provides a Sonarr instance with seeded test data.
     Cleans up data after tests.
@@ -527,7 +527,7 @@ def seeded_sonarr(sonarr_seeder, sonarr_client) -> Generator[SonarrAPI, None, No
     # Cleanup: delete all seeded series
     for series in seeded_series:
         try:
-            sonarr_client.del_series(series["id"], delete_files=True)
+            sonarr_client.series.delete(series["id"], delete_files=True)
         except Exception:
             # Best-effort cleanup; don't fail tests on cleanup errors
             pass

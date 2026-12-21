@@ -532,7 +532,7 @@ def test_process_shows_does_not_count_skipped_show(standard_config):
         10,
     )
 
-    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True, add_exclusion=False)
     assert saved_space == deleted["statistics"]["sizeOnDisk"]
     assert [item["title"] for item in deleted_items] == ["Show B"]
     assert preview_candidates == []
@@ -578,7 +578,7 @@ def test_process_shows_skipped_show_still_observes_action_delay(mock_sleep, stan
         10,
     )
 
-    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True, add_exclusion=False)
     assert saved_space == deleted["statistics"]["sizeOnDisk"]
     assert [item["title"] for item in deleted_items] == ["Show B"]
     assert preview_candidates == []
@@ -1299,7 +1299,7 @@ def test_delete_series_resource_not_found(standard_config):
         [episode["id"] for episode in episodes], False
     )
     assert mock_sonarr.del_episode_file.call_count == 2
-    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True)
+    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True, add_exclusion=False)
     assert result is True
 
 
@@ -1325,7 +1325,7 @@ def test_delete_series_no_errors(standard_config):
         [episode["id"] for episode in episodes], False
     )
     assert mock_sonarr.del_episode_file.call_count == 2
-    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True)
+    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True, add_exclusion=False)
     assert result is True
 
 
@@ -1346,7 +1346,9 @@ def test_delete_show_if_allowed_skips_seerr_update_when_deletion_skipped(standar
         result = media_cleaner_instance.delete_show_if_allowed(library, mock_sonarr, sonarr_show)
 
     # Assert
-    mock_delete_series.assert_called_once_with(mock_sonarr, sonarr_show, keep_entry=False)
+    mock_delete_series.assert_called_once_with(
+        mock_sonarr, sonarr_show, keep_entry=False, add_exclusion=False
+    )
     mock_update_seerr.assert_not_called()
     assert result is False
 

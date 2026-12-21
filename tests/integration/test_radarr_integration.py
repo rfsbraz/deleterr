@@ -7,7 +7,7 @@ name typos that unit tests with MagicMock won't detect.
 """
 
 import pytest
-from pyarr.radarr import RadarrAPI
+from pyarr import Radarr
 
 from app.modules.radarr import DRadarr
 

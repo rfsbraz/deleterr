@@ -1,0 +1,39 @@
+# Config that adds deleted series to Sonarr's import list exclusions.
+# Existing libraries that omit the setting keep deleting without an exclusion.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    add_list_exclusion_on_delete: true
+    last_watched_threshold: 90
+    added_at_threshold: 180
+    max_actions_per_run: 10
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "delete"
+    add_list_exclusion_on_delete: true
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    max_actions_per_run: 5

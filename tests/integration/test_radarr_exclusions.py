@@ -6,7 +6,7 @@ with real Radarr containers for tags, quality profiles, paths, and monitored sta
 """
 
 import pytest
-from pyarr.radarr import RadarrAPI
+from pyarr import Radarr
 
 from app.modules.radarr import DRadarr
 from tests.integration.conftest import RADARR_URL
@@ -33,7 +33,7 @@ class TestRadarrTagExclusions:
         assert "test-keep-tag" in tag_labels
 
     def test_add_tag_to_movie(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that we can add a tag to a movie."""
         # Create a tag
@@ -62,12 +62,12 @@ class TestRadarrTagExclusions:
         finally:
             # Cleanup
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
     def test_movie_without_matching_tag(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that movie without matching tag is not flagged as having it."""
         # Create a tag but don't assign it
@@ -86,13 +86,13 @@ class TestRadarrTagExclusions:
         try:
             # Verify the movie doesn't have the tag
             dradarr = DRadarr("TestRadarr", RADARR_URL, radarr_seeder.api_key)
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
             has_tag = dradarr.check_movie_has_tags(movie, ["never-delete"])
             assert has_tag is False
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -111,7 +111,7 @@ class TestRadarrQualityProfileExclusions:
         assert "name" in profiles[0]
 
     def test_movie_has_quality_profile(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test quality profile detection on movies."""
         # Add a test movie
@@ -126,7 +126,7 @@ class TestRadarrQualityProfileExclusions:
 
         try:
             # Get the movie and its quality profile
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
             quality_profile_id = movie["qualityProfileId"]
 
             # Get profile name
@@ -152,7 +152,7 @@ class TestRadarrQualityProfileExclusions:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -161,7 +161,7 @@ class TestRadarrMonitoredStatusExclusions:
     """Test Radarr monitored status-based exclusions."""
 
     def test_movie_monitored_status(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that we can detect and update monitored status."""
         # Add a test movie (by default, seeder sets monitored=False)
@@ -176,7 +176,7 @@ class TestRadarrMonitoredStatusExclusions:
 
         try:
             # Verify initial monitored status is False
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
             assert movie["monitored"] is False
 
             # Update monitored status to True
@@ -184,12 +184,12 @@ class TestRadarrMonitoredStatusExclusions:
             assert updated["monitored"] is True
 
             # Verify the change persists
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
             assert movie["monitored"] is True
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -198,7 +198,7 @@ class TestRadarrPathExclusions:
     """Test Radarr path-based exclusions."""
 
     def test_movie_path_detection(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test that movie paths are correctly detected."""
         # Add a test movie
@@ -214,7 +214,7 @@ class TestRadarrPathExclusions:
 
         try:
             # Get the movie and verify path
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
             assert "path" in movie
             assert movie["path"].startswith("/movies")
 
@@ -231,7 +231,7 @@ class TestRadarrPathExclusions:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -276,7 +276,7 @@ class TestDRadarrIntegration:
         assert profiles1 == profiles2
 
     def test_dradarr_get_movies(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test DRadarr can get movies from Radarr."""
         # Add a test movie
@@ -300,7 +300,7 @@ class TestDRadarrIntegration:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass
 
@@ -309,7 +309,7 @@ class TestRadarrCombinedExclusions:
     """Test multiple Radarr exclusion criteria together."""
 
     def test_movie_with_multiple_exclusion_criteria(
-        self, docker_services, radarr_seeder, radarr_client: RadarrAPI
+        self, docker_services, radarr_seeder, radarr_client: Radarr
     ):
         """Test a movie that matches multiple exclusion criteria."""
         # Create tags
@@ -335,7 +335,7 @@ class TestRadarrCombinedExclusions:
             radarr_seeder.update_movie_monitored(movie_id, True)
 
             # Get updated movie
-            movie = radarr_client.get_movie(movie_id)
+            movie = radarr_client.movie.get(movie_id)
 
             # Verify all criteria
             dradarr = DRadarr("TestRadarr", RADARR_URL, radarr_seeder.api_key)
@@ -353,6 +353,6 @@ class TestRadarrCombinedExclusions:
 
         finally:
             try:
-                radarr_client.del_movie(movie_id, delete_files=True)
+                radarr_client.movie.delete(movie_id, delete_files=True)
             except Exception:
                 pass

@@ -495,7 +495,10 @@ class OnDemandCleaner:
                     self.media_cleaner.delete_movie_if_allowed(library, instance, item)
                 else:
                     if not self.media_cleaner.delete_series(
-                        instance, item, keep_entry=keeps_arr_entry(library)
+                        instance,
+                        item,
+                        keep_entry=keeps_arr_entry(library),
+                        add_exclusion=library.get("add_list_exclusion_on_delete", False),
                     ):
                         # e.g. an episode file is in use - skip and don't count it.
                         logger.warning(

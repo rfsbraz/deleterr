@@ -124,7 +124,7 @@ def test_fixture_reaches_mocked_deletion_when_all_safety_inputs_are_available(sa
         client.del_movie.assert_called_once_with(42, delete_files=True, add_exclusion=False)
     else:
         client.del_episode_file.assert_called_once_with(61)
-        client.del_series.assert_called_once_with(42, delete_files=True)
+        client.del_series.assert_called_once_with(42, delete_files=True, add_exclusion=False)
     assert run.libraries_processed == 1
     assert run.libraries_failed == 0
 

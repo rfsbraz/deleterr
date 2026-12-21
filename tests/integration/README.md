@@ -194,7 +194,7 @@ The `configs/` directory contains sample YAML configuration files for testing va
 | File | Purpose |
 |------|---------|
 | `multi_instance.yaml` | Multiple Radarr/Sonarr instances (regular + 4K) |
-| `add_list_exclusion.yaml` | Add deleted items to Radarr exclusion list |
+| `add_list_exclusion.yaml` | Add deleted items to Radarr or Sonarr exclusion list |
 
 ## Plex Server
 
