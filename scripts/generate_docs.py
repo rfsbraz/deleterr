@@ -43,6 +43,7 @@ from app.schema import (
     RadarrExclusions,
     SonarrExclusions,
     SeerrExclusions,
+    QualityRules,
     Inclusions,
     RadarrInclusions,
     SonarrInclusions,
@@ -727,6 +728,10 @@ Configuration for each Plex library to manage.
 
 {sort_table}
 
+### Quality Limit
+
+{quality_limit_table}
+
 ### Leaving Soon
 
 Mark media scheduled for deletion with a Plex collection and/or labels.
@@ -954,6 +959,32 @@ exclude:
     update_status: true
 ```
 
+### Quality Exclusions
+
+Protect titles by the file quality Radarr and Sonarr already keep. A file matches when it satisfies every field that is set.
+For a TV show, a match on any episode file keeps the whole show. See [Quality Rules](features/quality.md).
+
+{quality_exclusions_table}
+
+```yaml
+exclude:
+  quality:
+    min_bitrate: 40000  # Keep high-bitrate files such as remuxes
+```
+
+---
+
+## Quality Limit
+
+Optional. Only delete titles whose files match these rules. For a TV show, every episode file must match. See [Quality Rules](features/quality.md).
+
+{quality_limit_table}
+
+```yaml
+quality:
+  resolutions: ["2160p"]  # Only 4K copies can be deleted
+```
+
 ---
 
 ## Force Delete
@@ -1095,7 +1126,7 @@ libraries:
                       "last_watched_threshold", "added_at_threshold", "apply_last_watch_threshold_to_collections",
                       "keep_collections_together", "allow_empty_watch_history",
                       "add_list_exclusion_on_delete", "max_actions_per_run", "preview_next", "disk_size_threshold", "sort",
-                      "leaving_soon"]
+                      "quality", "leaving_soon"]
     library_lines = ["| Property | Type | Required | Default | Description |"]
     library_lines.append("|----------|------|----------|---------|-------------|")
     for name in library_fields:
@@ -1107,6 +1138,8 @@ libraries:
         if "SortConfig" in type_str:
             type_str = "object"
         if "LeavingSoonConfig" in type_str:
+            type_str = "object"
+        if "QualityRules" in type_str:
             type_str = "object"
         required = is_required(field_info)
         default = get_default_str(field_info)
@@ -1187,6 +1220,8 @@ libraries:
         radarr_exclusions_table=generate_table(RadarrExclusions, "radarr."),
         sonarr_exclusions_table=generate_table(SonarrExclusions, "sonarr."),
         seerr_exclusions_table=generate_table(SeerrExclusions, "seerr."),
+        quality_exclusions_table=generate_table(QualityRules, "exclude.quality."),
+        quality_limit_table=generate_table(QualityRules, "quality."),
     )
 
     output_path.write_text(doc, encoding="utf-8")

@@ -71,6 +71,10 @@ class DSonarr:
     def get_episode(self, series_id, series=False):
         return self.instance.get_episode(series_id, series=series)
 
+    def get_episode_files(self, series_id):
+        """Episode files for a series, including mediaInfo Radarr-style quality fields."""
+        return self.instance.get_episode_file(series_id, series=True)
+
     def upd_episode_monitor(self, episode_ids, monitored):
         return self.instance.upd_episode_monitor(episode_ids, monitored)
 

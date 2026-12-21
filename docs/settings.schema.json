@@ -367,6 +367,18 @@
           ],
           "default": null,
           "description": "Seerr/Overseerr request-based exclusions"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualityRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Protect titles whose files match these resolution, video codec and bitrate rules. Read from the file info Radarr and Sonarr already keep. For a TV show, a match on any episode file keeps the whole show"
         }
       },
       "title": "Exclusions",
@@ -914,6 +926,18 @@
           "default": null,
           "description": "Sorting configuration for deletion order"
         },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualityRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only delete titles whose files match these resolution, video codec and bitrate rules. Read from the file info Radarr and Sonarr already keep. For a TV show, every episode file must match"
+        },
         "exclude": {
           "$ref": "#/$defs/Exclusions",
           "description": "Exclusion rules to protect media"
@@ -1160,6 +1184,69 @@
         }
       },
       "title": "ProtectUnwatchedRequesters",
+      "type": "object"
+    },
+    "QualityRules": {
+      "description": "Match files by resolution, video codec and bitrate from Radarr or Sonarr file info.",
+      "properties": {
+        "resolutions": {
+          "default": [],
+          "description": "Resolutions to match, such as 4320p, 2160p, 1080p, 8k, 4k or 1920x1080. A file matches if its resolution is in this list",
+          "example": [
+            "2160p",
+            "1080p"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Resolutions",
+          "type": "array"
+        },
+        "video_codecs": {
+          "default": [],
+          "description": "Video codecs to match, such as hevc, h265, x265, h264, x264 or av1. Names that mean the same codec are treated as equal",
+          "example": [
+            "hevc",
+            "av1"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Video Codecs",
+          "type": "array"
+        },
+        "min_bitrate": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Match files whose video bitrate is at least this many kbps. Remuxes usually sit well above a typical encode",
+          "example": 40000,
+          "title": "Min Bitrate"
+        },
+        "max_bitrate": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Match files whose video bitrate is at most this many kbps",
+          "example": 15000,
+          "title": "Max Bitrate"
+        }
+      },
+      "title": "QualityRules",
       "type": "object"
     },
     "RadarrExclusions": {

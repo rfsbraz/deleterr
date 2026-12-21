@@ -60,9 +60,15 @@ Alert your users via Email, Discord, Slack, or Telegram about content that's exp
 
 ### Smart Exclusions
 
-Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, IMDb lists, and more.
+Protect content by genre, actor, Plex labels, streaming availability (JustWatch), Trakt lists, MDBList lists, IMDb lists, file quality, and more.
 
 [Learn more about Exclusions](features/exclusions.md)
+
+### Quality Rules
+
+Match titles by the resolution, video codec and bitrate Radarr and Sonarr already keep. Use the same fields to protect a title or to limit what can be deleted.
+
+[Learn more about Quality Rules](features/quality.md)
 
 ### Keep Collections Together
 
