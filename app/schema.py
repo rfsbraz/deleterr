@@ -449,6 +449,43 @@ class SeerrExclusions(BaseModel):
     )
 
 
+class QualityRules(BaseModel):
+    """Match files by resolution, video codec and bitrate from Radarr or Sonarr file info."""
+
+    resolutions: list[str] = Field(
+        default_factory=list,
+        description="Resolutions to match, such as 4320p, 2160p, 1080p, 8k, 4k or 1920x1080. A file matches if its resolution is in this list",
+        json_schema_extra={"example": ["2160p", "1080p"]},
+    )
+    video_codecs: list[str] = Field(
+        default_factory=list,
+        description="Video codecs to match, such as hevc, h265, x265, h264, x264 or av1. Names that mean the same codec are treated as equal",
+        json_schema_extra={"example": ["hevc", "av1"]},
+    )
+    min_bitrate: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Match files whose video bitrate is at least this many kbps. Remuxes usually sit well above a typical encode",
+        json_schema_extra={"example": 40000},
+    )
+    max_bitrate: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Match files whose video bitrate is at most this many kbps",
+        json_schema_extra={"example": 15000},
+    )
+
+    @model_validator(mode="after")
+    def min_bitrate_not_above_max(self):
+        if (
+            self.min_bitrate is not None
+            and self.max_bitrate is not None
+            and self.min_bitrate > self.max_bitrate
+        ):
+            raise ValueError("min_bitrate cannot be greater than max_bitrate")
+        return self
+
+
 class RadarrExclusions(BaseModel):
     """Radarr-specific exclusions. Only applies to movie libraries."""
 
@@ -582,6 +619,11 @@ class Exclusions(BaseModel):
     seerr: Optional[SeerrExclusions] = Field(
         default=None,
         description="Seerr/Overseerr request-based exclusions",
+    )
+    quality: Optional[QualityRules] = Field(
+        default=None,
+        description="Protect titles whose files match these resolution, video codec and bitrate rules. "
+                    "Read from the file info Radarr and Sonarr already keep. For a TV show, a match on any episode file keeps the whole show",
     )
 
 
@@ -744,6 +786,11 @@ class LibraryConfig(BaseModel):
     sort: Optional[SortConfig] = Field(
         default=None,
         description="Sorting configuration for deletion order",
+    )
+    quality: Optional[QualityRules] = Field(
+        default=None,
+        description="Only delete titles whose files match these resolution, video codec and bitrate rules. "
+                    "Read from the file info Radarr and Sonarr already keep. For a TV show, every episode file must match",
     )
     exclude: Optional[Exclusions] = Field(
         default=None,

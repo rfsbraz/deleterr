@@ -20,7 +20,7 @@ Deleterr uses Radarr, Sonarr, and Tautulli or Tracearr to identify and delete me
 
 ## Key Features
 
-- **Smart Exclusions** - Protect content by genre, actor, collection, streaming availability (JustWatch), Trakt lists, and more
+- **Smart Exclusions** - Protect content by genre, actor, collection, streaming availability (JustWatch), Trakt lists, file quality, and more
 - **Keep Collections Together** - Optionally treat a Plex collection (a film franchise) as one unit, deleted only when every movie in it qualifies
 - **Watch-Based Rules** - Delete only unwatched content, or content not watched in X days
 - **Multi-Instance Support** - Manage multiple Radarr/Sonarr instances (regular + 4K libraries)

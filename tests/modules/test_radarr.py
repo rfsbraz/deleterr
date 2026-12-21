@@ -26,6 +26,16 @@ def test_get_tags(dradarr):
     assert tags == [{"id": 1, "label": "Test Tag"}]
     dradarr.instance.get_tag.assert_called_once()
 
+def test_get_movie_file_unwraps_a_list(dradarr):
+    dradarr.instance.get_movie_file.return_value = [{"id": 9, "mediaInfo": {"videoCodec": "x265"}}]
+    assert dradarr.get_movie_file(9)["id"] == 9
+
+
+def test_get_movie_file_returns_an_object(dradarr):
+    dradarr.instance.get_movie_file.return_value = {"id": 9}
+    assert dradarr.get_movie_file(9) == {"id": 9}
+
+
 def test_get_quality_profiles(dradarr):
     dradarr.instance.get_quality_profile.return_value = [{"id": 1, "name": "Test Profile"}]
     profiles = dradarr.get_quality_profiles()

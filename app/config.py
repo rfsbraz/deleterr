@@ -687,6 +687,7 @@ class Config:
             self.validate_radarr_exclusions(library)
             self.validate_sonarr_exclusions(library)
             self.validate_inclusions(library)
+            self.validate_quality_rules(library)
             self.validate_seerr_exclusions(library)
             self.validate_leaving_soon(library)
 
@@ -1013,6 +1014,43 @@ class Config:
         if _list_of_strings(labels):
             self._reject_leaving_soon_labels(library, labels)
         return True
+
+    def validate_quality_rules(self, library):
+        """Validate library quality limits and exclude.quality."""
+        name = library.get("name")
+        exclude = library.get("exclude")
+        exclude_quality = exclude.get("quality") if isinstance(exclude, dict) else None
+        self._validate_quality_block(library.get("quality"), f"quality in library '{name}'")
+        self._validate_quality_block(exclude_quality, f"exclude.quality in library '{name}'")
+        return True
+
+    def _validate_quality_block(self, rules, label):
+        if rules is None:
+            return
+        if not isinstance(rules, dict):
+            self.log_and_exit(f"{label} must be a mapping of rules, or left out")
+
+        for field in ("resolutions", "video_codecs"):
+            value = rules.get(field)
+            if value is not None and not _list_of_strings(value):
+                self.log_and_exit(f"{label}.{field} must be a list of names")
+
+        min_bitrate = rules.get("min_bitrate")
+        max_bitrate = rules.get("max_bitrate")
+        for field, value in (("min_bitrate", min_bitrate), ("max_bitrate", max_bitrate)):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                self.log_and_exit(f"{label}.{field} must be a whole number of kbps, 0 or more")
+
+        if (
+            isinstance(min_bitrate, int)
+            and isinstance(max_bitrate, int)
+            and not isinstance(min_bitrate, bool)
+            and not isinstance(max_bitrate, bool)
+            and min_bitrate > max_bitrate
+        ):
+            self.log_and_exit(f"{label}: min_bitrate cannot be greater than max_bitrate")
 
     def _reject_leaving_soon_labels(self, library, labels):
         """A force-delete label must not be a Leaving Soon label of this Plex library.

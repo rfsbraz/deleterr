@@ -157,7 +157,7 @@ For every library the report has:
 }
 ```
 
-Rules in `kept` and `matched` use config names: `last_watched_threshold`, `added_at_threshold`, `watch_status`, `apply_last_watch_threshold_to_collections`, `keep_collections_together`, and `exclude.<key>` such as `exclude.genres`, `exclude.titles`, `exclude.plex_labels`, `exclude.radarr`, `exclude.trakt` or `exclude.seerr`. A library with no watch or age conditions reports `no_conditions`, which means every title that is not excluded qualifies. A title marked by a [force delete](features/force-delete.md) label or tag reports `include.plex_labels`, `include.radarr.tags` or `include.sonarr.tags` in `matched`, in place of the watch and age conditions.
+Rules in `kept` and `matched` use config names: `last_watched_threshold`, `added_at_threshold`, `watch_status`, `apply_last_watch_threshold_to_collections`, `keep_collections_together`, `quality`, and `exclude.<key>` such as `exclude.genres`, `exclude.titles`, `exclude.plex_labels`, `exclude.radarr`, `exclude.trakt`, `exclude.seerr` or `exclude.quality`. A library with no watch or age conditions reports `no_conditions`, which means every title that is not excluded qualifies. A title marked by a [force delete](features/force-delete.md) label or tag reports `include.plex_labels`, `include.radarr.tags` or `include.sonarr.tags` in `matched`, in place of the watch and age conditions.
 
 !!! note "Titles with several reasons"
     The rules are checked in a fixed order and the first one that keeps a title is the one reported, as in the debug log.
