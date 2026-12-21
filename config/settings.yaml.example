@@ -107,7 +107,7 @@ libraries:
     # move:  # Required when action_mode is "move". root_folder must already exist in Radarr/Sonarr
     #   root_folder: "/data/archive/movies"
     #   last_watched_threshold: 365  # Optional second stage: delete items already in the archive after this many days
-    add_list_exclusion_on_delete: True # Prevents radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
+    add_list_exclusion_on_delete: True # Prevents Radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
     last_watched_threshold: 30  # Time threshold in days. Media not watched in this period will be subject to actions
     watch_status: watched # Watched status of the media
     # apply_last_watch_threshold_to_collections cannot be set while watch_status is set
@@ -179,6 +179,7 @@ libraries:
     max_actions_per_run: 10
     sonarr: Sonarr
     series_type: standard
+    add_list_exclusion_on_delete: True # Prevents Sonarr from importing the deleted series automatically again from a list. Only with action_mode "delete"
     sort: 
       field: seasons # Deleter shows with more seasons first
       order: desc

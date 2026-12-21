@@ -16,7 +16,7 @@ class TestConfigFiles(unittest.TestCase):
     @patch.object(Config, "test_api_connection")
     @patch.object(tautulli.Tautulli, "test_connection")
     @patch("app.modules.tautulli.RawAPI")
-    @patch("app.modules.radarr.RadarrAPI")
+    @patch("app.modules.radarr.connect_radarr")
     @patch("app.modules.plex_watch_provider.PlexServer")
     @patch.object(tracearr.Tracearr, "test_connection")
     def validate(

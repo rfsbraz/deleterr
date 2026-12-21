@@ -1,5 +1,5 @@
 # Add list exclusion on delete configuration
-# Tests: Deleted movies should be added to Radarr's exclusion list
+# Tests: Deleted movies and series should be added to Radarr/Sonarr exclusion lists
 
 dry_run: false
 action_delay: 0
@@ -17,9 +17,21 @@ radarr:
     url: "http://localhost:7878"
     api_key: "test-radarr-key"
 
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "test-sonarr-key"
+
 libraries:
   - name: "Movies"
     radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 30
+    max_actions_per_run: 10
+    add_list_exclusion_on_delete: true  # Add to exclusion list when deleted
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
     action_mode: "delete"
     last_watched_threshold: 30
     max_actions_per_run: 10

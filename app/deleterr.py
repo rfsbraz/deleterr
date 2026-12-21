@@ -870,7 +870,12 @@ class Deleterr:
                             )
                         self.media_cleaner._update_seerr_status(library, media_item, "movie")
                     else:
-                        if not self.media_cleaner.delete_series(media_instance, media_item, keep_entry=keep_entry):
+                        if not self.media_cleaner.delete_series(
+                            media_instance,
+                            media_item,
+                            keep_entry=keep_entry,
+                            add_exclusion=library.get("add_list_exclusion_on_delete", False),
+                        ):
                             # Skipped (for example an episode file is in use).
                             # Stay on death row and retry next run, same as a
                             # raised error. A grouped title holds the rest back.

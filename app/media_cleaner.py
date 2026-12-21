@@ -1065,7 +1065,12 @@ class MediaCleaner:
         if moves_to_archive(library):
             return self.move_series_to_archive(library, sonarr_instance, sonarr_show)
 
-        if not self.delete_series(sonarr_instance, sonarr_show, keep_entry=keeps_arr_entry(library)):
+        if not self.delete_series(
+            sonarr_instance,
+            sonarr_show,
+            keep_entry=keeps_arr_entry(library),
+            add_exclusion=library.get("add_list_exclusion_on_delete", False),
+        ):
             return False
 
         # Update Seerr status after successful deletion
@@ -1348,13 +1353,16 @@ class MediaCleaner:
 
         return disk_size
 
-    def delete_series(self, sonarr, sonarr_show, keep_entry=False) -> bool:
+    def delete_series(self, sonarr, sonarr_show, keep_entry=False, add_exclusion=False) -> bool:
         """
         Delete a series and its episode files from Sonarr.
 
         With keep_entry (action_mode delete_unmonitor) the series is unmonitored
         first and only its episode files are deleted, so the entry stays in Sonarr.
         If unmonitoring fails, nothing is deleted.
+
+        add_exclusion asks Sonarr to add the series to its import list exclusions.
+        It only applies when the series itself is removed.
 
         Returns:
             bool: True if the series was deleted, False if deletion was skipped
@@ -1408,7 +1416,7 @@ class MediaCleaner:
         if keep_entry:
             self.files_deleted.add((sonarr, sonarr_show["id"]))
         else:
-            sonarr.del_series(sonarr_show["id"], delete_files=True)
+            sonarr.del_series(sonarr_show["id"], delete_files=True, add_exclusion=add_exclusion)
         return True
 
     def delete_movie_if_allowed(

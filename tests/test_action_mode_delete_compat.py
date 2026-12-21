@@ -46,7 +46,13 @@ SHOW_WRITES = [
     call.upd_episode_monitor([1, 2, 3], False),
     call.del_episode_file(11),
     call.del_episode_file(11),
-    call.del_series(201, delete_files=True),
+    call.del_series(201, delete_files=True, add_exclusion=False),
+]
+SHOW_WRITES_WITH_EXCLUSION = [
+    call.upd_episode_monitor([1, 2, 3], False),
+    call.del_episode_file(11),
+    call.del_episode_file(11),
+    call.del_series(201, delete_files=True, add_exclusion=True),
 ]
 
 
@@ -127,6 +133,15 @@ class TestNormalRun:
         cleaner.process_show(_show_library(), sonarr, dict(SHOW), 1, 10)
 
         assert _writes(sonarr) == SHOW_WRITES
+
+    def test_show_list_exclusion_is_passed_on(self, cleaner):
+        sonarr = _sonarr()
+
+        cleaner.process_show(
+            _show_library(add_list_exclusion_on_delete=True), sonarr, dict(SHOW), 1, 10
+        )
+
+        assert _writes(sonarr) == SHOW_WRITES_WITH_EXCLUSION
 
     def test_seerr_is_updated_for_movies_and_shows(self, cleaner):
         cleaner.process_movie(_seerr_library(_movie_library()), MagicMock(), dict(MOVIE), 1, 10)
@@ -209,6 +224,15 @@ class TestLeavingSoon:
         assert [s["title"] for s in deleted] == ["Show A"]
         assert _writes(sonarr) == SHOW_WRITES
 
+    def test_show_list_exclusion_is_passed_on(self, deleterr):
+        sonarr = _sonarr()
+
+        _run_death_row(
+            deleterr, _show_library(add_list_exclusion_on_delete=True), sonarr, "show", dict(SHOW)
+        )
+
+        assert _writes(sonarr) == SHOW_WRITES_WITH_EXCLUSION
+
     def test_seerr_is_updated_for_movies_and_shows(self, deleterr, cleaner):
         _run_death_row(deleterr, _seerr_library(_movie_library()), MagicMock(), "movie", dict(MOVIE))
         _run_death_row(deleterr, _seerr_library(_show_library()), _sonarr(), "show", dict(SHOW))
@@ -268,6 +292,13 @@ class TestFreeUp:
         assert freed == 5000
         assert _writes(sonarr) == SHOW_WRITES
 
+    def test_show_list_exclusion_is_passed_on(self, on_demand):
+        sonarr = _sonarr()
+
+        _free_up(on_demand, _show_library(add_list_exclusion_on_delete=True), sonarr, "show", dict(SHOW))
+
+        assert _writes(sonarr) == SHOW_WRITES_WITH_EXCLUSION
+
     def test_seerr_is_updated_for_movies_and_shows(self, on_demand, cleaner):
         _free_up(on_demand, _seerr_library(_movie_library()), MagicMock(), "movie", dict(MOVIE))
         _free_up(on_demand, _seerr_library(_show_library()), _sonarr(), "show", dict(SHOW))
@@ -304,3 +335,4 @@ def _validate(library):
 def test_list_exclusion_is_still_accepted_with_delete(value):
     with patch("app.config.hang_on_error", side_effect=SystemExit(1)):
         _validate(_movie_library(add_list_exclusion_on_delete=value))
+        _validate(_show_library(add_list_exclusion_on_delete=value))

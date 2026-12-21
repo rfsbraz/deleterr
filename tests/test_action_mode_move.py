@@ -130,29 +130,28 @@ def test_radarr_move_uses_the_movie_editor():
 
     radarr.move_movie(101, "/data/archive/movies")
 
-    radarr.instance.upd_movies.assert_called_once_with({
-        "movieIds": [101],
-        "rootFolderPath": "/data/archive/movies",
-        "moveFiles": True,
-    })
+    radarr.instance.http_utils.request.assert_called_once_with(
+        "movie/editor",
+        method="PUT",
+        json_data={
+            "movieIds": [101],
+            "rootFolderPath": "/data/archive/movies",
+            "moveFiles": True,
+        },
+    )
 
 
 def test_sonarr_move_uses_the_series_editor():
     sonarr = DSonarr.__new__(DSonarr)
     sonarr.instance = MagicMock()
-    sonarr.instance.ver_uri = "/v3"
 
     sonarr.move_series(201, "/data/archive/tv")
 
-    sonarr.instance._put.assert_called_once_with(
-        "series/editor",
-        "/v3",
-        data={
-            "seriesIds": [201],
-            "rootFolderPath": "/data/archive/tv",
-            "moveFiles": True,
-        },
-    )
+    sonarr.instance.series.bulk_update.assert_called_once_with({
+        "seriesIds": [201],
+        "rootFolderPath": "/data/archive/tv",
+        "moveFiles": True,
+    })
 
 
 class TestMove:

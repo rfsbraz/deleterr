@@ -25,7 +25,7 @@ libraries:
 
 What every config used before `delete_unmonitor` existed. Radarr removes the movie together with its files. For a show, Deleterr unmonitors the episodes, deletes the episode files and then removes the series from Sonarr.
 
-`add_list_exclusion_on_delete: true` also adds the movie to Radarr's import list exclusions, so a list cannot add it again.
+`add_list_exclusion_on_delete: true` also adds the movie or series to Radarr's or Sonarr's import list exclusions, so a list cannot add it again.
 
 ## delete_unmonitor
 
@@ -43,7 +43,7 @@ If deleting the files fails after that, for example because Sonarr reports a fil
 
 Items that have no files left are skipped. This covers entries an earlier run already cleaned up, even when Plex still lists them.
 
-`add_list_exclusion_on_delete: true` can't be combined with `delete_unmonitor`, and Deleterr refuses to start if you set both. The entry stays in Radarr, so a list has nothing to add again.
+`add_list_exclusion_on_delete: true` can't be combined with `delete_unmonitor`, and Deleterr refuses to start if you set both. The entry stays in Radarr or Sonarr, so a list has nothing to add again.
 
 ### Several rules for the same items
 

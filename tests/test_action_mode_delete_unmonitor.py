@@ -573,8 +573,12 @@ def test_radarr_unmonitors_through_the_movie_editor():
     radarr.del_movie_file(501)
 
     assert radarr.instance.mock_calls == [
-        call.upd_movies({"movieIds": [101], "monitored": False}),
-        call.del_movie_file(501),
+        call.http_utils.request(
+            "movie/editor",
+            method="PUT",
+            json_data={"movieIds": [101], "monitored": False},
+        ),
+        call.movie_file.delete(501),
     ]
 
 
@@ -582,7 +586,7 @@ def test_sonarr_unmonitors_a_fresh_copy_of_the_series_and_its_seasons():
     """Seerr re-monitors requested seasons, and Sonarr only re-monitors episodes when a season's flag changes."""
     sonarr = DSonarr("Sonarr", "http://localhost:8989", "KEY")
     sonarr.instance = MagicMock()
-    sonarr.instance.get_series.return_value = {
+    sonarr.instance.series.get.return_value = {
         "id": 201,
         "title": "Show A",
         "monitored": True,
@@ -592,8 +596,8 @@ def test_sonarr_unmonitors_a_fresh_copy_of_the_series_and_its_seasons():
     sonarr.unmonitor_series(201)
 
     assert sonarr.instance.mock_calls == [
-        call.get_series(201),
-        call.upd_series({
+        call.series.get(201),
+        call.series.update({
             "id": 201,
             "title": "Show A",
             "monitored": False,
@@ -638,9 +642,20 @@ def test_list_exclusion_is_rejected():
     )
 
 
+def test_sonarr_list_exclusion_is_rejected_with_delete_unmonitor():
+    """The series stays in Sonarr, so there is nothing a list could add again."""
+    message = _rejection(_show_library(add_list_exclusion_on_delete=True))
+
+    assert message == (
+        "'add_list_exclusion_on_delete' can only be set when action_mode is 'delete', "
+        "not 'delete_unmonitor', for library 'TV Shows'."
+    )
+
+
 def test_list_exclusion_that_is_off_is_accepted():
     with patch("app.config.hang_on_error", side_effect=SystemExit(1)):
         assert _validate(_movie_library(add_list_exclusion_on_delete=False))
+        assert _validate(_show_library(add_list_exclusion_on_delete=False))
 
 
 def test_unknown_mode_lists_the_valid_ones():

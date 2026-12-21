@@ -768,7 +768,7 @@ class LibraryConfig(BaseModel):
     )
     add_list_exclusion_on_delete: bool = Field(
         default=False,
-        description="Prevent Radarr from re-importing deleted media from lists. Radarr and action_mode `delete` only",
+        description="Prevent Radarr or Sonarr from re-importing deleted media from lists. action_mode `delete` only",
     )
     max_actions_per_run: int = Field(
         default=10,

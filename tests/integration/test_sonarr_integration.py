@@ -7,7 +7,7 @@ name typos that unit tests with MagicMock won't detect.
 """
 
 import pytest
-from pyarr.sonarr import SonarrAPI
+from pyarr import Sonarr
 
 from app.modules.sonarr import DSonarr
 
@@ -58,3 +58,54 @@ class TestDSonarrWrapper:
         profiles = dsonarr_client.get_quality_profiles()
         assert isinstance(profiles, list)
         assert len(profiles) > 0
+
+    def test_dsonarr_del_series_with_exclusion(self, dsonarr_client: DSonarr, sonarr_seeder):
+        """Verify DSonarr.del_series() can add the series to Sonarr's import list exclusions."""
+        import requests
+        import time
+
+        result = sonarr_seeder.add_series({
+            "title": "Test Series For Exclusion",
+            "tvdbId": 81189,  # Breaking Bad
+            "seriesType": "standard",
+        })
+        assert "id" in result, f"Failed to add test series: {result}"
+        series_id = result["id"]
+        tvdb_id = result.get("tvdbId", 81189)
+        headers = {"X-Api-Key": sonarr_seeder.api_key}
+
+        try:
+            dsonarr_client.del_series(series_id, delete_files=True, add_exclusion=True)
+
+            exclusion_tvdb_ids = []
+            for _ in range(5):
+                time.sleep(1)
+                resp = requests.get(
+                    f"{sonarr_seeder.base_url}/api/v3/importlistexclusion",
+                    headers=headers,
+                    timeout=10,
+                )
+                assert resp.status_code == 200
+                exclusion_tvdb_ids = [item.get("tvdbId") for item in resp.json()]
+                if tvdb_id in exclusion_tvdb_ids:
+                    break
+            assert tvdb_id in exclusion_tvdb_ids, (
+                f"Series {tvdb_id} should be in exclusion list, got {exclusion_tvdb_ids}"
+            )
+        finally:
+            try:
+                resp = requests.get(
+                    f"{sonarr_seeder.base_url}/api/v3/importlistexclusion",
+                    headers=headers,
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    for item in resp.json():
+                        if item.get("tvdbId") == tvdb_id:
+                            requests.delete(
+                                f"{sonarr_seeder.base_url}/api/v3/importlistexclusion/{item['id']}",
+                                headers=headers,
+                                timeout=10,
+                            )
+            except Exception:
+                pass

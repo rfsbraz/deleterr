@@ -35,7 +35,7 @@ MOVE_TIMEOUT_SECONDS = 600
 MOVE_POLL_SECONDS = 2
 
 SETTINGS_PER_INSTANCE = {
-    "add_list_exclusion_on_delete": ["radarr"],
+    "add_list_exclusion_on_delete": ["radarr", "sonarr"],
     "keep_collections_together": ["radarr"],
 }
 
