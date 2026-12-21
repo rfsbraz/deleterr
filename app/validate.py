@@ -54,6 +54,7 @@ LIBRARY_RULES = (
     "validate_settings_for_instance",
     "validate_justwatch_exclusions",
     "validate_inclusions",
+    "validate_quality_rules",
     "validate_seerr_exclusions",
     "validate_leaving_soon",
 )
@@ -315,6 +316,19 @@ RULE_FIELDS = {
         ("include.plex_labels", "include.plex_labels"),
         ("mapping of rules", "include"),
         ("", "include.plex_labels"),
+    ],
+    "validate_quality_rules": [
+        ("exclude.quality.min_bitrate", "exclude.quality.min_bitrate"),
+        ("exclude.quality.max_bitrate", "exclude.quality.max_bitrate"),
+        ("exclude.quality.resolutions", "exclude.quality.resolutions"),
+        ("exclude.quality.video_codecs", "exclude.quality.video_codecs"),
+        ("exclude.quality", "exclude.quality"),
+        ("quality.min_bitrate", "quality.min_bitrate"),
+        ("quality.max_bitrate", "quality.max_bitrate"),
+        ("quality.resolutions", "quality.resolutions"),
+        ("quality.video_codecs", "quality.video_codecs"),
+        ("min_bitrate cannot be greater", "quality.min_bitrate"),
+        ("", "quality"),
     ],
     "validate_seerr_exclusions": [
         ("require a global", "exclude.seerr"), ("Invalid Seerr exclusion mode", "exclude.seerr.mode"),

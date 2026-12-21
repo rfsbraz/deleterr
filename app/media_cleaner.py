@@ -11,6 +11,11 @@ from pyarr.exceptions import PyarrResourceNotFound, PyarrServerError
 from app import logger
 from app.constants import ACTION_DELETE_UNMONITOR, COLLECTION_GROUP_KEY
 from app.inclusions import InclusionIndex
+from app.quality import (
+    all_files_match,
+    any_file_matches,
+    library_quality_rules,
+)
 from app.modules.justwatch import JustWatch, JustWatchError
 from app.modules.seerr import Seerr
 from app.modules.watch_provider import create_watch_provider
@@ -458,6 +463,8 @@ class MediaCleaner:
         # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
         # entries still exist, so another rule on the same instance would match them again.
         self.files_deleted = set()
+        # (id(instance), media id) -> file list, or None when the lookup failed.
+        self._quality_files = {}
 
         # Setup connections
         # SSL verification is disabled by default for self-signed certificates
@@ -1882,6 +1889,9 @@ class MediaCleaner:
         if not self.check_exclusions(library, media_data, plex_media_item, radarr_instance, sonarr_instance, plex_library_key=plex_library_key):
             return False
 
+        if not self.check_quality(library, media_data, radarr_instance, sonarr_instance):
+            return False
+
         if not inclusion and not self.check_added_date(media_data, plex_media_item, added_at_threshold):
             return False
 
@@ -2244,7 +2254,101 @@ class MediaCleaner:
                 "rule": "no_conditions",
                 "detail": "the library has no watch or age conditions, so every title that is not excluded qualifies",
             })
+        _, limit_rules = library_quality_rules(library)
+        if limit_rules:
+            conditions.append({
+                "rule": "quality",
+                "value": limit_rules,
+                "detail": "every file matches the library quality rules",
+            })
         self.report.matched(self._report_library, media_data, conditions)
+
+    def check_quality(self, library, media_data, radarr_instance=None, sonarr_instance=None):
+        """Apply exclude.quality and the library quality limit. Missing file info keeps the title."""
+        exclude_rules, limit_rules = library_quality_rules(library)
+        if not exclude_rules and not limit_rules:
+            return True
+
+        files = self._load_quality_files(media_data, radarr_instance, sonarr_instance)
+        title = media_data.get("title")
+        if not files:
+            if exclude_rules:
+                logger.debug(f"{title} kept because file quality could not be read")
+                return self._rejected(
+                    media_data, "exclude.quality", "kept because file quality could not be read"
+                )
+            logger.debug(f"{title} skipped because file quality could not be read")
+            return self._rejected(
+                media_data, "quality", "skipped because file quality could not be read"
+            )
+
+        if exclude_rules:
+            matched = any_file_matches(files, exclude_rules)
+            if matched is None:
+                logger.debug(f"{title} kept because file quality could not be read")
+                return self._rejected(
+                    media_data, "exclude.quality", "kept because file quality could not be read"
+                )
+            if matched:
+                logger.debug(f"{title} has excluded file quality, skipping")
+                return self._rejected(media_data, "exclude.quality")
+
+        if limit_rules:
+            allowed = all_files_match(files, limit_rules)
+            if allowed is None:
+                logger.debug(f"{title} skipped because file quality could not be read")
+                return self._rejected(
+                    media_data, "quality", "skipped because file quality could not be read"
+                )
+            if not allowed:
+                logger.debug(f"{title} does not match the library quality rules, skipping")
+                return self._rejected(
+                    media_data, "quality", "does not match the library quality rules"
+                )
+
+        return True
+
+    def _load_quality_files(self, media_data, radarr_instance, sonarr_instance):
+        """Files for quality matching, or None when they cannot be read."""
+        instance = radarr_instance or sonarr_instance
+        cache_key = (id(instance), media_data.get("id"))
+        if cache_key in self._quality_files:
+            return self._quality_files[cache_key]
+        try:
+            files = (
+                self._radarr_quality_files(media_data, radarr_instance)
+                if radarr_instance is not None
+                else self._sonarr_quality_files(media_data, sonarr_instance)
+            )
+        except Exception as e:
+            logger.warning(
+                f"Could not read file quality for {media_data.get('title')}: {e}"
+            )
+            files = None
+        self._quality_files[cache_key] = files
+        return files
+
+    def _radarr_quality_files(self, media_data, radarr_instance):
+        movie_file = media_data.get("movieFile")
+        if isinstance(movie_file, dict) and (
+            movie_file.get("mediaInfo") or movie_file.get("quality")
+        ):
+            return [movie_file]
+        file_id = movie_file_id(media_data)
+        if not file_id:
+            return []
+        fetched = radarr_instance.get_movie_file(file_id)
+        if isinstance(fetched, list):
+            return [item for item in fetched if isinstance(item, dict)]
+        if isinstance(fetched, dict):
+            return [fetched]
+        return None
+
+    def _sonarr_quality_files(self, media_data, sonarr_instance):
+        files = sonarr_instance.get_episode_files(media_data["id"])
+        if not isinstance(files, list):
+            return None
+        return [item for item in files if isinstance(item, dict)]
 
 
 # Exclusion keys matched against Plex tag lists, which partial items truncate

@@ -61,6 +61,7 @@ nav:
     - Leaving Soon: features/leaving-soon.md
     - Notifications: features/notifications.md
     - Exclusions: features/exclusions.md
+    - Quality Rules: features/quality.md
     - Force Delete: features/force-delete.md
     - Keep Collections Together: features/collections.md
     - Sorting & Prioritization: features/sorting.md

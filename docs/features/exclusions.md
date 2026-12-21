@@ -9,6 +9,7 @@ Exclusions protect media from deletion. If any exclusion rule matches an item, t
 | **Metadata** | `titles`, `genres`, `collections`, `actors`, `directors`, `writers`, `producers`, `studios`, `plex_labels`, `release_years` |
 | **Radarr** | `tags`, `quality_profiles`, `paths`, `monitored` |
 | **Sonarr** | `status`, `tags`, `quality_profiles`, `paths`, `monitored` |
+| **File quality** | `exclude.quality.resolutions`, `exclude.quality.video_codecs`, `exclude.quality.min_bitrate`, `exclude.quality.max_bitrate` |
 | **Integrations** | [`trakt`](../integrations/trakt.md), [`mdblist`](../integrations/mdblist.md), [`imdb`](../integrations/imdb.md), [`justwatch`](../integrations/justwatch.md), [`seerr`](../integrations/overseerr.md), [`plex_watchlist`](../integrations/plex-watchlist.md) |
 
 !!! note "Full Plex metadata"
@@ -152,6 +153,22 @@ exclude:
     paths: ["/data/media/4k"]                 # Substring match against movie path
     monitored: true                           # true = exclude monitored, false = exclude unmonitored
 ```
+
+---
+
+## File Quality Exclusions
+
+Protect titles by the resolution, video codec or bitrate Radarr and Sonarr already store on the file. A TV show is kept if any episode file matches. See [Quality Rules](quality.md).
+
+```yaml
+exclude:
+  quality:
+    resolutions: ["2160p"]
+    video_codecs: ["hevc"]
+    min_bitrate: 40000  # Video bitrate in kbps. Remuxes usually sit above this
+```
+
+To delete only matching files, set `quality` on the library instead of under `exclude`.
 
 ---
 

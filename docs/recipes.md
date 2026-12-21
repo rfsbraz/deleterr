@@ -100,6 +100,23 @@ libraries:
 
 This keeps a title if it is on the token owner's watchlist or on a Plex friend's watchlist that the owner can read. It is off unless you set it. Managed Home users, shared users who are not friends, and private friend watchlists cannot be read. See [Plex Watchlists](integrations/plex-watchlist.md).
 
+### "Only delete 4K copies, and never a remux"
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    last_watched_threshold: 365
+    quality:
+      resolutions: ["2160p"]
+    exclude:
+      quality:
+        min_bitrate: 40000
+```
+
+`quality` limits deletion to files that match. `exclude.quality` keeps matching files. Config bitrate is kbps; Radarr and Sonarr store bits per second, and Deleterr converts that. See [Quality Rules](features/quality.md).
+
 ### "Keep anything released in the last three years, and everything from Studio Ghibli"
 
 ```yaml
@@ -159,6 +176,21 @@ libraries:
       sonarr:
         status: ["continuing", "upcoming"]
 ```
+
+### "Keep a show if any episode is 4K"
+
+```yaml
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: delete
+    last_watched_threshold: 180
+    exclude:
+      quality:
+        resolutions: ["2160p"]
+```
+
+A show is kept when any episode file matches `exclude.quality`. See [Quality Rules](features/quality.md).
 
 ### "Handle anime in its own library"
 
