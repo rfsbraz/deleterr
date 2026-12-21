@@ -534,7 +534,8 @@ class OnDemandCleaner:
                         return None
                     self.media_cleaner._update_seerr_status(library, item, "tv")
                 if moves_to_archive(library):
-                    self.media_cleaner.scan_plex_library(library)
+                    if self.media_cleaner.scan_plex_library(library):
+                        self.media_cleaner.forget_archive_move(library, item.get("id"), media_type)
             except Exception as e:
                 logger.error(f"Failed to delete '{title}': {e}")
                 return None

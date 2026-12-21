@@ -28,7 +28,7 @@ from app.modules.watch_provider import create_watch_provider
 from app.modules.imdb import Imdb
 from app.modules.mdblist import Mdblist
 from app.modules.trakt import Trakt
-from app.utils import parse_size_to_bytes, path_is_under, print_readable_freed_space
+from app.utils import normalize_path, parse_size_to_bytes, path_is_under, print_readable_freed_space
 
 
 def keeps_arr_entry(library):
@@ -1012,12 +1012,12 @@ class MediaCleaner:
         except Exception as error:
             if not deleted_items:
                 raise
-            self._scan_after_moves(library, deleted_items)
+            self._scan_after_moves(library, deleted_items, sonarr_instance)
             raise PartialDeletionError(
                 error, saved_space, deleted_items, moved=moves_to_archive(library)
             ) from error
 
-        self._scan_after_moves(library, deleted_items)
+        self._scan_after_moves(library, deleted_items, sonarr_instance)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -1197,11 +1197,11 @@ class MediaCleaner:
             return
         archive["max_actions_per_run"] = remaining
 
-    def _scan_after_moves(self, library, moved_items):
+    def _scan_after_moves(self, library, moved_items, media_instance=None):
         if moves_to_archive(library) and moved_items and not self.config.settings.get("dry_run", True):
-            self.scan_plex_library(library)
-            media_type = "movie" if library.get("radarr") else "show"
-            self._forget_recorded_archive_moves(library, media_type)
+            if self.scan_plex_library(library) and media_instance is not None:
+                media_type = "movie" if library.get("radarr") else "show"
+                self._forget_recorded_archive_moves(library, media_type, media_instance)
 
     def process_movies(
             self,
@@ -1305,12 +1305,12 @@ class MediaCleaner:
         except Exception as error:
             if not deleted_items:
                 raise
-            self._scan_after_moves(library, deleted_items)
+            self._scan_after_moves(library, deleted_items, radarr_instance)
             raise PartialDeletionError(
                 error, saved_space, deleted_items, moved=moves_to_archive(library)
             ) from error
 
-        self._scan_after_moves(library, deleted_items)
+        self._scan_after_moves(library, deleted_items, radarr_instance)
 
         return saved_space, deleted_items, preview_candidates
 
@@ -1477,8 +1477,8 @@ class MediaCleaner:
             },
         )
 
-    def _forget_recorded_archive_moves(self, library, media_type):
-        """Clear outstanding moves that this run has already confirmed."""
+    def _forget_recorded_archive_moves(self, library, media_type, media_instance):
+        """Clear outstanding moves that this run has already confirmed on this instance."""
         instance_name = library.get("radarr") or library.get("sonarr")
         state = self._state()
         outstanding = state.get_archive_moves()
@@ -1492,8 +1492,12 @@ class MediaCleaner:
                 item_id = int(parts[2])
             except ValueError:
                 continue
-            if any(moved_id == item_id for _instance, moved_id in self.files_moved):
+            if (media_instance, item_id) in self.files_moved:
                 state.forget_archive_move(key)
+
+    def forget_archive_move(self, library, item_id, media_type):
+        """Drop one outstanding move after it has been reported and scanned."""
+        self._state().forget_archive_move(self._archive_move_key(library, item_id, media_type))
 
     def move_movie_to_archive(self, library, radarr_instance, radarr_movie) -> bool:
         """Move a movie to the archive root folder and wait until Radarr finishes."""
@@ -1702,7 +1706,7 @@ class MediaCleaner:
             if not isinstance(payload, dict):
                 continue
             stored_root = payload.get("root_folder")
-            if stored_root and stored_root != root_folder:
+            if stored_root and normalize_path(stored_root) != normalize_path(root_folder):
                 continue
             if not self._outstanding_move_finished(
                 media_instance, item, root_folder, media_type
@@ -1755,16 +1759,21 @@ class MediaCleaner:
         return state == "running" and radarr_move_targets_root(command, item, root_folder)
 
     def scan_plex_library(self, library):
-        """Ask Plex to scan the library so moved files stay playable."""
+        """Ask Plex to scan the library so moved files stay playable.
+
+        Returns True when Plex accepted the scan.
+        """
         try:
             plex_library = self.get_plex_library(library)
             plex_library.update()
             logger.info(f"Triggered a Plex scan of library '{library.get('name')}'")
+            return True
         except Exception as e:
             logger.warning(
                 f"Could not scan Plex library '{library.get('name')}' after moving: {e}. "
                 "Moved items may stay unavailable until the next Plex scan."
             )
+            return False
 
     def _update_seerr_status(self, library, media_data, media_type):
         """

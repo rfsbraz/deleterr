@@ -895,8 +895,10 @@ class Deleterr:
             deleted_items.append(media_item)
 
         if moving and deleted_items and not is_dry_run:
-            self.media_cleaner.scan_plex_library(library)
-            self.media_cleaner._forget_recorded_archive_moves(library, media_type)
+            if self.media_cleaner.scan_plex_library(library):
+                self.media_cleaner._forget_recorded_archive_moves(
+                    library, media_type, media_instance
+                )
 
         # Clean up state for deleted items
         if deleted_items and not is_dry_run:
@@ -1258,12 +1260,12 @@ class Deleterr:
         if moves_to_archive(library) and not recorded_moves:
             moved = list(getattr(self.media_cleaner, "last_moved", []) or [])
             already = {
-                (item.title, item.library_name)
+                (item.instance_name, item.media_type, item.title, item.year, item.library_name)
                 for item in self.run_result.moved_items
             }
             fresh = [
                 item for item in moved
-                if (item.get("title"), library_name) not in already
+                if (instance_name, media_type, item.get("title"), item.get("year"), library_name) not in already
             ]
             moved_space += self._items_size(fresh, media_type)
             for item in fresh:
@@ -1271,12 +1273,12 @@ class Deleterr:
         if moves_to_archive(library):
             deleted = list(getattr(self.media_cleaner, "last_archive_deleted", []) or [])
             already_deleted = {
-                (item.title, item.library_name)
+                (item.instance_name, item.media_type, item.title, item.year, item.library_name)
                 for item in self.run_result.deleted_items
             }
             fresh_deleted = [
                 item for item in deleted
-                if (item.get("title"), library_name) not in already_deleted
+                if (instance_name, media_type, item.get("title"), item.get("year"), library_name) not in already_deleted
             ]
             saved_space += self._items_size(fresh_deleted, media_type)
             for item in fresh_deleted:

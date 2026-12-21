@@ -596,3 +596,32 @@ def test_archive_refresh_failure_keeps_completed_archive_deletions(deleterr):
 
     assert [item.title for item in deleterr.run_result.deleted_items] == ["Movie B"]
     assert deleterr.run_result.deleted_items[0].size_bytes == 2000
+
+
+def test_recovery_keeps_the_same_title_from_another_instance(deleterr):
+    from app.modules.notifications.models import DeletedItem, RunResult
+
+    deleterr.run_result = RunResult()
+    deleterr.run_result.add_moved(DeletedItem(
+        title="Movie A", year=2020, media_type="movie", size_bytes=1000,
+        library_name="Movies", instance_name="Radarr",
+    ))
+    deleterr.media_cleaner.last_moved = [
+        {"title": "Movie A", "year": 2020, "sizeOnDisk": 1000},
+    ]
+    deleterr.media_cleaner.last_archive_deleted = []
+    library = {
+        "name": "Movies",
+        "radarr": "Other",
+        "action_mode": "move",
+        "move": {"root_folder": "/data/archive/movies"},
+    }
+
+    deleterr._record_partial_library_result(
+        library, Timeout("Tagging unavailable"), "Movies", "Other", "movie"
+    )
+
+    assert [(item.instance_name, item.title) for item in deleterr.run_result.moved_items] == [
+        ("Radarr", "Movie A"),
+        ("Other", "Movie A"),
+    ]

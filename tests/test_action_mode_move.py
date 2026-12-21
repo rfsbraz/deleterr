@@ -526,6 +526,88 @@ class TestLeavingSoonAndFreeUp:
         assert cleaner.state_manager.get_archive_moves() == {}
         radarr.move_movie.assert_not_called()
 
+    def test_failed_plex_scan_keeps_the_outstanding_move(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {"root_folder": "/data/archive/movies", "media_type": "movie"},
+        )
+        radarr = MagicMock()
+        radarr.get_movies.return_value = [ARCHIVED_MOVIE]
+        radarr.get_commands.return_value = []
+        plex_library = MagicMock()
+        plex_library.update.side_effect = RuntimeError("Plex unavailable")
+        cleaner.get_plex_library.return_value = plex_library
+        cleaner.process_library_rules = MagicMock(return_value=[])
+
+        space, moved, _preview = cleaner.process_movies(
+            _movie_library(), radarr, plex_library, {}, {}, 10,
+        )
+
+        assert [item["title"] for item in moved] == ["Movie A"]
+        assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
+
+    def test_finished_move_matches_a_normalized_archive_root(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {"root_folder": "/data/archive/movies/", "media_type": "movie"},
+        )
+        radarr = MagicMock()
+        radarr.get_commands.return_value = []
+        space, moved = cleaner._reconcile_pending_moves(
+            _movie_library(), radarr, [ARCHIVED_MOVIE], "movie"
+        )
+
+        assert [item["title"] for item in moved] == ["Movie A"]
+        assert space == 1000
+
+    def test_scan_clears_only_this_instance_outstanding_move(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {"root_folder": "/data/archive/movies", "media_type": "movie"},
+        )
+        cleaner.state_manager.remember_archive_move(
+            "Other:movie:101",
+            {"root_folder": "/data/archive/movies", "media_type": "movie"},
+        )
+        radarr = MagicMock()
+        radarr.get_movies.return_value = [ARCHIVED_MOVIE]
+        radarr.get_commands.return_value = []
+        plex_library = MagicMock()
+        cleaner.get_plex_library.return_value = plex_library
+        cleaner.process_library_rules = MagicMock(return_value=[])
+
+        cleaner.process_movies(
+            _movie_library(), radarr, plex_library, {}, {}, 10,
+        )
+
+        assert set(cleaner.state_manager.get_archive_moves()) == {"Other:movie:101"}
+
+    def test_free_up_clears_the_outstanding_move_after_a_scan(self, cleaner, config, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        with patch("app.on_demand.PlexMediaServer", return_value=MagicMock()), \
+             patch("app.on_demand.MediaCleaner", return_value=cleaner), \
+             patch("app.on_demand.NotificationManager", return_value=MagicMock()):
+            on_demand = OnDemandCleaner(config)
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        entry = {"library": _movie_library(), "instance": radarr, "media_type": "movie", "queue": []}
+
+        freed = on_demand._delete(entry, dict(MOVIE))
+
+        assert freed == 1000
+        assert cleaner.state_manager.get_archive_moves() == {}
+
 
 class TestConfigAndReport:
     def test_missing_root_folder_is_a_startup_error(self):
