@@ -528,7 +528,22 @@ class Deleterr:
                 duration to elapse, or when the Plex library or death-row read failed
                 (signals caller to skip collection/state updates).
         """
-        from app.media_cleaner import library_meets_disk_space_threshold
+        from app.media_cleaner import library_meets_disk_space_threshold, moves_to_archive
+
+        recovered_space, recovered_items = 0, []
+        if moves_to_archive(library) and not self.config.settings.get("dry_run", True):
+            recovered_space, recovered_items = self.media_cleaner.recover_outstanding_archive_moves(
+                library, media_instance, media_type, all_data
+            )
+
+        def with_recovered(space, deleted, preview, saved, prior, foreign):
+            if not recovered_items:
+                return space, deleted, preview, saved, prior, foreign
+            recovered_ids = {item.get("id") for item in recovered_items}
+            deleted = list(recovered_items) + [
+                item for item in deleted if item.get("id") not in recovered_ids
+            ]
+            return space + recovered_space, deleted, preview, saved, prior, foreign
 
         if not library_meets_disk_space_threshold(library, media_instance):
             self.media_cleaner._note_disk_threshold(library)
@@ -540,7 +555,7 @@ class Deleterr:
                     "death row will be cleared (no deletions needed)",
                     library_name,
                 )
-            return 0, [], [], [], [], []
+            return with_recovered(0, [], [], [], [], [])
 
         library_name = library.get("name", "Unknown")
 
@@ -563,7 +578,7 @@ class Deleterr:
                 raise  # a report must not show an unreadable library as an empty scan
             # preview=None skips the collection rewrite. An empty preview would
             # clear a waiting batch if Plex recovers before the update.
-            return 0, [], None, [], [], []
+            return with_recovered(0, [], None, [], [], [])
 
         # Get death row items (items tagged on previous run)
         all_death_row_plex_items = self._get_death_row_items(library, plex_library)
@@ -577,7 +592,7 @@ class Deleterr:
                 "death-row read failed; waiting items and timers are left unchanged",
                 library_name,
             )
-            return 0, [], None, [], all_death_row_plex_items, []
+            return with_recovered(0, [], None, [], all_death_row_plex_items, [])
 
         leaving_soon_config = library.get("leaving_soon", {})
         duration_str = leaving_soon_config.get("duration") if leaving_soon_config else None
@@ -675,7 +690,7 @@ class Deleterr:
                 len(own_death_row),
                 library_name,
             )
-            return 0, [], None, [], all_death_row_plex_items, foreign_from_collection
+            return with_recovered(0, [], None, [], all_death_row_plex_items, foreign_from_collection)
 
         death_row_keys = {item.ratingKey for item in death_row_plex_items}
 
@@ -902,7 +917,7 @@ class Deleterr:
         if moving and deleted_items and not is_dry_run:
             if self.media_cleaner.scan_plex_library(library):
                 self.media_cleaner._forget_recorded_archive_moves(
-                    library, media_type, media_instance
+                    library, media_type, media_instance, deleted_items
                 )
 
         # Clean up state for deleted items
@@ -1062,7 +1077,10 @@ class Deleterr:
             len(new_candidates),
         )
 
-        return saved_space, deleted_items, preview_candidates, saved_plex_items, all_death_row_plex_items, foreign_plex_items
+        return with_recovered(
+            saved_space, deleted_items, preview_candidates, saved_plex_items,
+            all_death_row_plex_items, foreign_plex_items,
+        )
 
     def _get_deletion_candidates(self, library, media_instance, plex_library, media_type, all_data=None, limit=None):
         """

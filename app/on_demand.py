@@ -142,9 +142,16 @@ class OnDemandCleaner:
         )
 
         disks = self._build_disk_targets(target_bytes, free_up_path)
+        recovered = self._recover_outstanding_moves()
+        if recovered:
+            # A finished move can change free space before new candidates are chosen.
+            disks = self._build_disk_targets(target_bytes, free_up_path)
         if not disks:
             logger.info("No targeted disk is below the requested free-space target - nothing to do")
             self.run_result.end_time = datetime.now()
+            if recovered:
+                self._log_summary(disks, target_bytes)
+                self._send_notification()
             return
 
         self._gather_candidates(disks, target_bytes, free_up_path)
@@ -232,6 +239,29 @@ class OnDemandCleaner:
         return targets
 
     # -- step 2: gather candidates ---------------------------------------------
+
+    def _recover_outstanding_moves(self):
+        """Report and scan moves that finished after an earlier run stopped waiting."""
+        recovered = False
+        series_cache = {}
+        for library in self.config.settings.get("libraries", []):
+            if not moves_to_archive(library) or self.is_dry_run:
+                continue
+            instance, media_type, all_data = self._resolve_library(library, series_cache)
+            if instance is None:
+                continue
+            _space, moved = self.media_cleaner.recover_outstanding_archive_moves(
+                library, instance, media_type, all_data
+            )
+            if not moved:
+                continue
+            recovered = True
+            instance_name = library.get("radarr") or library.get("sonarr") or "Unknown"
+            library_name = library.get("name", "Unknown")
+            factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
+            for item in moved:
+                self.run_result.add_moved(factory(item, library_name, instance_name))
+        return recovered
 
     def _resolve_library(self, library, series_cache):
         """Resolve a library to its (instance, media_type, all_data)."""
