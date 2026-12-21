@@ -151,6 +151,7 @@ libraries:
     sonarr: "Sonarr"
     series_type: "standard"
     action_mode: "delete"
+    add_list_exclusion_on_delete: true
     last_watched_threshold: 90
     added_at_threshold: 180
     max_actions_per_run: 20
@@ -577,6 +578,15 @@ exclude:
     - "family"
     - "rewatch"
 ```
+
+### Protect Plex Watchlists
+
+```yaml
+exclude:
+  plex_watchlist: true
+```
+
+This keeps titles on the token owner's watchlist and on readable friends' watchlists. See [Plex Watchlists](integrations/plex-watchlist.md) for which accounts can be covered.
 
 ### Protect Trending/Popular Content
 

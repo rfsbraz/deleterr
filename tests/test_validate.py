@@ -50,7 +50,7 @@ def write_config(tmp_path, settings):
 class FakeService:
     """Stands in for one service. Only read-only calls are allowed, anything else fails the test."""
 
-    READ_ONLY = {"get_health", "test_connection"}
+    READ_ONLY = {"test_connection"}
 
     def __init__(self, kind, calls, error=None):
         self.kind, self.calls, self.error = kind, calls, error
@@ -65,6 +65,10 @@ class FakeService:
     def instance(self):
         return self
 
+    @property
+    def system(self):
+        return _FakeSystem(self)
+
     def __getattr__(self, name):
         if name not in self.READ_ONLY:
             raise AssertionError(f"{self.kind}.{name} is not a read only call")
@@ -75,6 +79,18 @@ class FakeService:
                 raise self.error
 
         return call
+
+
+class _FakeSystem:
+    """pyarr 6 health checks live on the nested system client."""
+
+    def __init__(self, service):
+        self.service = service
+
+    def get_health(self):
+        self.service.calls.append((self.service.kind, "get_health"))
+        if self.service.error:
+            raise self.service.error
 
 
 @pytest.fixture
@@ -660,6 +676,16 @@ def _checks_requesters(value):
     return seerr.get_request_data.called
 
 
+def _checks_plex_watchlist(value):
+    from app.media_cleaner import MediaCleaner
+
+    cleaner = MediaCleaner.__new__(MediaCleaner)
+    cleaner.plex_watchlist = MagicMock()
+    cleaner.plex_watchlist.get_items.return_value = {"tmdb": {1: {"user": "owner"}}}
+    cleaner.get_plex_watchlist_items("movie", {"exclude": {"plex_watchlist": value}})
+    return cleaner.plex_watchlist.get_items.called
+
+
 CONSUMERS = {
     "libraries.allow_empty_watch_history": _guard_allows,
     "notifications.notify_on_dry_run": _notifies_on_dry_run,
@@ -679,6 +705,7 @@ CONSUMERS = {
     "libraries.exclude.seerr.include_pending": _protects_pending_requests,
     "libraries.exclude.seerr.protect_unwatched_requesters.enabled": _checks_requesters,
     "libraries.leaving_soon.respect_manual_removals": _respects_manual_removals,
+    "libraries.exclude.plex_watchlist": _checks_plex_watchlist,
 }
 
 # Every other bool in the schema, and why it is not read by truthiness alone.
@@ -686,7 +713,7 @@ NOT_TRUTHINESS = {
     "libraries.exclude.radarr.monitored": "compared with == against a boolean, a known break",
     "libraries.exclude.sonarr.monitored": "compared with == against a boolean, a known break",
     "ssl_verify": "read as a CA bundle path when it is text, a known break",
-    "libraries.add_list_exclusion_on_delete": "passed on to Radarr as written",
+    "libraries.add_list_exclusion_on_delete": "passed on to Radarr or Sonarr as written",
     "libraries.leaving_soon.collection.promote_home": "passed on to Plex, which calls int() on it",
     "libraries.leaving_soon.collection.promote_shared": "passed on to Plex, which calls int() on it",
     "plex_library_scan_after_actions": "not read by the app",

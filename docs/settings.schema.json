@@ -368,6 +368,12 @@
           "default": null,
           "description": "Seerr/Overseerr request-based exclusions"
         },
+        "plex_watchlist": {
+          "default": false,
+          "description": "When true, protect media that is on the Plex watchlist of the token owner or of a Plex friend whose watchlist is visible to that account. Default false keeps existing configs unchanged",
+          "title": "Plex Watchlist",
+          "type": "boolean"
+        },
         "quality": {
           "anyOf": [
             {
@@ -887,7 +893,7 @@
         },
         "add_list_exclusion_on_delete": {
           "default": false,
-          "description": "Prevent Radarr from re-importing deleted media from lists. Radarr and action_mode `delete` only",
+          "description": "Prevent Radarr or Sonarr from re-importing deleted media from lists. action_mode `delete` only",
           "title": "Add List Exclusion On Delete",
           "type": "boolean"
         },

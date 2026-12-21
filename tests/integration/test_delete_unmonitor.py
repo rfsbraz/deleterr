@@ -22,8 +22,12 @@ def monitored_movie(radarr_seeder, radarr_client):
     movie = radarr_seeder.add_movie({"title": "Interstellar", "year": 2014, "tmdbId": 157336})
     assert "id" in movie, f"Failed to add test movie: {movie}"
     try:
-        radarr_client.upd_movies({"movieIds": [movie["id"]], "monitored": True})
-        stored = radarr_client.get_movie(movie["id"])
+        radarr_client.http_utils.request(
+            "movie/editor",
+            method="PUT",
+            json_data={"movieIds": [movie["id"]], "monitored": True},
+        )
+        stored = radarr_client.movie.get(movie["id"])
         assert stored["monitored"] is True
         yield stored
     finally:
@@ -36,19 +40,19 @@ def monitored_series(sonarr_seeder, sonarr_client):
     series = sonarr_seeder.add_series({"title": "The Expanse", "tvdbId": 280619})
     assert "id" in series, f"Failed to add test series: {series}"
     try:
-        stored = sonarr_client.get_series(series["id"])
+        stored = sonarr_client.series.get(series["id"])
         stored["monitored"] = True
         for season in stored["seasons"]:
             season["monitored"] = True
-        sonarr_client.upd_series(stored)
-        episodes = sonarr_client.get_episode(series["id"], series=True)
-        sonarr_client.upd_episode_monitor([episode["id"] for episode in episodes], True)
+        sonarr_client.series.update(stored)
+        episodes = sonarr_client.episode.get(series_id=series["id"])
+        sonarr_client.episode.monitor([episode["id"] for episode in episodes], True)
 
-        stored = sonarr_client.get_series(series["id"])
+        stored = sonarr_client.series.get(series["id"])
         assert stored["monitored"] is True
         assert stored["seasons"] and all(season["monitored"] for season in stored["seasons"])
         assert episodes and all(
-            episode["monitored"] for episode in sonarr_client.get_episode(series["id"], series=True)
+            episode["monitored"] for episode in sonarr_client.episode.get(series_id=series["id"])
         )
         yield stored
     finally:
@@ -56,10 +60,10 @@ def monitored_series(sonarr_seeder, sonarr_client):
 
 
 def _assert_nothing_monitored(sonarr_client, series_id):
-    series = sonarr_client.get_series(series_id)
+    series = sonarr_client.series.get(series_id)
     assert series["monitored"] is False
     assert not any(season["monitored"] for season in series["seasons"])
-    assert not any(episode["monitored"] for episode in sonarr_client.get_episode(series_id, series=True))
+    assert not any(episode["monitored"] for episode in sonarr_client.episode.get(series_id=series_id))
 
 
 @pytest.fixture
@@ -73,7 +77,7 @@ class TestWrappers:
     def test_dradarr_unmonitor_movie_keeps_the_entry(self, dradarr_client, radarr_client, monitored_movie):
         dradarr_client.unmonitor_movie(monitored_movie["id"])
 
-        movie = radarr_client.get_movie(monitored_movie["id"])
+        movie = radarr_client.movie.get(monitored_movie["id"])
         assert movie["monitored"] is False
         assert movie["tmdbId"] == 157336
 
@@ -81,7 +85,7 @@ class TestWrappers:
         """Unmonitoring the seasons also makes Sonarr unmonitor their episodes."""
         dsonarr_client.unmonitor_series(monitored_series["id"])
 
-        series = sonarr_client.get_series(monitored_series["id"])
+        series = sonarr_client.series.get(monitored_series["id"])
         assert series["tvdbId"] == 280619
         assert series["qualityProfileId"] == monitored_series["qualityProfileId"]
         _assert_nothing_monitored(sonarr_client, monitored_series["id"])
@@ -91,12 +95,12 @@ class TestDeletion:
     def test_movie_stays_in_radarr_unmonitored(self, media_cleaner, dradarr_client, radarr_client, monitored_movie):
         media_cleaner.delete_movie_if_allowed(LIBRARY, dradarr_client, monitored_movie)
 
-        movie = radarr_client.get_movie(monitored_movie["id"])
+        movie = radarr_client.movie.get(monitored_movie["id"])
         assert movie["monitored"] is False
         assert movie["hasFile"] is False
 
     def test_series_stays_in_sonarr_unmonitored(self, media_cleaner, dsonarr_client, sonarr_client, monitored_series):
         assert media_cleaner.delete_series(dsonarr_client, monitored_series, keep_entry=True) is True
 
-        assert sonarr_client.get_series(monitored_series["id"])["tvdbId"] == 280619
+        assert sonarr_client.series.get(monitored_series["id"])["tvdbId"] == 280619
         _assert_nothing_monitored(sonarr_client, monitored_series["id"])

@@ -339,6 +339,7 @@ def test_process_library(
         mock_get_config_value.return_value,  # preview_next defaults to max_actions_per_run
         mdblist_items={},
         imdb_items={},
+        plex_watchlist_items={},
     )
     assert result == (5, [{"title": "Show"}], [])
 
@@ -398,7 +399,8 @@ def test_process_shows(mock_process_show, mock_process_library_rules, standard_c
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     mock_process_show.assert_called_once()
     saved_space, deleted_items, preview_candidates = result
@@ -439,7 +441,8 @@ def test_process_shows_with_delay(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     mock_process_show.assert_called_once()
     mock_sleep.assert_called_once_with(10)
@@ -483,7 +486,8 @@ def test_process_shows_max_actions(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, plex_library, all_show_data, show_activity, trakt_items,
-        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={}
+        sonarr_instance=sonarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     assert mock_process_show.call_count == 10
     # Returns 3-tuple (saved_space, deleted_items, preview_candidates) - preview is empty when preview_next=0 (default)
@@ -532,7 +536,7 @@ def test_process_shows_does_not_count_skipped_show(standard_config):
         10,
     )
 
-    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True, add_exclusion=False)
     assert saved_space == deleted["statistics"]["sizeOnDisk"]
     assert [item["title"] for item in deleted_items] == ["Show B"]
     assert preview_candidates == []
@@ -578,7 +582,7 @@ def test_process_shows_skipped_show_still_observes_action_delay(mock_sleep, stan
         10,
     )
 
-    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True, add_exclusion=False)
     assert saved_space == deleted["statistics"]["sizeOnDisk"]
     assert [item["title"] for item in deleted_items] == ["Show B"]
     assert preview_candidates == []
@@ -1148,7 +1152,8 @@ def test_process_movies(
     # Assert
     mock_process_library_rules.assert_called_once_with(
         library, movies_library, radarr_instance.get_movies(), movie_activity, trakt_movies,
-        radarr_instance=radarr_instance, mdblist_items={}, imdb_items={}
+        radarr_instance=radarr_instance, mdblist_items={}, imdb_items={},
+        plex_watchlist_items={},
     )
     assert mock_process_movie.call_count == max_actions_per_run
     assert mock_sleep.call_count == max_actions_per_run
@@ -1299,7 +1304,7 @@ def test_delete_series_resource_not_found(standard_config):
         [episode["id"] for episode in episodes], False
     )
     assert mock_sonarr.del_episode_file.call_count == 2
-    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True)
+    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True, add_exclusion=False)
     assert result is True
 
 
@@ -1325,7 +1330,7 @@ def test_delete_series_no_errors(standard_config):
         [episode["id"] for episode in episodes], False
     )
     assert mock_sonarr.del_episode_file.call_count == 2
-    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True)
+    mock_sonarr.del_series.assert_called_once_with(sonarr_show["id"], delete_files=True, add_exclusion=False)
     assert result is True
 
 
@@ -1346,7 +1351,9 @@ def test_delete_show_if_allowed_skips_seerr_update_when_deletion_skipped(standar
         result = media_cleaner_instance.delete_show_if_allowed(library, mock_sonarr, sonarr_show)
 
     # Assert
-    mock_delete_series.assert_called_once_with(mock_sonarr, sonarr_show, keep_entry=False)
+    mock_delete_series.assert_called_once_with(
+        mock_sonarr, sonarr_show, keep_entry=False, add_exclusion=False
+    )
     mock_update_seerr.assert_not_called()
     assert result is False
 

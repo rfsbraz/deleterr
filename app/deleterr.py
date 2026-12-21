@@ -29,6 +29,7 @@ from app.media_cleaner import (
 )
 from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
+from app.modules.plex_watchlist import PlexWatchlistError
 from app.modules.trakt import TraktError
 from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure
 from app.modules.tautulli import TautulliApiError
@@ -1090,7 +1091,12 @@ class Deleterr:
                             )
                         self.media_cleaner._update_seerr_status(library, media_item, "movie")
                     else:
-                        if not self.media_cleaner.delete_series(media_instance, media_item, keep_entry=keep_entry):
+                        if not self.media_cleaner.delete_series(
+                            media_instance,
+                            media_item,
+                            keep_entry=keep_entry,
+                            add_exclusion=library.get("add_list_exclusion_on_delete", False),
+                        ):
                             # Skipped (for example an episode file is in use).
                             # Stay on death row and retry next run, same as a
                             # raised error. A grouped title holds the rest back.
@@ -1302,6 +1308,7 @@ class Deleterr:
             trakt_items = self.media_cleaner.get_trakt_items("movie", library)
             mdblist_items = self.media_cleaner.get_mdblist_items("movie", library)
             imdb_items = self.media_cleaner.get_imdb_items("movie", library)
+            plex_watchlist_items = self.media_cleaner.get_plex_watchlist_items("movie", library)
             activity = self.media_cleaner.get_movie_activity(library, plex_library)
             self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             media_data = media_instance.get_movies()
@@ -1311,6 +1318,7 @@ class Deleterr:
             trakt_items = self.media_cleaner.get_trakt_items("show", library)
             mdblist_items = self.media_cleaner.get_mdblist_items("show", library)
             imdb_items = self.media_cleaner.get_imdb_items("show", library)
+            plex_watchlist_items = self.media_cleaner.get_plex_watchlist_items("show", library)
             activity = self.media_cleaner.get_show_activity(library, plex_library)
             self.media_cleaner.guard_empty_watch_activity(library, activity, plex_library.totalSize)
             instance_kwargs = {"sonarr_instance": media_instance}
@@ -1318,7 +1326,8 @@ class Deleterr:
         candidates = []
         for media_item in self.media_cleaner.process_library_rules(
             library, plex_library, media_data, activity, trakt_items,
-            mdblist_items=mdblist_items, imdb_items=imdb_items, **instance_kwargs
+            mdblist_items=mdblist_items, imdb_items=imdb_items,
+            plex_watchlist_items=plex_watchlist_items, **instance_kwargs
         ):
             candidates.append(media_item)
             if limit is not None and len(candidates) >= limit:
@@ -1382,10 +1391,10 @@ class Deleterr:
     def _handle_library_failure(self, library_name, error):
         """Log a per-library failure and count it, without aborting the run.
 
-        TraktError/MdblistError/ImdbError mean exclusions could not be verified, and
-        WatchDataError/TautulliApiError mean watch history is empty or invalid,
-        so the library is skipped entirely (fail safe). ConfigurationError keeps
-        its own message.
+        TraktError/MdblistError/ImdbError/PlexWatchlistError mean exclusions could
+        not be verified, and WatchDataError/TautulliApiError mean watch history is
+        empty or invalid, so the library is skipped entirely (fail safe).
+        ConfigurationError keeps its own message.
         """
         # Use the same redacted error in logs, notifications and the status file.
         message = logger.redact_secrets(str(error), logger.configured_secrets(self.config.settings))
@@ -1393,7 +1402,7 @@ class Deleterr:
             # Watch data is missing or unusable; nothing in this library was
             # touched (activity is fetched before any deletion decision).
             logger.error(f"Skipping library '{library_name}': {message}")
-        elif isinstance(error, (TraktError, MdblistError, ImdbError)):
+        elif isinstance(error, (TraktError, MdblistError, ImdbError, PlexWatchlistError)):
             logger.error(
                 f"Skipping library '{library_name}': {message}. "
                 "Exclusions could not be verified, so no items were "

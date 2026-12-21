@@ -13,7 +13,7 @@ cross-library, drives toward a free-space target per disk, deletes incrementally
 and stops the instant the target is met.
 
 Protections are fully honored - it reuses :meth:`MediaCleaner.get_ordered_candidates`
-(exclusions, genres, Trakt/mdblist/IMDb, watch/added thresholds, each library's sort).
+(exclusions, genres, Trakt/mdblist/IMDb, Plex watchlists, watch/added thresholds, each library's sort).
 Only ``max_actions_per_run`` and the per-library disk gate are overridden, and the
 Leaving Soon / death-row grace period is bypassed (immediate hard delete).
 """
@@ -495,7 +495,10 @@ class OnDemandCleaner:
                     self.media_cleaner.delete_movie_if_allowed(library, instance, item)
                 else:
                     if not self.media_cleaner.delete_series(
-                        instance, item, keep_entry=keeps_arr_entry(library)
+                        instance,
+                        item,
+                        keep_entry=keeps_arr_entry(library),
+                        add_exclusion=library.get("add_list_exclusion_on_delete", False),
                     ):
                         # e.g. an episode file is in use - skip and don't count it.
                         logger.warning(

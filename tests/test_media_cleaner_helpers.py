@@ -950,6 +950,57 @@ class TestAddListExclusion:
             123, delete_files=True, add_exclusion=True
         )
 
+    def test_add_exclusion_flag_passed_to_sonarr(self):
+        """Test that add_exclusion flag is correctly passed to Sonarr."""
+        from app.media_cleaner import MediaCleaner
+
+        mock_config = MagicMock()
+        mock_config.settings = {
+            "dry_run": False,
+            "plex": {"url": "http://localhost:32400", "token": "test"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test"},
+        }
+
+        mock_sonarr = MagicMock()
+        mock_sonarr.get_episode.return_value = [{"id": 1, "episodeFileId": 11}]
+        sonarr_show = {"id": 201, "title": "Test Show"}
+
+        with patch("app.media_cleaner.PlexServer"), patch(
+            "app.modules.watch_provider.Tautulli"
+        ), patch("app.media_cleaner.Trakt"):
+            cleaner = MediaCleaner(mock_config)
+            cleaner.delete_series(mock_sonarr, sonarr_show, add_exclusion=True)
+
+        mock_sonarr.del_series.assert_called_once_with(
+            201, delete_files=True, add_exclusion=True
+        )
+
+    def test_delete_unmonitor_does_not_add_a_sonarr_exclusion(self):
+        """The series stays, so Sonarr is not asked to add an import list exclusion."""
+        from app.media_cleaner import MediaCleaner
+
+        mock_config = MagicMock()
+        mock_config.settings = {
+            "dry_run": False,
+            "plex": {"url": "http://localhost:32400", "token": "test"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test"},
+        }
+
+        mock_sonarr = MagicMock()
+        mock_sonarr.get_episode.return_value = [{"id": 1, "episodeFileId": 11}]
+        sonarr_show = {"id": 201, "title": "Test Show"}
+
+        with patch("app.media_cleaner.PlexServer"), patch(
+            "app.modules.watch_provider.Tautulli"
+        ), patch("app.media_cleaner.Trakt"):
+            cleaner = MediaCleaner(mock_config)
+            cleaner.delete_series(
+                mock_sonarr, sonarr_show, keep_entry=True, add_exclusion=True
+            )
+
+        mock_sonarr.del_series.assert_not_called()
+        mock_sonarr.unmonitor_series.assert_called_once_with(201)
+
 
 class TestCombinedExclusions:
     """Test that multiple exclusion rules work together correctly."""

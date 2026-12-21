@@ -8,7 +8,7 @@ requires-python = ">=3.12"
 dependencies = [
     "PlexAPI==4.15.16",
     "pydantic>=2.14.0",
-    "pyarr==5.2.0",
+    "pyarr==6.9.0",
     "PyYAML==6.0.3",
     "requests==2.34.2",
     "tautulli==4.9.0.2190",

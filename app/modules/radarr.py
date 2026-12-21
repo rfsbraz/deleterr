@@ -1,5 +1,5 @@
-from pyarr.radarr import RadarrAPI
 from app import logger
+from app.modules.arr_client import connect_radarr
 
 
 class DRadarr:
@@ -10,10 +10,10 @@ class DRadarr:
         self.radarr_api_key = radarr_api_key
         self.radarr_name = radarr_name
 
-        self.instance = RadarrAPI(radarr_url, radarr_api_key)
+        self.instance = connect_radarr(radarr_url, radarr_api_key)
 
     def __getattr__(self, name):
-        """Delegate unknown attributes to the underlying RadarrAPI instance.
+        """Delegate unknown attributes to the underlying Radarr client.
 
         This is a safeguard to prevent AttributeError when wrapper methods
         are missing. It logs a warning so developers know to add an explicit
@@ -21,7 +21,7 @@ class DRadarr:
         """
         if hasattr(self.instance, name):
             logger.warning(
-                "DRadarr.%s() not explicitly defined, delegating to RadarrAPI. "
+                "DRadarr.%s() not explicitly defined, delegating to Radarr. "
                 "Consider adding an explicit wrapper method.",
                 name
             )
@@ -29,20 +29,21 @@ class DRadarr:
         raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def get_movies(self):
-        return self.instance.get_movie()
+        return self.instance.movie.get()
 
     def get_movie(self, movie_id):
-        return self.instance.get_movie(movie_id, tmdb=True)
+        # tmdb_id is passed through as written so IMDb ids keep the same query as before.
+        return self.instance.movie.get(tmdb_id=movie_id)
 
     def get_tags(self):
         if not self.tags:
-            self.tags = self.instance.get_tag()
+            self.tags = self.instance.tag.get()
 
         return self.tags
 
     def get_quality_profiles(self):
         if not self.quality_profiles:
-            self.quality_profiles = self.instance.get_quality_profile()
+            self.quality_profiles = self.instance.quality_profile.get()
 
         return self.quality_profiles
 
@@ -73,20 +74,25 @@ class DRadarr:
         return result
 
     def get_disk_space(self):
-        return self.instance.get_disk_space()
+        return self.instance.system.get_diskspace()
 
     def del_movie(self, movie_id, delete_files=False, add_exclusion=False):
-        return self.instance.del_movie(movie_id, delete_files=delete_files, add_exclusion=add_exclusion)
+        return self.instance.movie.delete(movie_id, delete_files=delete_files, add_exclusion=add_exclusion)
 
     def unmonitor_movie(self, movie_id):
-        return self.instance.upd_movies({"movieIds": [movie_id], "monitored": False})
+        # pyarr 6 has no movie editor helper, so keep the same bulk-unmonitor call.
+        return self.instance.http_utils.request(
+            "movie/editor",
+            method="PUT",
+            json_data={"movieIds": [movie_id], "monitored": False},
+        )
 
     def del_movie_file(self, movie_file_id):
-        return self.instance.del_movie_file(movie_file_id)
+        return self.instance.movie_file.delete(movie_file_id)
 
     def validate_connection(self):
         try:
-            self.instance.get_health()
+            self.instance.system.get_health()
             return True
         except Exception as e:
             logger.debug("Error: %s", e)

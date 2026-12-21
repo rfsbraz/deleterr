@@ -104,7 +104,7 @@ libraries:
   - name: "Movies"  # The name of your Plex library
     radarr: "Radarr"  # The Radarr instance to use for this library
     action_mode: "delete"  # "delete" removes the movie and its files from Radarr. "delete_unmonitor" unmonitors it and deletes only its files, the entry stays in Radarr
-    add_list_exclusion_on_delete: True # Prevents radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
+    add_list_exclusion_on_delete: True # Prevents Radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
     last_watched_threshold: 30  # Time threshold in days. Media not watched in this period will be subject to actions
     watch_status: watched # Watched status of the media
     # apply_last_watch_threshold_to_collections cannot be set while watch_status is set
@@ -155,6 +155,7 @@ libraries:
       #   request_status: ["approved"]  # Only consider requests with these statuses (pending, approved, declined)
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
+      # plex_watchlist: true  # Keep titles on the owner's or a readable friend's Plex watchlist. Off unless set
       # quality:  # Keep files that match. Read from Radarr file info
       #   min_bitrate: 40000  # Video bitrate in kbps. Remuxes usually sit well above a typical encode
       #   # resolutions: ["2160p"]
@@ -181,6 +182,7 @@ libraries:
     max_actions_per_run: 10
     sonarr: Sonarr
     series_type: standard
+    add_list_exclusion_on_delete: True # Prevents Sonarr from importing the deleted series automatically again from a list. Only with action_mode "delete"
     sort: 
       field: seasons # Deleter shows with more seasons first
       order: desc
