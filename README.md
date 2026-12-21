@@ -20,7 +20,7 @@ Deleterr uses Radarr, Sonarr, and Tautulli or Tracearr to identify and delete me
 
 ## Key Features
 
-- **Smart Exclusions** - Protect content by genre, actor, collection, streaming availability (JustWatch), Trakt lists, and more
+- **Smart Exclusions** - Protect content by genre, actor, collection, streaming availability (JustWatch), Trakt lists, file quality, and more
 - **Keep Collections Together** - Optionally treat a Plex collection (a film franchise) as one unit, deleted only when every movie in it qualifies
 - **Watch-Based Rules** - Delete only unwatched content, or content not watched in X days
 - **Multi-Instance Support** - Manage multiple Radarr/Sonarr instances (regular + 4K libraries)
@@ -57,14 +57,16 @@ services:
     restart: unless-stopped
 ```
 
-By default, Deleterr runs weekly on Sunday at midnight. Configure the schedule in your `settings.yaml`:
+By default, Deleterr runs weekly on Monday at 3 AM. Configure the schedule in your `settings.yaml`:
 
 ```yaml
-schedule:
-  cron: "0 0 * * 0"  # Every Sunday at midnight (default)
-  # cron: "0 3 * * *"  # Daily at 3 AM
-  # cron: "0 0 * * 0,3"  # Sundays and Wednesdays at midnight
+scheduler:
+  schedule: "weekly"  # Monday at 3 AM (default)
+  # schedule: "0 3 * * *"  # Daily at 3 AM
+  # schedule: "0 3 * * 0,3"  # Mondays and Thursdays at 3 AM
 ```
+
+Numeric day-of-week values use `0` for Monday and `6` for Sunday. Named days such as `sun` keep the usual weekday names.
 
 ### Portainer
 
@@ -212,8 +214,7 @@ The container reads `/config/settings.yaml`. If that file is missing, Deleterr l
 2. Edit that file. Set your Plex, Radarr, and/or Sonarr URLs and keys. Use the Unraid host IP, or another container name if they share a custom network. On the default bridge network, `localhost` inside the container is not your Unraid server.
 3. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`.
 4. Also remove any library that names an instance you removed.
-5. The example Movies library cannot keep both `watch_status` and `apply_last_watch_threshold_to_collections`, so remove one of them.
-6. Restart the container.
+5. Restart the container.
 
 The app pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
 

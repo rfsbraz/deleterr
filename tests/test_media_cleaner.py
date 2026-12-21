@@ -538,6 +538,54 @@ def test_process_shows_does_not_count_skipped_show(standard_config):
     assert preview_candidates == []
 
 
+@patch("time.sleep")
+def test_process_shows_skipped_show_still_observes_action_delay(mock_sleep, standard_config):
+    """A skipped show already called Sonarr, so it must still pause for action_delay."""
+    skipped = {
+        "id": 1,
+        "title": "Show A",
+        "statistics": {"sizeOnDisk": 5 * 1024 ** 3, "episodeFileCount": 2},
+    }
+    deleted = {
+        "id": 2,
+        "title": "Show B",
+        "statistics": {"sizeOnDisk": 1024 ** 3, "episodeFileCount": 1},
+    }
+    sonarr = MagicMock()
+    sonarr.get_episode.side_effect = lambda series_id, series=True: (
+        [{"id": 11, "episodeFileId": 101}]
+        if series_id == 1
+        else [{"id": 21, "episodeFileId": 201}]
+    )
+
+    def delete_episode_file(file_id):
+        if file_id == 101:
+            raise PyarrServerError("Episode file is in use", {})
+
+    sonarr.del_episode_file.side_effect = delete_episode_file
+
+    media_cleaner = MediaCleaner(standard_config)
+    media_cleaner.config.settings = {"dry_run": False, "action_delay": 10}
+    media_cleaner.process_library_rules = MagicMock(return_value=[skipped, deleted])
+
+    saved_space, deleted_items, preview_candidates = media_cleaner.process_shows(
+        {"name": "TV Shows", "action_mode": "delete"},
+        sonarr,
+        MagicMock(),
+        [skipped, deleted],
+        {},
+        {},
+        10,
+    )
+
+    sonarr.del_series.assert_called_once_with(deleted["id"], delete_files=True)
+    assert saved_space == deleted["statistics"]["sizeOnDisk"]
+    assert [item["title"] for item in deleted_items] == ["Show B"]
+    assert preview_candidates == []
+    assert mock_sleep.call_count == 2
+    mock_sleep.assert_called_with(10)
+
+
 @patch.object(MediaCleaner, "delete_show_if_allowed")
 def test_process_show_dry_run(mock_delete_show_if_allowed, standard_config):
     # Arrange

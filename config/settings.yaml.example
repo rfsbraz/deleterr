@@ -73,10 +73,11 @@ trakt:
 # Schedule presets:
 #   - "hourly"   - Every hour at minute 0
 #   - "daily"    - Daily at 3 AM
-#   - "weekly"   - Sunday at 3 AM
+#   - "weekly"   - Monday at 3 AM
 #   - "monthly"  - First day of month at 3 AM
 #
-# Or use cron expressions: "0 3 * * 0" (minute hour day month day_of_week)
+# Or use cron expressions: "0 3 * * 0" (Monday at 3 AM; minute hour day month day_of_week)
+# Numeric day-of-week: 0 is Monday, 6 is Sunday. Named days such as sun also work.
 
 # If true, Deleterr will only log what it would do but not perform the actions
 # Check this file before a run with: deleterr --validate
@@ -106,7 +107,7 @@ libraries:
     add_list_exclusion_on_delete: True # Prevents radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
     last_watched_threshold: 30  # Time threshold in days. Media not watched in this period will be subject to actions
     watch_status: watched # Watched status of the media
-    apply_last_watch_threshold_to_collections: true  # If true, the last watched threshold will be applied to all other items in the collection
+    # apply_last_watch_threshold_to_collections cannot be set while watch_status is set
     added_at_threshold: 90  # Media not added in this period will be subject to actions
     max_actions_per_run: 10  # Maximum number of actions to perform per run
     # keep_collections_together: true  # Radarr only. Treat each Plex collection as one unit: delete a movie in a collection only when every movie in it qualifies, then delete them all together. Off by default
@@ -154,10 +155,18 @@ libraries:
       #   request_status: ["approved"]  # Only consider requests with these statuses (pending, approved, declined)
       #   min_request_age_days: 90  # Only consider requests older than this many days
       #   update_status: false  # Update Seerr after deletion (makes media requestable again)
+      # quality:  # Keep files that match. Read from Radarr file info
+      #   min_bitrate: 40000  # Video bitrate in kbps. Remuxes usually sit well above a typical encode
+      #   # resolutions: ["2160p"]
+      #   # video_codecs: ["hevc"]  # h265 and x265 mean the same codec
     # include:  # Force delete: titles with these labels or tags skip the watch and age thresholds and go first. Exclusions still win
     #   plex_labels: ["remove"]  # Add this label to a title in Plex to have it deleted
     #   radarr:
     #     tags: ["remove"]  # Or add this tag to the movie in Radarr
+    # quality:  # Only delete titles whose files match. Read from Radarr file info
+    #   resolutions: ["2160p"]  # 4k and 3840x2160 mean the same
+    #   # video_codecs: ["hevc"]
+    #   # max_bitrate: 20000  # Video bitrate in kbps
     # leaving_soon:
     #   collection:
     #     name: "Leaving Soon"

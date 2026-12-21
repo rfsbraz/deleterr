@@ -95,7 +95,7 @@ Deleterr is available in Unraid Community Applications. Open the **Apps** tab, s
 
 If Community Applications is unavailable, install the repository template as a user template instead. Copy [`templates/deleterr.xml`](https://github.com/rfsbraz/deleterr/blob/main/templates/deleterr.xml) to `/boot/config/plugins/dockerMan/templates-user/deleterr.xml` on the Unraid server, then open the **Docker** tab, click **Add Container**, and select **deleterr**. Confirm the Config path (`/config`, default `/mnt/user/appdata/deleterr`) and click **Apply**.
 
-The container stays idle until `/config/settings.yaml` exists. Copy [`config/settings.yaml.example`](https://github.com/rfsbraz/deleterr/blob/main/config/settings.yaml.example) to that path as `settings.yaml`. Set your service URLs and keys. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`. Also remove any library that names an instance you removed. `localhost` in that file refers to the container, not the Unraid host. Use the Unraid host IP, or another container name if they share a custom network. The example Movies library cannot keep both `watch_status` and `apply_last_watch_threshold_to_collections`, so remove one of them. Then restart the container.
+The container stays idle until `/config/settings.yaml` exists. Copy [`config/settings.yaml.example`](https://github.com/rfsbraz/deleterr/blob/main/config/settings.yaml.example) to that path as `settings.yaml`. Set your service URLs and keys. Remove the instances and optional services you do not run before the first start, and keep `dry_run: true`. Also remove any library that names an instance you removed. `localhost` in that file refers to the container, not the Unraid host. Use the Unraid host IP, or another container name if they share a custom network. Then restart the container.
 
 The app pulls `rfsbraz/deleterr:latest` from Docker Hub (the same image is on GitHub Container Registry). The built-in scheduler is on by default and runs weekly at 3 AM UTC. Set `scheduler.timezone` in `settings.yaml` to use local time.
 
@@ -162,21 +162,21 @@ docker compose up -d
 
 ### Built-in Scheduler
 
-The built-in scheduler supports presets and standard cron expressions:
+The built-in scheduler supports presets and five-field cron expressions. Numeric day-of-week values use `0` for Monday through `6` for Sunday. Named days such as `sun` and `mon-fri` keep the usual weekday names.
 
 | Schedule | Value |
 |----------|-------|
-| Weekly (Sunday 3am) | `weekly` |
+| Weekly (Monday 3am) | `weekly` |
 | Daily at 3am | `daily` |
 | Hourly | `hourly` |
 | Monthly (1st at 3am) | `monthly` |
-| Custom cron | `0 3 * * 0` (Sunday 3am) |
+| Custom cron | `0 3 * * 0` (Monday 3am) |
 
 Example configuration:
 ```yaml
 scheduler:
   enabled: true
-  schedule: "0 4 * * 1,4"  # Monday and Thursday at 4am
+  schedule: "0 4 * * 1,4"  # Tuesday and Friday at 4am
   timezone: "Europe/London"
   run_on_startup: true  # Also run when container starts
 ```

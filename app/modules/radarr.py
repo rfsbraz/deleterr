@@ -65,6 +65,13 @@ class DRadarr:
         # See if movie tags and tags have any common elements
         return movie_quality_profile in quality_profile_ids
 
+    def get_movie_file(self, movie_file_id):
+        """The Radarr movie file, including mediaInfo. Older Radarr versions return a list."""
+        result = self.instance.get_movie_file(movie_file_id)
+        if isinstance(result, list):
+            return result[0] if result else None
+        return result
+
     def get_disk_space(self):
         return self.instance.get_disk_space()
 

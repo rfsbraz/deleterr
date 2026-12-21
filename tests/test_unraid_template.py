@@ -265,11 +265,6 @@ NETWORK_SENTENCE = (
     "Use the Unraid host IP, or another container name if they share a custom network."
 )
 
-MOVIES_BOTH_KEYS_SENTENCE = (
-    "The example Movies library cannot keep both `watch_status` and "
-    "`apply_last_watch_threshold_to_collections`, so remove one of them."
-)
-
 
 def _readme_unraid() -> str:
     return _section(REPO_ROOT / "README.md", "## Install on Unraid")
@@ -288,21 +283,6 @@ def test_unraid_docs_use_host_ip_or_container_name():
     assert "shared Docker network name" not in getting_started
     assert NETWORK_SENTENCE in getting_started
     assert NETWORK_SENTENCE in readme
-
-
-def test_unraid_docs_warn_about_movies_both_keys():
-    """The example Movies library exits if both keys are set. Removing unused instances does not fix that."""
-    for place, text in (
-        ("README.md Install on Unraid", _readme_unraid()),
-        ("docs/getting-started.md Install on Unraid", _getting_started_unraid()),
-    ):
-        assert "watch_status" in text, f"{place} must name watch_status"
-        assert "apply_last_watch_threshold_to_collections" in text, (
-            f"{place} must name apply_last_watch_threshold_to_collections"
-        )
-        assert MOVIES_BOTH_KEYS_SENTENCE in text, (
-            f"{place} must say the example Movies library cannot keep both keys"
-        )
 
 
 LIBRARY_FOLLOWS_INSTANCE_SENTENCE = (
