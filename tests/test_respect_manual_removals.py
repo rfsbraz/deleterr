@@ -482,6 +482,44 @@ class TestRespectManualRemovals:
         assert preview == []
         assert deleterr_instance.state_manager.get_manual_removals("movies-4k") == {"1002"}
 
+    def test_sibling_kept_movie_is_not_retagged_with_its_collection(self, deleterr_instance):
+        """A sibling keep must hold the rest of the collection and stay untagged."""
+        tagged = _plex_item(1001, "Movie A")
+        kept = _plex_item(1002, "Movie B")
+        movie_a = _movie(101, "Movie A", 550)
+        movie_b = _movie(102, "Movie B", 551)
+        movie_a["_collection_group"] = "Pair"
+        movie_b["_collection_group"] = "Pair"
+        library = _library(respect=True)
+        library["keep_collections_together"] = True
+        sibling = {
+            "name": "Movies",
+            "radarr": "Radarr4K",
+            "keep_collections_together": True,
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon 4K"},
+                "respect_manual_removals": True,
+            },
+            "preview_next": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [library, sibling]
+        deleterr_instance.state_manager.set_tagged_dates(
+            "Movies::radarr=Radarr",
+            {"1001": (datetime.now() - timedelta(days=2)).isoformat()},
+        )
+        deleterr_instance.state_manager.set_manual_removals("Movies::radarr=Radarr4K", {"1002"})
+        _wire_movies(
+            deleterr_instance,
+            [tagged],
+            [movie_a, movie_b],
+            {550: tagged, 551: kept},
+        )
+
+        _space, deleted, preview, *_ = _run(deleterr_instance, library, [movie_a, movie_b])
+
+        assert deleted == []
+        assert [item["title"] for item in preview] == []
+
     def test_incomplete_collection_scan_does_not_clear_keeps(self, deleterr_instance):
         """An empty candidate list from a failed collection scan must not expire keeps."""
         from app.media_cleaner import COLLECTIONS_UNAVAILABLE
