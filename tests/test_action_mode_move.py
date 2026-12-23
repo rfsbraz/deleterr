@@ -327,7 +327,7 @@ class TestMove:
             move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
         )
 
-        moved, deleted, _space, archive_refresh = deleterr._after_death_row_archive(
+        moved, deleted, _space, archive_refresh, _archive_preview = deleterr._after_death_row_archive(
             library, MagicMock(), "movie", 1000, [dict(MOVIE)]
         )
 
@@ -484,6 +484,71 @@ class TestLeavingSoonAndFreeUp:
 
         assert [item["title"] for item in moved] == ["Movie A"]
         radarr.move_movie.assert_not_called()
+
+    def test_recovered_move_is_not_reported_as_saved(self, cleaner, config, tmp_path):
+        from app.deleterr import Deleterr
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {"root_folder": "/data/archive/movies", "media_type": "movie", "library": "Movies"},
+        )
+        deleterr = object.__new__(Deleterr)
+        deleterr.config = config
+        deleterr.media_server = MagicMock()
+        deleterr.media_cleaner = cleaner
+        deleterr.state_manager = MagicMock()
+        deleterr.state_manager.get_tagged_dates.return_value = {"1001": "2020-01-01T00:00:00"}
+        deleterr.state_manager.resolve_tagged_dates.return_value = {"1001": "2020-01-01T00:00:00"}
+        plex_item = MagicMock(ratingKey=1001, title="Movie A", year=2020)
+        deleterr.media_server.get_library.return_value = MagicMock()
+        deleterr.media_server.get_guids.return_value = {"tmdb_id": 550}
+        deleterr._get_death_row_items = MagicMock(return_value=[plex_item])
+        deleterr._get_deletion_candidates = MagicMock(return_value=[])
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movies.return_value = [ARCHIVED_MOVIE]
+        radarr.get_movie_by_id.return_value = ARCHIVED_MOVIE
+        radarr.get_movie.return_value = [ARCHIVED_MOVIE]
+        library = {**_movie_library(), "leaving_soon": {"collection": {"name": "Leaving Soon"}}}
+
+        with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
+            _space, moved, _preview, saved, *_rest = deleterr._process_death_row(
+                library, radarr, "movie"
+            )
+
+        assert [item["title"] for item in moved] == ["Movie A"]
+        assert saved == []
+
+    def test_dry_run_report_includes_the_archive_stage_preview(self, config):
+        from app.deleterr import Deleterr
+
+        config.settings["dry_run"] = True
+        config.settings["libraries"] = [_movie_library(
+            leaving_soon={"collection": {"name": "Leaving Soon"}},
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        )]
+        deleterr = object.__new__(Deleterr)
+        deleterr.config = config
+        deleterr.report = MagicMock()
+        deleterr.radarr = {"Radarr": MagicMock()}
+        deleterr.media_cleaner = MagicMock()
+        deleterr.run_result = MagicMock()
+        deleterr.libraries_processed = 0
+        deleterr.libraries_failed = 0
+        deleterr.library_failures = []
+        deleterr._process_death_row = MagicMock(return_value=(0, [], [], [], [], []))
+        deleterr._after_death_row_archive = MagicMock(
+            return_value=([], [], 0, None, [dict(ARCHIVED_MOVIE)])
+        )
+        deleterr._process_library_leaving_soon = MagicMock()
+        deleterr._record_library_actions = MagicMock()
+        deleterr._refresh_archive_leaving_soon = MagicMock()
+
+        deleterr.process_radarr()
+
+        preview = deleterr.report.add_library.call_args.args[4]
+        assert [item["title"] for item in preview] == ["Movie A"]
 
     def test_free_up_reports_a_finished_move_when_disks_are_already_free(self, cleaner, config, tmp_path):
         from app.state import StateManager

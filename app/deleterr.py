@@ -884,6 +884,9 @@ class Deleterr:
             self.media_cleaner._forget_recovered_moves(
                 library, media_type, media_instance, recovered_items
             )
+            saved = self._saved_without_recovered_moves(
+                saved, recovered_items, media_instance, media_type
+            )
             return space + recovered_space, deleted, preview, saved, prior, foreign
 
         if not library_meets_disk_space_threshold(library, media_instance):
@@ -1559,6 +1562,30 @@ class Deleterr:
             all_death_row_plex_items, foreign_plex_items,
         )
 
+    def _saved_without_recovered_moves(self, saved, recovered_items, media_instance, media_type):
+        """Drop recovered moves from saved-item notifications.
+
+        Recovery takes the title out of the candidate list, so an expired Leaving
+        Soon timer would otherwise look like the title was saved from deletion.
+        """
+        if not saved or not recovered_items:
+            return list(saved or [])
+        recovered_ids = {item.get("id") for item in recovered_items}
+        kept = []
+        for plex_item in saved:
+            if media_type == "movie":
+                media = self._lookup_radarr_movie(plex_item, media_instance)
+            else:
+                media = self._lookup_sonarr_series(plex_item, media_instance)
+            if isinstance(media, dict) and media.get("id") in recovered_ids:
+                logger.info(
+                    "'%s' finished moving to the archive and is not saved from deletion",
+                    getattr(plex_item, "title", "Unknown"),
+                )
+                continue
+            kept.append(plex_item)
+        return kept
+
     def _get_deletion_candidates(self, library, media_instance, plex_library, media_type, all_data=None, limit=None):
         """
         Get items that currently match deletion rules (unified for movies and shows).
@@ -1711,8 +1738,9 @@ class Deleterr:
         self.media_cleaner.last_moved = moved
         self.media_cleaner.last_archive_deleted = []
         if archive is None:
-            return moved, remaining, space, None
+            return moved, remaining, space, None, None
         archive_refresh = None
+        archive_preview = []
         if archive.get("leaving_soon"):
             archive_space, archive_deleted, archive_preview, saved, prior_death_row, foreign = (
                 self._process_death_row(archive, media_instance, media_type, all_data)
@@ -1728,15 +1756,15 @@ class Deleterr:
                     archive, prior_death_row, foreign
                 )
         elif media_type == "movie":
-            archive_space, archive_deleted, _preview = self.media_cleaner.process_library_movies(
+            archive_space, archive_deleted, archive_preview = self.media_cleaner.process_library_movies(
                 archive, media_instance
             )
         else:
-            archive_space, archive_deleted, _preview = self.media_cleaner.process_library(
+            archive_space, archive_deleted, archive_preview = self.media_cleaner.process_library(
                 archive, media_instance, all_data if all_data is not None else media_instance.get_series()
             )
         self.media_cleaner.last_archive_deleted = list(archive_deleted)
-        return moved, list(archive_deleted), space + archive_space, archive_refresh
+        return moved, list(archive_deleted), space + archive_space, archive_refresh, archive_preview
 
     def _refresh_archive_leaving_soon(self, archive_refresh):
         """Rewrite the archive Leaving Soon collection after completed actions are recorded."""
@@ -1802,6 +1830,17 @@ class Deleterr:
     def _report_library_actions(self, library, media_type, instance, moved, deleted, preview):
         self.report.add_library(library, media_type, instance, deleted, preview, moved=moved)
 
+    def _preview_for_report(self, preview, archive_preview):
+        """Include archive-stage previews in the dry-run report.
+
+        Each stage still refreshes its own Leaving Soon collection. The report
+        lists both stages so a run that only schedules archive deletions is not
+        shown as empty.
+        """
+        if preview is None and not archive_preview:
+            return None
+        return list(preview or []) + list(archive_preview or [])
+
     def process_radarr(self):
         for name, radarr in self.radarr.items():
             logger.info(f"Processing radarr instance: '{name}'")
@@ -1827,6 +1866,7 @@ class Deleterr:
                     leaving_soon_config = library.get("leaving_soon")
 
                     archive_refresh = None
+                    archive_preview = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
@@ -1834,7 +1874,7 @@ class Deleterr:
                         )
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
-                        moved, deleted, space, archive_refresh = self._after_death_row_archive(
+                        moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, radarr, "movie", space, deleted
                         )
                         # The archive stage reuses the death-row flags. Restore the
@@ -1877,7 +1917,10 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self._report_library_actions(library, "movie", name, moved, deleted, preview)
+                        self._report_library_actions(
+                            library, "movie", name, moved, deleted,
+                            self._preview_for_report(preview, archive_preview),
+                        )
 
                     self.libraries_processed += 1
                     # Log library completion time
@@ -1932,6 +1975,7 @@ class Deleterr:
                     leaving_soon_config = library.get("leaving_soon")
 
                     archive_refresh = None
+                    archive_preview = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
@@ -1939,7 +1983,7 @@ class Deleterr:
                         )
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
-                        moved, deleted, space, archive_refresh = self._after_death_row_archive(
+                        moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, sonarr, "show", space, deleted, unfiltered_all_show_data
                         )
                         # The archive stage reuses the death-row flags. Restore the
@@ -1982,7 +2026,10 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self._report_library_actions(library, "show", name, moved, deleted, preview)
+                        self._report_library_actions(
+                            library, "show", name, moved, deleted,
+                            self._preview_for_report(preview, archive_preview),
+                        )
 
                     self.libraries_processed += 1
                     # Log library completion time
