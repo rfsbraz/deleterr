@@ -686,6 +686,26 @@ class TestApplyShows:
         assert instance.plan.deferred[0]["reason"] == "deferred by max_actions_per_run"
         assert instance.library_failures
 
+    def test_series_type_mismatch_is_skipped_not_deferred(self):
+        plan = plan_from_show_run()
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 11
+        ]
+
+        def mismatch(config, cleaner, sonarr):
+            shows = series()
+            shows[0] = {**shows[0], "seriesType": "anime"}
+            sonarr.get_series.return_value = shows
+
+        instance, sonarr, _ = apply_shows(plan, setup=mismatch)
+
+        sonarr.del_series.assert_not_called()
+        assert instance.plan.applied == []
+        assert instance.plan.deferred == []
+        assert instance.plan.skipped[0]["arr_id"] == 11
+        assert instance.plan.skipped[0]["reason"] == "series_type: anime"
+        assert instance.library_failures == []
+
 
 class TestApplyCommand:
     @pytest.fixture
@@ -1117,6 +1137,27 @@ class TestApplyFailurePaths:
             for item in plan_result.skipped
         )
 
+    def test_series_type_skip_finishes_apply_and_deletes_the_plan(self, monkeypatch, tmp_path):
+        plan = plan_from_show_run()
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 11
+        ]
+        write_plan(tmp_path / "plan.json", plan)
+        config, cleaner, sonarr = build_show(dry_run=False)
+        shows = series()
+        shows[0] = {**shows[0], "seriesType": "anime"}
+        sonarr.get_series.return_value = shows
+
+        code, plan_path, plan_result = self._run_main(
+            monkeypatch, tmp_path, config, cleaner, sonarr, "show"
+        )
+
+        assert code == 0
+        assert not plan_path.exists()
+        sonarr.del_series.assert_not_called()
+        assert plan_result.deferred == []
+        assert plan_result.skipped[0]["reason"] == "series_type: anime"
+
 
 class TestApplyLeavingSoonSafety:
     def test_unplanned_manual_removals_stay_in_state(self, tmp_path):
@@ -1460,3 +1501,30 @@ class TestApplyLeavingSoonSafety:
         list(cleaner._keep_collections_together(library, [(movie, plex_item(1, "Old Western", "movie"))]))
 
         assert cleaner.plan.skip_notes[("Films", None, 1)].startswith("keep_collections_together")
+
+    def test_blocked_collection_sibling_is_skipped_not_deferred(self):
+        library = movie_library(keep_collections_together=True)
+        plan = plan_from_movie_run(library)
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 1
+        ]
+
+        def blocked_collection(config, cleaner, radarr):
+            items = [plex_item(key, title, "movie") for key, (title, *_rest) in FILMS.items()]
+            plex_library = cleaner.get_plex_library.return_value
+            plex_library.all.return_value = items
+            collection = MagicMock(title="Westerns")
+            collection.items.return_value = [items[0], items[1]]
+            plex_library.collections.return_value = [collection]
+            cleaner.watch_provider.get_activity.return_value["plex://movie/2"] = {
+                "last_watched": NOW - timedelta(days=2), "title": "Dusty Comedy", "year": 2001,
+            }
+
+        instance, radarr, _ = apply_movies(plan, library=library, setup=blocked_collection)
+
+        radarr.del_movie.assert_not_called()
+        assert instance.plan.applied == []
+        assert instance.plan.deferred == []
+        assert instance.plan.skipped[0]["arr_id"] == 1
+        assert instance.plan.skipped[0]["reason"].startswith("keep_collections_together")
+        assert instance.library_failures == []

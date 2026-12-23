@@ -895,12 +895,18 @@ class MediaCleaner:
         )
 
     def filter_shows(self, library, unfiltered_all_show_data):
-        return [
-            show
-            for show in unfiltered_all_show_data
-            if show["seriesType"]
-               == library.get("series_type", DEFAULT_SONARR_SERIES_TYPE)
-        ]
+        wanted = library.get("series_type", DEFAULT_SONARR_SERIES_TYPE)
+        kept = []
+        for show in unfiltered_all_show_data:
+            if show["seriesType"] == wanted:
+                kept.append(show)
+            else:
+                # Apply re-checks every planned title. A series-type mismatch
+                # is a skip, not an unfinished action.
+                self._plan_note(
+                    library, show, f"series_type: {show.get('seriesType')}"
+                )
+        return kept
 
     def get_ordered_candidates(self, library, media_instance, media_type, all_data=None):
         """
@@ -3215,7 +3221,7 @@ class MediaCleaner:
         logger.debug(
             f"{len(qualified) - len(ordered)} movies kept because another member of their collection does not qualify"
         )
-        if self.report is not None:
+        if self.report is not None or getattr(self, "plan", None) is not None:
             for media_data, item in qualified:
                 if str(item.ratingKey) in blocked:
                     self._rejected(
