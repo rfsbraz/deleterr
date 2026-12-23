@@ -247,20 +247,30 @@ class OnDemandCleaner:
         for library in self.config.settings.get("libraries", []):
             if not moves_to_archive(library) or self.is_dry_run:
                 continue
-            instance, media_type, all_data = self._resolve_library(library, series_cache)
-            if instance is None:
+            library_name = library.get("name", "Unknown")
+            try:
+                instance, media_type, all_data = self._resolve_library(library, series_cache)
+                if instance is None:
+                    continue
+                _space, moved = self.media_cleaner.recover_outstanding_archive_moves(
+                    library, instance, media_type, all_data
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to recover outstanding moves for library '{library_name}': {e}"
+                )
+                self.libraries_failed += 1
                 continue
-            _space, moved = self.media_cleaner.recover_outstanding_archive_moves(
-                library, instance, media_type, all_data
-            )
             if not moved:
                 continue
             recovered = True
             instance_name = library.get("radarr") or library.get("sonarr") or "Unknown"
-            library_name = library.get("name", "Unknown")
             factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
             for item in moved:
                 self.run_result.add_moved(factory(item, library_name, instance_name))
+            self.media_cleaner._forget_recovered_moves(
+                library, media_type, instance, moved
+            )
         return recovered
 
     def _resolve_library(self, library, series_cache):

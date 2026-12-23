@@ -404,15 +404,28 @@ class Deleterr:
         if getattr(self, "_death_row_read_failed", False):
             return list(foreign_plex_items or [])
 
+        live_by_key = {}
+        for item in live_items or []:
+            key = getattr(item, "ratingKey", None)
+            if key is not None:
+                live_by_key[key] = item
+
         refreshed = []
         seen = set()
-        for item in list(foreign_plex_items or []) + list(live_items or []):
+        # A stale snapshot can still name an item the archive stage already
+        # deleted. Keep a foreign item only while it is still on the live row.
+        for item in foreign_plex_items or []:
             key = getattr(item, "ratingKey", None)
-            if key is None or key in seen:
+            if key is None or key in seen or key not in live_by_key:
                 continue
-            if str(key) in sibling_keys or item in (foreign_plex_items or []):
-                refreshed.append(item)
-                seen.add(key)
+            refreshed.append(live_by_key[key])
+            seen.add(key)
+        for item in live_items or []:
+            key = getattr(item, "ratingKey", None)
+            if key is None or key in seen or str(key) not in sibling_keys:
+                continue
+            refreshed.append(item)
+            seen.add(key)
         return refreshed
 
     def _sibling_owned_rating_keys(self, library, state_key):
@@ -676,6 +689,9 @@ class Deleterr:
             deleted = list(recovered_items) + [
                 item for item in deleted if item.get("id") not in recovered_ids
             ]
+            self.media_cleaner._forget_recovered_moves(
+                library, media_type, media_instance, recovered_items
+            )
             return space + recovered_space, deleted, preview, saved, prior, foreign
 
         if not library_meets_disk_space_threshold(library, media_instance):

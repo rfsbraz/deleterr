@@ -929,6 +929,9 @@ class MediaCleaner:
             self._note_disk_threshold(library)
             if recovered:
                 self.last_moved = list(recovered)
+                self._forget_recovered_moves(
+                    library, "show", sonarr_instance, recovered
+                )
                 return recovered_space, recovered, []
             return 0, [], []
 
@@ -941,6 +944,7 @@ class MediaCleaner:
         if not all_show_data:
             if recovered:
                 self.last_moved = list(recovered)
+                self._forget_recovered_moves(library, "show", sonarr_instance, recovered)
                 return recovered_space, recovered, []
             return 0, [], []
 
@@ -977,6 +981,9 @@ class MediaCleaner:
         logger.info(f"Got {len(show_activity)} items in tautulli activity")
         self.guard_empty_watch_activity(library, show_activity, plex_library.totalSize)
 
+        library, max_actions_per_run = self._budget_after_recovery(
+            library, max_actions_per_run, recovered
+        )
         space, deleted, preview = self.process_shows(
             library,
             sonarr_instance,
@@ -991,6 +998,10 @@ class MediaCleaner:
             plex_watchlist_items=plex_watchlist_items,
         )
         space, deleted = self._include_recovered_moves(space, deleted, recovered_space, recovered)
+        if recovered:
+            self._forget_recovered_moves(
+                library, "show", sonarr_instance, recovered
+            )
         return self._with_archive_delete(
             library, space, deleted, preview,
             lambda archive: self.process_library(
@@ -1181,6 +1192,9 @@ class MediaCleaner:
             self._note_disk_threshold(library)
             if recovered:
                 self.last_moved = list(recovered)
+                self._forget_recovered_moves(
+                    library, "movie", radarr_instance, recovered
+                )
                 return recovered_space, recovered, []
             return 0, [], []
 
@@ -1214,6 +1228,9 @@ class MediaCleaner:
         movie_activity = self.get_movie_activity(library, movies_library)
         self.guard_empty_watch_activity(library, movie_activity, movies_library.totalSize)
 
+        library, max_actions_per_run = self._budget_after_recovery(
+            library, max_actions_per_run, recovered
+        )
         space, deleted, preview = self.process_movies(
             library,
             radarr_instance,
@@ -1227,6 +1244,10 @@ class MediaCleaner:
             plex_watchlist_items=plex_watchlist_movies,
         )
         space, deleted = self._include_recovered_moves(space, deleted, recovered_space, recovered)
+        if recovered:
+            self._forget_recovered_moves(
+                library, "movie", radarr_instance, recovered
+            )
         return self._with_archive_delete(
             library, space, deleted, preview,
             lambda archive: self.process_library_movies(archive, radarr_instance),
@@ -1285,6 +1306,19 @@ class MediaCleaner:
             return
         archive["max_actions_per_run"] = remaining
 
+    def _budget_after_recovery(self, library, max_actions_per_run, recovered):
+        """Count moves finished from an earlier run against this run's action limit."""
+        if not recovered:
+            return library, max_actions_per_run
+        library = {**library, "_prior_actions": len(recovered)}
+        if not max_actions_per_run:
+            return library, max_actions_per_run
+        remaining = max_actions_per_run - len(recovered)
+        if remaining <= 0:
+            library["_no_actions"] = True
+            return library, max_actions_per_run
+        return library, remaining
+
     def _include_recovered_moves(self, space, deleted, recovered_space, recovered):
         """Keep moves recovered before the disk gate in this library's result."""
         if not recovered:
@@ -1295,13 +1329,16 @@ class MediaCleaner:
         ]
         return space + recovered_space, merged
 
-    def _scan_after_moves(self, library, moved_items, media_instance=None):
+    def _scan_after_moves(self, library, moved_items, media_instance=None, forget=True):
         if moves_to_archive(library) and moved_items and not self.config.settings.get("dry_run", True):
-            if self.scan_plex_library(library) and media_instance is not None:
+            scanned = self.scan_plex_library(library)
+            if scanned and forget and media_instance is not None:
                 media_type = "movie" if library.get("radarr") else "show"
                 self._forget_recorded_archive_moves(
                     library, media_type, media_instance, moved_items
                 )
+            return scanned
+        return False
 
     def process_movies(
             self,
@@ -1567,6 +1604,16 @@ class MediaCleaner:
         instance = library.get("radarr") or library.get("sonarr") or "unknown"
         return f"{instance}:{media_type}:{item_id}"
 
+    def _parse_archive_move_key(self, key):
+        """Split ``instance:media_type:item_id``. Instance names may contain colons."""
+        parts = str(key).rsplit(":", 2)
+        if len(parts) != 3 or not parts[0] or parts[1] not in {"movie", "show"}:
+            return None
+        try:
+            return parts[0], parts[1], int(parts[2])
+        except ValueError:
+            return None
+
     def _state(self):
         if self.state_manager is None:
             from app.state import StateManager
@@ -1582,6 +1629,7 @@ class MediaCleaner:
             {
                 "root_folder": move_root_folder(library),
                 "media_type": media_type,
+                "library": library.get("name"),
             },
         )
 
@@ -1594,12 +1642,12 @@ class MediaCleaner:
         for key, payload in outstanding.items():
             if not isinstance(payload, dict) or payload.get("media_type") != media_type:
                 continue
-            parts = str(key).split(":")
-            if len(parts) != 3 or parts[0] != str(instance_name):
+            parsed = self._parse_archive_move_key(key)
+            if parsed is None or parsed[0] != str(instance_name):
                 continue
-            try:
-                item_id = int(parts[2])
-            except ValueError:
+            item_id = parsed[2]
+            recorded_library = payload.get("library")
+            if recorded_library and recorded_library != library.get("name"):
                 continue
             if item_id in scanned_ids and (media_instance, item_id) in self.files_moved:
                 state.forget_archive_move(key)
@@ -1623,6 +1671,7 @@ class MediaCleaner:
                 if media_type == "movie"
                 else media_instance.get_series()
             )
+        self._recovery_scan_succeeded = False
         if media_type == "movie":
             self._radarr_commands(
                 media_instance, library.get("name", "Movies"), refresh=True
@@ -1631,8 +1680,20 @@ class MediaCleaner:
             library, media_instance, items, media_type
         )
         if moved:
-            self._scan_after_moves(library, moved, media_instance)
+            # Scan now so the files stay playable, but keep the records until
+            # the caller has retained the recovered moves in the run result.
+            self._recovery_scan_succeeded = self._scan_after_moves(
+                library, moved, media_instance, forget=False
+            )
+            self.last_moved = list(moved)
         return space, moved
+
+    def _forget_recovered_moves(self, library, media_type, media_instance, moved_items):
+        """Clear recovered records only after the scan succeeded and the caller retained them."""
+        if getattr(self, "_recovery_scan_succeeded", False):
+            self._forget_recorded_archive_moves(
+                library, media_type, media_instance, moved_items
+            )
 
     def forget_archive_move(self, library, item_id, media_type):
         """Drop one outstanding move after it has been reported and scanned."""
@@ -1847,8 +1908,14 @@ class MediaCleaner:
             stored_root = payload.get("root_folder")
             if stored_root and normalize_path(stored_root) != normalize_path(root_folder):
                 continue
+            recorded_library = payload.get("library")
+            if recorded_library and recorded_library != library.get("name"):
+                continue
+            current = self._current_move_item(media_instance, item, media_type)
+            if current is None:
+                continue
             if not self._outstanding_move_finished(
-                media_instance, item, root_folder, media_type
+                media_instance, current, root_folder, media_type
             ):
                 if media_type == "movie":
                     state = self._radarr_move_state(
@@ -1858,15 +1925,34 @@ class MediaCleaner:
                         self._state().forget_archive_move(key)
                 continue
             self.files_moved.add((media_instance, item["id"]))
-            moved.append(item)
+            moved.append(current)
             if media_type == "movie":
-                saved_space += item.get("sizeOnDisk", 0)
+                saved_space += current.get("sizeOnDisk", item.get("sizeOnDisk", 0))
             else:
-                saved_space += item.get("statistics", {}).get("sizeOnDisk", 0)
+                saved_space += current.get("statistics", {}).get(
+                    "sizeOnDisk", item.get("statistics", {}).get("sizeOnDisk", 0)
+                )
             logger.info(
-                f"'{item.get('title', 'Unknown')}' finished moving to '{root_folder}' after an earlier run"
+                f"'{current.get('title', item.get('title', 'Unknown'))}' finished moving to '{root_folder}' after an earlier run"
             )
         return saved_space, moved
+
+    def _current_move_item(self, media_instance, item, media_type):
+        """Fetch the current Radarr or Sonarr record before confirming a finished move."""
+        item_id = item.get("id")
+        try:
+            if media_type == "movie":
+                current = media_instance.get_movie_by_id(item_id)
+            else:
+                current = media_instance.get_series_by_id(item_id)
+        except Exception as e:
+            logger.error(
+                f"Could not refresh '{item.get('title', 'Unknown')}' before confirming its move: {e}"
+            )
+            return None
+        if not isinstance(current, dict):
+            return None
+        return current
 
     def _outstanding_move_finished(self, media_instance, item, root_folder, media_type):
         """True when a previously started move is now in the archive and no longer running."""
@@ -1878,9 +1964,9 @@ class MediaCleaner:
             media_instance, item.get("id"), item.get("title", "Unknown")
         )
         # The path is updated when the move is queued, so a missing command is
-        # only treated as finished for a move this run already recorded as started.
-        # A running or unreadable command is not finished. A failed command is not either.
-        return state in {"completed", "absent"}
+        # not proof the files arrived. A running, unreadable, failed, or cleared
+        # command stays unresolved until Radarr reports the move completed.
+        return state == "completed"
 
     def _move_still_running(self, media_instance, item, root_folder, media_type):
         """True if this item has a confirmed move into ``root_folder`` that is still running.
