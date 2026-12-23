@@ -817,6 +817,23 @@ class TestPlanFileSafety:
         loaded.close()
         assert path.read_text(encoding="utf-8").endswith('"replaced": true}')
 
+    def test_consume_leaves_a_replacement_created_after_quarantine(self, tmp_path, monkeypatch):
+        path = self._plan(tmp_path)
+        loaded = load_plan(path)
+        real_rename = os.rename
+
+        def rename_then_replace(src, dst, *args, **kwargs):
+            result = real_rename(src, dst, *args, **kwargs)
+            if src == path.name:
+                path.write_text('{"plan_version": 1, "libraries": [], "replaced": true}', encoding="utf-8")
+            return result
+
+        monkeypatch.setattr("app.plan.os.rename", rename_then_replace)
+        loaded.consume()
+        loaded.close()
+
+        assert path.read_text(encoding="utf-8").endswith('"replaced": true}')
+
 
 class TestApplyFailurePaths:
     def _run_main(self, monkeypatch, tmp_path, config, cleaner, service, kind):
@@ -1090,6 +1107,104 @@ class TestApplyLeavingSoonSafety:
 
         assert seen == {"leaving_soon": 0, "labels": 0}
 
+    def test_unplanned_pending_move_keeps_its_outstanding_state(self, tmp_path):
+        from app.state import StateManager
+
+        library = movie_library(action_mode="move", move={"root_folder": "/data/archive/movies"})
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "move",
+                "would_delete": [],
+                "would_move": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+            }],
+        }
+        cleaner.plan = match_plan(plan, config.settings)
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr Test:movie:2",
+            {
+                "root_folder": "/data/archive/movies",
+                "media_type": "movie",
+                "library": "Films",
+            },
+        )
+        archived = {
+            **movies()[1],
+            "path": "/data/archive/movies/Dusty Comedy",
+            "movieFile": {"path": "/data/archive/movies/Dusty Comedy/Dusty Comedy.mkv"},
+        }
+        radarr.get_movies.return_value = [movies()[0], archived, movies()[2]]
+        radarr.get_movie_by_id.side_effect = lambda movie_id: archived if movie_id == 2 else movies()[0]
+        radarr.get_commands.return_value = [{
+            "id": 2,
+            "name": "BulkMoveMovie",
+            "status": "completed",
+            "body": {"movies": [{"movieId": 2}]},
+        }]
+
+        space, moved = cleaner._reconcile_pending_moves(
+            library, radarr, radarr.get_movies(), "movie"
+        )
+
+        assert moved == []
+        assert space == 0
+        assert cleaner.files_moved == set()
+        assert "Radarr Test:movie:2" in cleaner.state_manager.get_archive_moves()
+
+    def test_same_name_libraries_keep_separate_skip_and_failure_records(self):
+        movies_4k = movie_library(name="Movies", id="movies-4k")
+        movies_hd = movie_library(name="Movies", id="movies-hd", radarr="Radarr HD")
+        document = {
+            "plan_version": 1,
+            "libraries": [
+                {
+                    "name": "Movies",
+                    "id": "movies-4k",
+                    "type": "movie",
+                    "instance": "Radarr Test",
+                    "action_mode": "delete",
+                    "would_delete": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+                    "would_move": [],
+                },
+                {
+                    "name": "Movies",
+                    "id": "movies-hd",
+                    "type": "movie",
+                    "instance": "Radarr HD",
+                    "action_mode": "delete",
+                    "would_delete": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+                    "would_move": [],
+                },
+            ],
+        }
+        matched = match_plan(document, {"libraries": [movies_4k, movies_hd]})
+        movie = {"id": 1, "title": "Old Western", "year": 2001, "tmdbId": 1}
+        matched.note_skip(movies_4k, movie, "exclude.genre: western")
+        matched.note_failure(movies_hd, movie, "the delete or move did not finish")
+
+        radarr = MagicMock()
+        radarr.get_movies.return_value = movies()
+        instance = Deleterr.__new__(Deleterr)
+        instance.plan = matched
+        instance.library_failures = []
+        instance.run_result = MagicMock()
+        instance._record_plan_result(movies_4k, [], [], radarr, "movie")
+        instance._record_plan_result(movies_hd, [], [], radarr, "movie")
+
+        skipped = {(item["library"], item.get("reason")) for item in matched.skipped}
+        assert ("Movies", "exclude.genre: western") in skipped
+        assert not any(
+            item.get("reason") == "the delete or move did not finish" for item in matched.skipped
+        )
+        assert instance.library_failures == [
+            ("Movies", "planned delete of 'Old Western' did not finish: the delete or move did not finish")
+        ]
+
     def test_unplanned_recovered_move_is_not_recorded(self):
         library = movie_library(action_mode="move", move={"root_folder": "/data/archive/movies"})
         config, cleaner, radarr = build_movie(library=library, dry_run=False)
@@ -1245,4 +1360,4 @@ class TestApplyLeavingSoonSafety:
 
         list(cleaner._keep_collections_together(library, [(movie, plex_item(1, "Old Western", "movie"))]))
 
-        assert cleaner.plan.skip_notes[("Films", 1)].startswith("keep_collections_together")
+        assert cleaner.plan.skip_notes[("Films", None, 1)].startswith("keep_collections_together")

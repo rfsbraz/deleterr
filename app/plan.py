@@ -8,6 +8,7 @@ every planned item. Nothing outside the plan is deleted or moved.
 
 import json
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -48,11 +49,19 @@ class LoadedPlan:
             self._dir_fd = None
 
     def consume(self):
-        """Unlink the plan only when the directory entry is still the file that was read."""
+        """Unlink the plan only when the directory entry is still the file that was read.
+
+        The name is moved aside first so a replacement that appears after the
+        identity check cannot be deleted with the original.
+        """
         if self._dir_fd is None:
             raise PlanError(f"--apply {self.path} is no longer open")
+        quarantine = f".{self._name}.deleterr-consume-{os.getpid()}-{secrets.token_hex(8)}"
         try:
-            named = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
+            os.rename(
+                self._name, quarantine,
+                src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd,
+            )
         except FileNotFoundError as err:
             raise PlanError(
                 f"--apply {self.path} was removed before it could be deleted"
@@ -61,15 +70,56 @@ class LoadedPlan:
             raise PlanError(
                 f"--apply {self.path} cannot be checked before deletion: {err.strerror}"
             ) from err
+        try:
+            named = os.stat(quarantine, dir_fd=self._dir_fd, follow_symlinks=False)
+        except OSError as err:
+            self._restore_quarantine(quarantine)
+            raise PlanError(
+                f"--apply {self.path} cannot be checked before deletion: {err.strerror}"
+            ) from err
         if (
             not stat.S_ISREG(named.st_mode)
             or named.st_dev != self._dev
             or named.st_ino != self._ino
         ):
+            restored = self._restore_quarantine(quarantine)
+            if restored:
+                raise PlanError(
+                    f"--apply {self.path} was replaced after it was read; the replacement was left in place"
+                )
             raise PlanError(
-                f"--apply {self.path} was replaced after it was read; the replacement was left in place"
+                f"--apply {self.path} was replaced after it was read; "
+                f"the replacement was left at {quarantine}"
             )
-        os.unlink(self._name, dir_fd=self._dir_fd)
+        try:
+            os.unlink(quarantine, dir_fd=self._dir_fd)
+        except OSError as err:
+            raise PlanError(
+                f"--apply {self.path} cannot be deleted: {err.strerror}"
+            ) from err
+
+    def _restore_quarantine(self, quarantine):
+        """Put a mismatched directory entry back when the original name is free."""
+        try:
+            os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
+            return False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        try:
+            os.link(
+                quarantine, self._name,
+                src_dir_fd=self._dir_fd, dst_dir_fd=self._dir_fd,
+                follow_symlinks=False,
+            )
+        except OSError:
+            return False
+        try:
+            os.unlink(quarantine, dir_fd=self._dir_fd)
+        except OSError:
+            return False
+        return True
 
 
 def load_plan(path):
@@ -240,6 +290,15 @@ def match_plan(plan, settings):
     return ApplyPlan(plan, matched)
 
 
+def library_note_key(library, arr_id):
+    """Identify a title inside one library, including same-name siblings."""
+    return (
+        library.get("name", "Unknown"),
+        library.get("_parent_id", library.get("id")),
+        arr_id,
+    )
+
+
 def ids_match(planned, media):
     """True when arr_id matches and every planned external id is present and equal."""
     if not _positive_int(planned.get("arr_id")) or planned.get("arr_id") != media.get("id"):
@@ -310,7 +369,7 @@ class ApplyPlan:
         return False
 
     def note_skip(self, library, media, reason):
-        key = (library.get("name", "Unknown"), media.get("id"))
+        key = library_note_key(library, media.get("id"))
         self.skip_notes.setdefault(key, reason)
 
     def record_applied(self, library, media, action):
@@ -325,6 +384,7 @@ class ApplyPlan:
     def note_failure(self, library, media, reason):
         self.failures.append({
             "library": library.get("name", "Unknown"),
+            "library_id": library.get("_parent_id", library.get("id")),
             "title": media.get("title"),
             "year": media.get("year"),
             "arr_id": media.get("id"),

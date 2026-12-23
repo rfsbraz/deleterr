@@ -1902,7 +1902,7 @@ class Deleterr:
         """Log which planned titles were applied and which were skipped, with the reason."""
         if self.plan is None:
             return
-        from app.plan import ids_match
+        from app.plan import ids_match, library_note_key
         from app.media_cleaner import moves_to_archive
 
         current_items = (
@@ -1935,10 +1935,13 @@ class Deleterr:
                     action, planned_item.get("title"), library.get("name", "Unknown"),
                 )
                 continue
+            library_id = library.get("_parent_id", library.get("id"))
             failure = next(
                 (
                     item for item in self.plan.failures
-                    if item.get("library") == library.get("name", "Unknown") and item.get("arr_id") == arr_id
+                    if item.get("library") == library.get("name", "Unknown")
+                    and item.get("library_id") == library_id
+                    and item.get("arr_id") == arr_id
                 ),
                 None,
             )
@@ -1951,7 +1954,7 @@ class Deleterr:
                 self.library_failures.append((library.get("name", "Unknown"), message))
                 continue
             media = current.get(arr_id)
-            note = self.plan.skip_notes.get((library.get("name", "Unknown"), arr_id))
+            note = self.plan.skip_notes.get(library_note_key(library, arr_id))
             if media is None:
                 reason = f"missing from {service}"
             elif not ids_match(planned_item, media):

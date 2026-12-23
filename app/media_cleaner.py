@@ -1948,6 +1948,11 @@ class MediaCleaner:
         saved_space = 0
         if not isinstance(items, list):
             return 0, []
+        plan = getattr(self, "plan", None)
+        if plan is not None and hasattr(plan, "allows"):
+            # Filter before waiting, marking files_moved, or forgetting state.
+            # Rule evaluation still sees the full library list.
+            items = [item for item in items if self._plan_allows(library, item)]
         outstanding = self._state().get_archive_moves()
         for item in items:
             if (media_instance, item.get("id")) in self.files_moved:
