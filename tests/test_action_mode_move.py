@@ -1032,6 +1032,26 @@ class TestLeavingSoonAndFreeUp:
         assert moved == []
         assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
 
+    def test_sidecar_file_does_not_confirm_a_completed_move(self, cleaner, tmp_path):
+        archive = tmp_path / "archive"
+        movie_dir = archive / "Movie A"
+        movie_dir.mkdir(parents=True)
+        (movie_dir / "Movie A.nfo").write_text("poster metadata")
+        movie = {
+            **ARCHIVED_MOVIE,
+            "path": str(movie_dir),
+            "movieFile": {"path": str(movie_dir / "Movie A.mkv")},
+        }
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movie_by_id.return_value = movie
+
+        freed = cleaner.process_movie(
+            _movie_library(move={"root_folder": str(archive)}), radarr, dict(MOVIE), 1, 10
+        )
+
+        assert freed is None
+        assert (radarr, 101) not in cleaner.files_moved
+
     def test_archive_candidate_checks_reuse_one_outstanding_move_snapshot(self, cleaner, tmp_path):
         from app.state import StateManager
 
@@ -1187,6 +1207,44 @@ class TestLeavingSoonAndFreeUp:
             ))
 
         assert candidates == []
+
+    def test_archive_delete_waits_when_a_completed_move_left_no_movie_file(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        archive_root = tmp_path / "archive"
+        movie_dir = archive_root / "Movie A"
+        movie_dir.mkdir(parents=True)
+        movie = {
+            **ARCHIVED_MOVIE,
+            "path": str(movie_dir),
+            "movieFile": {"path": str(movie_dir / "Movie A.mkv")},
+        }
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {
+                "root_folder": str(archive_root),
+                "media_type": "movie",
+                "library": "Movies",
+                "rule": "Movies::radarr=Radarr",
+            },
+        )
+        archive = archive_delete_library(_movie_library(
+            move={"root_folder": str(archive_root), "last_watched_threshold": 365},
+        ))
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        radarr = _completed_radarr_move(MagicMock())
+
+        with patch.object(cleaner, "_find_plex_item", return_value=MagicMock()), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=[movie]):
+            candidates = list(cleaner.process_library_rules(
+                archive, plex_library, [movie], {}, {}, radarr_instance=radarr
+            ))
+
+        assert candidates == []
+        assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
 
     def test_partial_move_failure_still_reports_a_recovered_move(self, config):
         from app.deleterr import Deleterr
