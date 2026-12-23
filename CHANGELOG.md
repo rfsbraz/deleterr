@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7](https://github.com/rfsbraz/deleterr/compare/v0.3.6...v0.3.7) (2026-12-23)
+
+
+### Features
+
+* keep titles that are on a readable Plex watchlist ([#483](https://github.com/rfsbraz/deleterr/issues/483)) ([d1909ec](https://github.com/rfsbraz/deleterr/commit/d1909ec65b7a4de4a5a42c0fef7f08b276b4827d))
+* **leaving-soon:** add leaving-&lt;N&gt;d countdown labels for Kometa overlays ([#487](https://github.com/rfsbraz/deleterr/issues/487)) ([cb7b6b5](https://github.com/rfsbraz/deleterr/commit/cb7b6b56e15e29b8aae16e8bde9ac0843ec7b440)), closes [#308](https://github.com/rfsbraz/deleterr/issues/308)
+* match titles by resolution, codec and bitrate ([#482](https://github.com/rfsbraz/deleterr/issues/482)) ([e2fdd15](https://github.com/rfsbraz/deleterr/commit/e2fdd156ae603252d876168a100c6228170234fd))
+* **sonarr:** add import list exclusion on delete ([#484](https://github.com/rfsbraz/deleterr/issues/484)) ([5a27013](https://github.com/rfsbraz/deleterr/commit/5a27013b8bc60a49cb1d4a617b2a0396f71ed9f6))
+
+
+### Bug Fixes
+
+* **config:** make the example Movies config pass startup validation ([#477](https://github.com/rfsbraz/deleterr/issues/477)) ([d004e76](https://github.com/rfsbraz/deleterr/commit/d004e76a6d0203528fa45548eead3399c0b45e10))
+* **sonarr:** honor action_delay after skipped show deletions ([#479](https://github.com/rfsbraz/deleterr/issues/479)) ([db88361](https://github.com/rfsbraz/deleterr/commit/db88361a5a86364aa5a44403c90c08fd374ac48d))
+
 ## [0.3.6](https://github.com/rfsbraz/deleterr/compare/v0.3.5...v0.3.6) (2026-12-20)
 
 
