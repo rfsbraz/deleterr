@@ -2938,11 +2938,18 @@ class MediaCleaner:
                 command_state = self._radarr_move_state(
                     radarr_instance, media_data.get("id"), media_data.get("title", "Unknown")
                 )
+            unconfirmed_move = False
+            if only_root and radarr_instance is not None and command_state != "completed":
+                move_key = self._archive_move_key(
+                    library_config, media_data.get("id"), "movie"
+                )
+                unconfirmed_move = move_key in self._state().get_archive_moves()
             if only_root is not None and (
                 not only_root
                 or not item_in_root_folder(media_data, only_root)
                 or item_move_unfinished(media_data, only_root)
                 or command_state in {"running", "unknown", "failed"}
+                or unconfirmed_move
             ):
                 logger.debug(
                     f"{media_data['title']} ({media_data['year']}) is not ready in '{only_root}', skipping"

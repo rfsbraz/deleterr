@@ -908,6 +908,54 @@ class TestLeavingSoonAndFreeUp:
 
         assert preserved == [kept]
 
+    def test_archive_delete_waits_while_a_move_record_is_unconfirmed(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {"root_folder": "/data/archive/movies", "media_type": "movie", "library": "Movies"},
+        )
+        archive = archive_delete_library(_movie_library(
+            move={"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        ))
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        radarr = MagicMock()
+        radarr.get_commands.return_value = []
+
+        with patch.object(cleaner, "_find_plex_item", return_value=MagicMock()), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=[ARCHIVED_MOVIE]):
+            candidates = list(cleaner.process_library_rules(
+                archive, plex_library, [ARCHIVED_MOVIE], {}, {}, radarr_instance=radarr
+            ))
+
+        assert candidates == []
+
+    def test_partial_move_failure_still_reports_a_recovered_move(self, config):
+        from app.deleterr import Deleterr
+        from app.modules.notifications.models import RunResult
+
+        deleterr = object.__new__(Deleterr)
+        deleterr.run_result = RunResult()
+        deleterr.media_cleaner = MagicMock()
+        deleterr.media_cleaner.last_moved = [dict(MOVIE), {**MOVIE, "id": 102, "title": "Movie B"}]
+        deleterr.media_cleaner.last_archive_deleted = []
+        library = _movie_library()
+        error = PartialDeletionError(
+            RuntimeError("radarr down"),
+            1000,
+            [{**MOVIE, "id": 102, "title": "Movie B"}],
+            moved=True,
+        )
+
+        deleterr._record_partial_library_result(
+            library, error, "Movies", "Radarr", "movie"
+        )
+
+        assert [item.title for item in deleterr.run_result.moved_items] == ["Movie B", "Movie A"]
+
 
 class TestConfigAndReport:
     def test_missing_root_folder_is_a_startup_error(self):

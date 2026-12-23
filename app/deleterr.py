@@ -1426,7 +1426,6 @@ class Deleterr:
     def _record_partial_library_result(self, library, error, library_name, instance_name, media_type):
         """Keep completed moves and deletions when a library fails mid-run."""
         factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
-        recorded_moves = False
         saved_space = 0
         moved_space = 0
         if isinstance(error, PartialDeletionError):
@@ -1434,13 +1433,12 @@ class Deleterr:
                 moved_space += error.saved_space
                 for item in error.deleted_items:
                     self.run_result.add_moved(factory(item, library_name, instance_name))
-                recorded_moves = True
             else:
                 saved_space += error.saved_space
                 for item in error.deleted_items:
                     self.run_result.add_deleted(factory(item, library_name, instance_name))
             error = error.error
-        if moves_to_archive(library) and not recorded_moves:
+        if moves_to_archive(library):
             moved = list(getattr(self.media_cleaner, "last_moved", []) or [])
             already = {
                 (item.instance_name, item.media_type, item.title, item.year, item.library_name)
