@@ -155,13 +155,77 @@ leaving_soon:
     days_left: true
 ```
 
-Kometa can then draw "Leaving in N days" from those labels. Add one overlay per day you want to show, up to the Leaving Soon duration. Day 0 is `leaving-0d`:
+Kometa can then draw "Leaving in N days" from those labels. Add one overlay per day you want to show, up to the Leaving Soon duration. Day 0 is `leaving-0d`. Put this in a Kometa overlay file:
+
+```yaml
+templates:
+  leaving_days:
+    overlay:
+      name: text(<<text>>)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: <<label>>
+overlays:
+  leaving_7d:
+    template:
+      name: leaving_days
+      text: Leaving in 7 days
+      label: leaving-7d
+  leaving_6d:
+    template:
+      name: leaving_days
+      text: Leaving in 6 days
+      label: leaving-6d
+  leaving_5d:
+    template:
+      name: leaving_days
+      text: Leaving in 5 days
+      label: leaving-5d
+  leaving_4d:
+    template:
+      name: leaving_days
+      text: Leaving in 4 days
+      label: leaving-4d
+  leaving_3d:
+    template:
+      name: leaving_days
+      text: Leaving in 3 days
+      label: leaving-3d
+  leaving_2d:
+    template:
+      name: leaving_days
+      text: Leaving in 2 days
+      label: leaving-2d
+  leaving_1d:
+    template:
+      name: leaving_days
+      text: Leaving in 1 day
+      label: leaving-1d
+  leaving_0d:
+    template:
+      name: leaving_days
+      text: Leaving today
+      label: leaving-0d
+```
+
+If your duration is longer than 7 days, copy another overlay entry and change the day number in both `text` and `label`.
+
+If you use `labels.name: "leaving-soon"` without `days_left: true`, a single overlay on that label is enough:
 
 ```yaml
 overlays:
-  leaving_7d:
+  leaving_soon:
     overlay:
-      name: text(Leaving in 7 days)
+      name: text(Leaving Soon)
       horizontal_offset: 0
       horizontal_align: center
       vertical_offset: 0
@@ -173,115 +237,8 @@ overlays:
       back_height: 150
     plex_search:
       all:
-        label: leaving-7d
-  leaving_6d:
-    overlay:
-      name: text(Leaving in 6 days)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-6d
-  leaving_5d:
-    overlay:
-      name: text(Leaving in 5 days)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-5d
-  leaving_4d:
-    overlay:
-      name: text(Leaving in 4 days)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-4d
-  leaving_3d:
-    overlay:
-      name: text(Leaving in 3 days)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-3d
-  leaving_2d:
-    overlay:
-      name: text(Leaving in 2 days)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-2d
-  leaving_1d:
-    overlay:
-      name: text(Leaving in 1 day)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-1d
-  leaving_0d:
-    overlay:
-      name: text(Leaving today)
-      horizontal_offset: 0
-      horizontal_align: center
-      vertical_offset: 0
-      vertical_align: bottom
-      font_size: 72
-      font_color: "#FFFFFF"
-      back_color: "#B00020E6"
-      back_width: 1000
-      back_height: 150
-    plex_search:
-      all:
-        label: leaving-0d
+        label: leaving-soon
 ```
-
-If your duration is longer than 7 days, copy another overlay block and change the day number in both the text and the `leaving-<N>d` label.
 
 ## User Notifications
 
@@ -371,6 +328,15 @@ Configs that omit `respect_manual_removals`, or set it to `false`, keep the prev
 To keep the item even after it stops matching, add an [exclusion](exclusions.md). The most direct option is a Plex label listed under `exclude.plex_labels`.
 
 An item marked by an [`include`](force-delete.md) label or tag skips the watch rules, so watching it does not save it. Remove its `include` label or tag before the next run to keep it.
+
+### Using Kometa for Poster Overlays
+
+Kometa can stamp Leaving Soon posters after Deleterr has written the collection and labels.
+
+1. Run Deleterr once with `dry_run: false` so Plex gets the `Leaving Soon` collection and any configured labels. Collections and labels are never written in dry-run mode.
+2. Let Deleterr own the `Leaving Soon` collection. Do not give Kometa a competing collection builder that overwrites or removes items from it.
+3. Schedule Kometa to run after Deleterr finishes so poster overlays pick up newly added, updated, and removed labels.
+4. For countdown text such as "Leaving in 7 days", enable days-left labels and use the overlay file in [Days-left labels for Kometa overlays](#days-left-labels-for-kometa-overlays).
 
 ## Tips
 
