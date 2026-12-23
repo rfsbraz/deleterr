@@ -58,7 +58,7 @@ Before the first command, run `<command> --help` on the exact install and stop i
 - `keep_collections_together` is for Radarr libraries only.
 - `leaving_soon.labels.days_left` writes `leaving-<N>d` countdown labels for Kometa overlays. It needs `leaving_soon.labels.name` and is off unless set. `labels.name` cannot be a `leaving-<N>d` label while `days_left` is on.
 - A library without any watch or age condition qualifies every title that is not excluded. Confirm that is intended.
-- A title with an `include` label or tag skips the watch and age conditions and goes first, and its `matched` reason is the `include.*` rule. Exclusions still keep it. Write labels and tags as lists. `include.plex_labels` cannot list a Leaving Soon label used by any rule for the same Plex library. `--inventory` reports an `include` tag that does not exist.
+- A title with an `include` label or tag skips the watch and age conditions and goes first, and its `matched` reason is the `include.*` rule. Exclusions still keep it. Write labels and tags as lists. `include.plex_labels` cannot list a Leaving Soon label used by any rule for the same Plex library, or a `leaving-<N>d` countdown label while `days_left` is on for that library. `--inventory` reports an `include` tag that does not exist.
 - Tag names are matched without case, quality profile names exactly.
 - `quality` on a library limits deletion to files that match resolution, video codec or bitrate. `exclude.quality` keeps matching files. Bitrate is kbps. A TV show is kept if any episode matches `exclude.quality`, and is deleted by `quality` only when every episode matches.
 
