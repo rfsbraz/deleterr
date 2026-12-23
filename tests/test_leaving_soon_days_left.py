@@ -685,3 +685,123 @@ class TestDaysLeftDeleterrWiring:
         added = [call.args[1] for call in media_server.add_label.call_args_list]
         assert "leaving-soon" in added
         assert "leaving-7d" not in added
+
+    def test_read_failed_guard_keeps_existing_countdown_labels(self, media_server):
+        """A failed confirmation must not strip countdown labels already on Plex."""
+        config = MagicMock(settings={
+            "dry_run": False,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        item = _item(1, "Waiting Movie", ["leaving-soon", "leaving-5d"])
+        choice = MagicMock()
+        choice.title = "leaving-5d"
+        plex_library = _plex_library("movies")
+        plex_library.listFilterChoices.return_value = [choice]
+        media_server.get_items_with_label.side_effect = (
+            lambda library, label, raise_errors=False: [item] if label == "leaving-5d" else []
+        )
+        tagged = {"rule-a": {"1": (datetime.now() - timedelta(days=2)).isoformat()}}
+        deleterr = _deleterr([rule], tagged, media_cleaner=cleaner)
+
+        deleterr._sync_confirmed_days_left_labels(
+            rule, plex_library, [], [], True
+        )
+
+        media_server.remove_label.assert_not_called()
+        media_server.add_label.assert_not_called()
+
+    def test_confirmed_sync_protects_foreign_countdown_labels(self, media_server):
+        """Foreign death-row items must keep their countdown labels."""
+        config = MagicMock(settings={
+            "dry_run": False,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        own = _item(1, "Own Movie", ["leaving-soon"])
+        foreign = _item(2, "Foreign Movie", ["leaving-soon", "leaving-20d"])
+        choice = MagicMock()
+        choice.title = "leaving-20d"
+        plex_library = _plex_library("movies")
+        plex_library.listFilterChoices.return_value = [choice]
+        media_server.get_items_with_label.side_effect = (
+            lambda library, label, raise_errors=False: [foreign] if label == "leaving-20d" else []
+        )
+        tagged = {"rule-a": {"1": datetime.now().isoformat()}}
+        deleterr = _deleterr([rule], tagged, media_cleaner=cleaner)
+
+        deleterr._sync_confirmed_days_left_labels(
+            rule, plex_library, [own, foreign], [foreign], False
+        )
+
+        foreign_calls = [
+            call.args[1]
+            for call in media_server.add_label.call_args_list + media_server.remove_label.call_args_list
+            if call.args[0] is foreign
+        ]
+        assert foreign_calls == []
+        media_server.add_label.assert_any_call(own, "leaving-7d")
+
+    def test_process_radarr_refreshes_waiting_countdown_labels(self):
+        rule = _rule("rule-a")
+        rule["radarr"] = "Radarr"
+        waiting = _item(1, "Waiting Movie", ["leaving-soon", "leaving-5d"])
+        foreign = _item(2, "Foreign Movie", ["leaving-soon", "leaving-20d"])
+        deleterr = _deleterr([rule], {"rule-a": {"1": datetime.now().isoformat()}})
+        deleterr.radarr = {"Radarr": MagicMock()}
+        deleterr.sonarr = {}
+        deleterr.run_result = MagicMock()
+        deleterr.report = None
+        deleterr.libraries_processed = 0
+        deleterr.libraries_failed = 0
+        deleterr._process_death_row = MagicMock(
+            return_value=(0, [], None, [], [waiting], [foreign])
+        )
+        deleterr._refresh_waiting_days_left_labels = MagicMock()
+
+        deleterr.process_radarr()
+
+        deleterr._refresh_waiting_days_left_labels.assert_called_once_with(
+            rule, [waiting], [foreign]
+        )
+
+    def test_process_sonarr_refreshes_waiting_countdown_labels(self):
+        rule = {
+            "id": "rule-a",
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "leaving_soon": {
+                "duration": "7d",
+                "collection": {"name": "Leaving Soon"},
+                "labels": {"name": "leaving-soon", "days_left": True},
+            },
+        }
+        waiting = _item(1, "Waiting Show", ["leaving-soon", "leaving-5d"])
+        foreign = _item(2, "Foreign Show", ["leaving-soon", "leaving-20d"])
+        deleterr = _deleterr([rule], {"rule-a": {"1": datetime.now().isoformat()}})
+        deleterr.radarr = {}
+        sonarr = MagicMock()
+        sonarr.get_series.return_value = []
+        deleterr.sonarr = {"Sonarr": sonarr}
+        deleterr.run_result = MagicMock()
+        deleterr.report = None
+        deleterr.libraries_processed = 0
+        deleterr.libraries_failed = 0
+        deleterr._process_death_row = MagicMock(
+            return_value=(0, [], None, [], [waiting], [foreign])
+        )
+        deleterr._refresh_waiting_days_left_labels = MagicMock()
+
+        deleterr.process_sonarr()
+
+        deleterr._refresh_waiting_days_left_labels.assert_called_once_with(
+            rule, [waiting], [foreign]
+        )
