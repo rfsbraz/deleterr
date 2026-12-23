@@ -117,15 +117,18 @@ For every library the report has:
 
 | Field | Meaning |
 | --- | --- |
-| `would_delete` | Titles this run would delete, with their size and `matched`, the conditions that made them candidates. |
-| `would_move` | Titles this run would move to the archive root folder. Empty for `delete` and `delete_unmonitor`. |
+| `would_delete` | Titles this run would delete, with their size, `matched`, the conditions that made them candidates, and stable ids (`arr_id`, plus `tmdb_id` / `tvdb_id` / `imdb_id` when Radarr or Sonarr has them). |
+| `would_move` | Titles this run would move to the archive root folder, with the same ids. Empty for `delete` and `delete_unmonitor`. |
 | `next_up` | The preview: titles that would go next. With `leaving_soon` set, it holds the titles already tagged and waiting plus the ones that would be newly tagged. |
 | `kept` | Titles the rules left alone, with the `rule` that did it. `kind` is `exclusion` for `exclude.*` rules and `condition` for the others. |
 | `notes` | Library level remarks, for example that `disk_size_threshold` skipped the library, or that evaluation stopped once the action and preview limits were filled. Titles after that point are not checked, so they are not in `kept`. |
 | `leaving_soon` | `true` when the library uses Leaving Soon. |
 
+The report is also a plan. It carries `plan_version` (`1` in this release) and each library records `action_mode`, plus `id` when the library config sets one. `deleterr --apply` uses those fields, so keep the file unchanged after you review it.
+
 ```json
 {
+  "plan_version": 1,
   "dry_run": true,
   "generated_at": "2026-12-15T12:00:00+00:00",
   "libraries": [
@@ -133,11 +136,15 @@ For every library the report has:
       "name": "Films",
       "type": "movie",
       "instance": "Radarr Test",
+      "action_mode": "delete",
       "leaving_soon": false,
       "would_delete": [
         {
           "title": "Old Western",
           "year": 2001,
+          "arr_id": 42,
+          "tmdb_id": 100,
+          "imdb_id": "tt0000100",
           "size_bytes": 1000,
           "matched": [
             {"rule": "last_watched_threshold", "value": 180, "detail": "last watched 400 days ago"},
@@ -161,3 +168,32 @@ Rules in `kept` and `matched` use config names: `last_watched_threshold`, `added
 
 !!! note "Titles with several reasons"
     The rules are checked in a fixed order and the first one that keeps a title is the one reported, as in the debug log.
+
+---
+
+## Apply a plan
+
+```bash
+deleterr --dry-run --report-json /tmp/plan.json --config settings.yaml
+# review /tmp/plan.json
+deleterr --apply /tmp/plan.json --config settings.yaml
+```
+
+`--dry-run --report-json` writes the plan. After you review it, `--apply` deletes or moves only the titles listed in `would_delete` and `would_move`. A title that is not in the plan is left alone, even if it now matches the rules. Each planned title is checked again against the current config, watch history and exclusions. A title that is now watched, excluded, missing from Radarr or Sonarr, or already moved or deleted is skipped and named in the log, the run summary and the notification.
+
+`--apply` is a single run. It takes the instance lock, the same as a normal cleanup, and it does not start the scheduler. Config `dry_run: true` does not block it: applying a reviewed plan is the explicit go-ahead. Use `--dry-run --apply /tmp/plan.json` to preview that apply without changing anything. A successful real apply deletes the plan file. A preview, a failed library, an unfinished delete or move, a planned title deferred by `max_actions_per_run`, or a refused plan leaves the file in place and exits `1` when the run did not finish.
+
+Without Leaving Soon, apply still honors `max_actions_per_run`. If that limit is lower than the reviewed plan, apply acts on as many planned titles as the limit allows, names the rest as deferred, keeps the plan file, and exits `1` so those titles can be applied on a later run.
+
+`--apply` refuses the run, deletes nothing and exits `1` when the plan file is missing, unreadable, not JSON, or not `plan_version` 1, and when a library in the plan is missing from the current config or no longer matches that library's `id`, `type`, `instance` or `action_mode`. An empty path is a usage error. `--apply` cannot be combined with `--report-json`, `--validate`, `--inventory`, `--free-up` or `--scheduler`.
+
+With Docker, write the plan to a mounted folder so it survives the container:
+
+```bash
+docker compose run --rm -T -v "$PWD:/plans" deleterr deleterr --dry-run --report-json /plans/plan.json
+docker compose run --rm -T -v "$PWD:/plans" deleterr deleterr --dry-run --apply /plans/plan.json
+docker compose run --rm -T -v "$PWD:/plans" deleterr deleterr --apply /plans/plan.json
+```
+
+Apply does not tag new Leaving Soon titles. It only acts on the planned `would_delete` and `would_move` rows. This command does not add `require_approved_plan`, automatic writes under `/config/plans/`, a Markdown summary file, or a comparison with the previous plan in notifications.
+

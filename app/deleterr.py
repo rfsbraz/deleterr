@@ -34,7 +34,7 @@ from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
 from app.modules.plex_watchlist import PlexWatchlistError
 from app.modules.trakt import TraktError
-from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure
+from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, SkippedItem
 from app.modules.tautulli import TautulliApiError
 from app.state import (
     StateManager,
@@ -102,10 +102,12 @@ def release_instance_lock():
 
 class Deleterr:
     report = None  # a DryRunReport when a dry run report was asked for
+    plan = None  # an ApplyPlan when --apply is running
 
-    def __init__(self, config, report=None):
+    def __init__(self, config, report=None, plan=None):
         self.config = config
         self.report = report
+        self.plan = plan
 
         # Initialize media server for leaving_soon feature
         ssl_verify = config.settings.get("ssl_verify", False)
@@ -117,6 +119,7 @@ class Deleterr:
 
         self.media_cleaner = MediaCleaner(config, media_server=self.media_server)
         self.media_cleaner.report = report
+        self.media_cleaner.plan = plan
         self.state_manager = StateManager()
         self.notifications = NotificationManager(config)
         self.run_result = RunResult(
@@ -873,6 +876,9 @@ class Deleterr:
             recovered_space, recovered_items = self.media_cleaner.recover_outstanding_archive_moves(
                 library, media_instance, media_type, all_data
             )
+            recovered_space, recovered_items = self.media_cleaner._plan_recovered(
+                library, recovered_space, recovered_items
+            )
 
         def with_recovered(space, deleted, preview, saved, prior, foreign):
             if not recovered_items:
@@ -1172,7 +1178,12 @@ class Deleterr:
             persist=persist_state,
             candidate_keys=(
                 None
-                if unresolved_lookup or incomplete_scan or incomplete_evaluation
+                if (
+                    unresolved_lookup
+                    or incomplete_scan
+                    or incomplete_evaluation
+                    or self.plan is not None
+                )
                 else set(candidate_by_plex_key)
             ),
             extra_tagged_keys=legacy_removed_candidates,
@@ -1263,6 +1274,18 @@ class Deleterr:
             kept_ids = {id(m) for m in items_to_delete}
             held_media = [m for m in selected if id(m) not in kept_ids]
 
+        if self.plan is not None:
+            delete_ids = {item.get("id") for item in items_to_delete}
+            candidate_ids = {item.get("id") for item in all_deletion_candidates}
+            action = "move" if moves_to_archive(library) else "delete"
+            for planned in self.plan.planned_items(library, action):
+                arr_id = planned.get("arr_id")
+                if arr_id in delete_ids:
+                    continue
+                if arr_id in candidate_ids:
+                    media = next(item for item in all_deletion_candidates if item.get("id") == arr_id)
+                    self.plan.note_skip(library, media, "no longer on leaving soon")
+
         saved_space = 0
         deleted_items = []
         saved_plex_items = []
@@ -1350,6 +1373,9 @@ class Deleterr:
                                 library, media_instance, media_item
                             )
                         if not moved_ok:
+                            self._note_plan_action_failure(
+                                library, media_item, "the delete or move did not finish"
+                            )
                             if group:
                                 failed_groups.add(group)
                             retry_items.append(media_item)
@@ -1374,6 +1400,9 @@ class Deleterr:
                             # Skipped (for example an episode file is in use).
                             # Stay on death row and retry next run, same as a
                             # raised error. A grouped title holds the rest back.
+                            self._note_plan_action_failure(
+                                library, media_item, "the delete or move did not finish"
+                            )
                             if group:
                                 failed_groups.add(group)
                             retry_items.append(media_item)
@@ -1388,6 +1417,9 @@ class Deleterr:
                     )
                     if group:
                         failed_groups.add(group)
+                    self._note_plan_action_failure(
+                        library, media_item, "the delete or move did not finish"
+                    )
                     retry_items.append(media_item)
                     continue
 
@@ -1754,7 +1786,7 @@ class Deleterr:
                 archive_refresh = (
                     archive, archive_preview, media_type, saved, prior_death_row, foreign
                 )
-            else:
+            elif self.plan is None:
                 # Waiting archive batches skip the collection rewrite, but countdown
                 # labels still have to move each run.
                 self._refresh_waiting_days_left_labels(
@@ -1770,6 +1802,42 @@ class Deleterr:
             )
         self.media_cleaner.last_archive_deleted = list(archive_deleted)
         return moved, list(archive_deleted), space + archive_space, archive_refresh, archive_preview
+
+    def _fail_apply_if_archive_unread(self, library, library_name, archive_preview):
+        """Apply must not finish when the archive Leaving Soon list could not be read."""
+        if self.plan is None:
+            return
+        archive = archive_delete_library(library)
+        if archive is None or not archive.get("leaving_soon"):
+            return
+        unread = getattr(self, "_death_row_read_failed", False) or (
+            archive_preview is None
+            and not getattr(self, "_leaving_soon_waiting_skip", False)
+        )
+        if unread:
+            raise RuntimeError(
+                f"Archive Leaving Soon for library '{library_name}' could not be read, "
+                "so the plan was not applied"
+            )
+
+    def _note_plan_action_failure(self, library, media_item, reason):
+        """Record a planned delete or move that did not finish, so apply keeps the plan."""
+        if self.plan is None or not hasattr(self.plan, "note_failure"):
+            return
+        self.plan.note_failure(library, media_item, reason)
+
+    def _fail_apply_if_death_row_unread(self, library_name, preview, deleted):
+        """Apply must not treat an unreadable Leaving Soon list as a finished plan."""
+        if self.plan is None:
+            return
+        unread = getattr(self, "_death_row_read_failed", False) or (
+            preview is None
+            and not getattr(self, "_leaving_soon_waiting_skip", False)
+        )
+        if unread:
+            raise RuntimeError(
+                f"Leaving Soon for library '{library_name}' could not be read, so the plan was not applied"
+            )
 
     def _refresh_archive_leaving_soon(self, archive_refresh):
         """Rewrite the archive Leaving Soon collection after completed actions are recorded."""
@@ -1835,6 +1903,108 @@ class Deleterr:
     def _report_library_actions(self, library, media_type, instance, moved, deleted, preview):
         self.report.add_library(library, media_type, instance, deleted, preview, moved=moved)
 
+    def _record_plan_result(self, library, moved, deleted, media_instance, media_type):
+        """Log which planned titles were applied and which were skipped, with the reason."""
+        if self.plan is None:
+            return
+        from app.plan import ids_match, library_note_key
+        from app.media_cleaner import moves_to_archive
+
+        current_items = (
+            media_instance.get_movies() if media_type == "movie" else media_instance.get_series()
+        )
+        current = {item.get("id"): item for item in current_items or []}
+        acted = {}
+        if moves_to_archive(library):
+            for item in moved:
+                acted[item.get("id")] = "move"
+            for item in deleted:
+                acted[item.get("id")] = "delete"
+            planned = (
+                [("move", item) for item in self.plan.planned_items(library, "move")]
+                + [("delete", item) for item in self.plan.planned_items(library, "delete")]
+            )
+        else:
+            for item in deleted:
+                acted[item.get("id")] = "delete"
+            planned = [("delete", item) for item in self.plan.planned_items(library, "delete")]
+
+        service = "Radarr" if media_type == "movie" else "Sonarr"
+        for action, planned_item in planned:
+            arr_id = planned_item.get("arr_id")
+            if acted.get(arr_id) == action:
+                media = current.get(arr_id) or {"id": arr_id, "title": planned_item.get("title"), "year": planned_item.get("year")}
+                self.plan.record_applied(library, media, action)
+                logger.info(
+                    "Applied %s of '%s' from library '%s'",
+                    action, planned_item.get("title"), library.get("name", "Unknown"),
+                )
+                continue
+            library_id = library.get("_parent_id", library.get("id"))
+            failure = next(
+                (
+                    item for item in self.plan.failures
+                    if item.get("library") == library.get("name", "Unknown")
+                    and item.get("library_id") == library_id
+                    and item.get("arr_id") == arr_id
+                ),
+                None,
+            )
+            if failure:
+                message = (
+                    f"planned {action} of '{planned_item.get('title')}' did not finish: "
+                    f"{failure.get('reason')}"
+                )
+                logger.error("Library '%s': %s", library.get("name", "Unknown"), message)
+                self.library_failures.append((library.get("name", "Unknown"), message))
+                continue
+            deferred = next(
+                (
+                    item for item in getattr(self.plan, "deferred", [])
+                    if item.get("library") == library.get("name", "Unknown")
+                    and item.get("library_id") == library_id
+                    and item.get("arr_id") == arr_id
+                ),
+                None,
+            )
+            media = current.get(arr_id)
+            note = self.plan.skip_notes.get(library_note_key(library, arr_id))
+            if deferred is None and media is not None and ids_match(planned_item, media) and not note:
+                # The title still matches the plan and the current rules, so an
+                # unacted row is unfinished work rather than a stale skip.
+                reason = "planned title was not acted on this run"
+                if hasattr(self.plan, "note_deferred"):
+                    self.plan.note_deferred(library, media, reason)
+                deferred = {"reason": reason}
+            if deferred:
+                message = (
+                    f"planned {action} of '{planned_item.get('title')}' was deferred: "
+                    f"{deferred.get('reason')}"
+                )
+                logger.error("Library '%s': %s", library.get("name", "Unknown"), message)
+                self.library_failures.append((library.get("name", "Unknown"), message))
+                continue
+            if media is None:
+                reason = f"missing from {service}"
+            elif not ids_match(planned_item, media):
+                reason = "identifiers do not match the current item"
+            elif note:
+                reason = note
+            else:
+                reason = "no longer qualifies under the current rules"
+            self.plan.record_skipped(library, planned_item, reason)
+            self.run_result.add_skipped(SkippedItem(
+                title=planned_item.get("title") or "Unknown",
+                year=planned_item.get("year"),
+                library_name=library.get("name", "Unknown"),
+                reason=reason,
+                arr_id=arr_id,
+            ))
+            logger.info(
+                "Skipped planned %s of '%s' in library '%s': %s",
+                action, planned_item.get("title"), library.get("name", "Unknown"), reason,
+            )
+
     def _preview_for_report(self, preview, archive_preview):
         """Include archive-stage previews in the dry-run report.
 
@@ -1862,6 +2032,9 @@ class Deleterr:
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
+                if self.plan is not None and not self.plan.has_library(library):
+                    logger.info(f"Skipping library '{library_name}': not in the plan")
+                    continue
                 logger.info(f"[{idx}/{total_libraries}] Processing library '{library_name}'")
                 library_start = time.time()
 
@@ -1877,11 +2050,13 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, radarr, "movie"
                         )
+                        self._fail_apply_if_death_row_unread(library_name, preview, deleted)
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
                         moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, radarr, "movie", space, deleted
                         )
+                        self._fail_apply_if_archive_unread(library, library_name, archive_preview)
                         # The archive stage reuses the death-row flags. Restore the
                         # move stage's values before its Leaving Soon update.
                         self._leaving_soon_waiting_skip = parent_waiting_skip
@@ -1900,9 +2075,19 @@ class Deleterr:
                     moved_space += self._items_size(moved, "movie")
 
                     self._record_library_actions(moved, deleted, library_name, name, "movie")
-                    self._refresh_archive_leaving_soon(archive_refresh)
+                    self._record_plan_result(library, moved, deleted, radarr, "movie")
+                    if self.plan is None:
+                        self._refresh_archive_leaving_soon(archive_refresh)
 
-                    if leaving_soon_config and preview is not None:
+                    if self.plan is not None:
+                        # Apply executes the reviewed titles only. It does not tag
+                        # new Leaving Soon items or rewrite collections for titles
+                        # that were not in the plan.
+                        if leaving_soon_config:
+                            logger.info(
+                                f"Apply leaves Leaving Soon tagging unchanged for library '{library_name}'"
+                            )
+                    elif leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
                         # preview=None means all items are waiting - collection/state already correct
@@ -1971,6 +2156,9 @@ class Deleterr:
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
+                if self.plan is not None and not self.plan.has_library(library):
+                    logger.info(f"Skipping library '{library_name}': not in the plan")
+                    continue
                 logger.info(f"[{idx}/{total_libraries}] Processing library '{library_name}'")
                 library_start = time.time()
 
@@ -1986,11 +2174,13 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, sonarr, "show", unfiltered_all_show_data
                         )
+                        self._fail_apply_if_death_row_unread(library_name, preview, deleted)
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
                         moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, sonarr, "show", space, deleted, unfiltered_all_show_data
                         )
+                        self._fail_apply_if_archive_unread(library, library_name, archive_preview)
                         # The archive stage reuses the death-row flags. Restore the
                         # move stage's values before its Leaving Soon update.
                         self._leaving_soon_waiting_skip = parent_waiting_skip
@@ -2009,9 +2199,19 @@ class Deleterr:
                     moved_space += self._items_size(moved, "show")
 
                     self._record_library_actions(moved, deleted, library_name, name, "show")
-                    self._refresh_archive_leaving_soon(archive_refresh)
+                    self._record_plan_result(library, moved, deleted, sonarr, "show")
+                    if self.plan is None:
+                        self._refresh_archive_leaving_soon(archive_refresh)
 
-                    if leaving_soon_config and preview is not None:
+                    if self.plan is not None:
+                        # Apply executes the reviewed titles only. It does not tag
+                        # new Leaving Soon items or rewrite collections for titles
+                        # that were not in the plan.
+                        if leaving_soon_config:
+                            logger.info(
+                                f"Apply leaves Leaving Soon tagging unchanged for library '{library_name}'"
+                            )
+                    elif leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
                         # preview=None means all items are waiting - collection/state already correct
@@ -2450,6 +2650,12 @@ class Deleterr:
             for item in self.run_result.moved_items:
                 logger.info(f"  Moved: {item.format_title_with_library()} ({logger.format_size(item.size_bytes)})")
 
+        total_skipped = len(self.run_result.skipped_items)
+        if total_skipped:
+            logger.info(f"Total planned items skipped: {total_skipped}")
+            for item in self.run_result.skipped_items:
+                logger.info(f"  Skipped: [{item.library_name}] {item.title} ({item.reason})")
+
         if total_preview > 0:
             logger.info(f"Total items previewed: {total_preview}")
 
@@ -2606,6 +2812,17 @@ def build_parser(add_help=True):
             "deleted, which rule caught each title and what an exclusion kept. Use '-' for stdout."
         ),
     )
+    parser.add_argument(
+        "--apply",
+        dest="apply",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Execute a plan written by --dry-run --report-json. Only titles in the plan are deleted or moved, "
+            "and each one is checked again against the current config. Combine with --dry-run to preview. "
+            "A successful real apply deletes the plan file."
+        ),
+    )
     return parser
 
 
@@ -2641,6 +2858,26 @@ def main():
 
     parser = build_parser()
     args, unknown = parser.parse_known_args()
+
+    # Check apply before any other command branch, so a combined flag cannot
+    # overwrite the reviewed plan or start a different run.
+    if args.apply is not None:
+        if not str(args.apply).strip():
+            parser.error("--apply needs a file path")
+        blocked = [
+            name for name, on in (
+                ("--validate", args.validate),
+                ("--inventory", args.inventory),
+                ("--free-up", args.free_up),
+                ("--scheduler", args.scheduler),
+                ("--report-json", args.report_json is not None),
+                ("--jw-providers", args.jw_providers),
+                ("--json", args.json),
+                ("--free-up-path", args.free_up_path is not None),
+            ) if on
+        ]
+        if blocked:
+            parser.error("--apply cannot be combined with " + ", ".join(blocked))
 
     # Read only: never loads a run, so it cannot delete anything.
     if args.validate:
@@ -2683,6 +2920,66 @@ def main():
             report.failures(run.library_failures)
             report.write(report_target)
             sys.exit(1 if run.library_failures else 0)
+
+    if args.apply is not None:
+        from app.plan import PlanError, load_plan, match_plan
+
+        loaded = None
+        try:
+            try:
+                loaded = load_plan(args.apply)
+            except PlanError as err:
+                logger.error(str(err))
+                sys.exit(1)
+
+            from app.validate import static_issues
+
+            if problems := static_issues(args.config):
+                for problem in problems:
+                    logger.error(f"{problem.path}: {problem.message}")
+                sys.exit(1)
+
+            config = load_config(args.config)
+            # --apply executes the reviewed plan. --dry-run --apply previews it.
+            # One shot: a bad config or an unreachable service exits instead of waiting.
+            config.settings["dry_run"] = bool(args.dry_run)
+            config.log_and_exit = _fail_fast
+            config.VALIDATION_MAX_WAIT_SECONDS = 0
+            config.validate()
+            try:
+                plan = match_plan(loaded.document, config.settings)
+            except PlanError as err:
+                logger.error(str(err))
+                sys.exit(1)
+            plan.source = loaded
+
+            if not acquire_instance_lock():
+                logger.warning("Another deleterr instance is already running!")
+                logger.warning("Exiting to prevent duplicate runs.")
+                sys.exit(1)
+
+            logger.info("Applying plan %s", args.apply)
+            run = Deleterr(config, plan=plan)
+            if run.has_fatal_errors():
+                _fail_fast(
+                    "All libraries failed due to configuration errors. "
+                    "Please check your settings.yaml and fix the errors above."
+                )
+            unfinished = bool(run.library_failures or plan.failures or plan.deferred)
+            if not args.dry_run and not unfinished:
+                try:
+                    loaded.consume()
+                    logger.info("Deleted plan file %s", args.apply)
+                except PlanError as err:
+                    logger.error(str(err))
+                    sys.exit(1)
+                except OSError as err:
+                    logger.error("Could not delete plan file %s: %s", args.apply, err)
+                    sys.exit(1)
+            sys.exit(1 if unfinished else 0)
+        finally:
+            if loaded is not None:
+                loaded.close()
 
     # An unset shell variable must not turn into "no restriction".
     if args.free_up_path is not None and not args.free_up_path.strip():

@@ -83,6 +83,7 @@ trakt:
 # Check this file before a run with: deleterr --validate
 # List the real library, tag and profile names to use with: deleterr --inventory
 # See what would be deleted, and why, as JSON: deleterr --dry-run --report-json report.json
+# Review that file, then apply only those titles: deleterr --apply report.json
 dry_run: true
 
 # SSL certificate verification (default: false)

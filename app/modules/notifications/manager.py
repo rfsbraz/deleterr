@@ -119,8 +119,9 @@ class NotificationManager:
         include_preview = self._notification_config.get("include_preview", True)
         has_actions = bool(result.deleted_items or result.moved_items)
         has_preview = include_preview and bool(result.preview_items)
+        has_skipped = bool(result.skipped_items)
 
-        if not has_actions and not has_preview:
+        if not has_actions and not has_preview and not has_skipped:
             logger.debug("Skipping notification: no content to report")
             return False
 

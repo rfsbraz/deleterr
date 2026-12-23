@@ -253,6 +253,12 @@ class EmailProvider(BaseNotificationProvider):
                 html += f'<div class="item"><em>...and {len(result.preview_items) - 5} more</em></div>'
             html += '</div>'
 
+        if result.skipped_items:
+            html += '<div class="section"><div class="section-title">Skipped planned items</div>'
+            for line in self.build_skipped_lines(result):
+                html += f'<div class="item">{escape(line)}</div>'
+            html += '</div>'
+
         html += """
         </div>
         <div class="footer">
@@ -299,6 +305,12 @@ class EmailProvider(BaseNotificationProvider):
                 lines.append(f"  - {item.format_title()} ({self.format_size(item.size_bytes)})")
             if len(result.preview_items) > 5:
                 lines.append(f"  ...and {len(result.preview_items) - 5} more")
+
+        if result.skipped_items:
+            lines.append("")
+            lines.append("Skipped planned items:")
+            for line in self.build_skipped_lines(result):
+                lines.append(f"  - {line}")
 
         return "\n".join(lines)
 

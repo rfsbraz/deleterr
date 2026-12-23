@@ -128,6 +128,10 @@ class SlackProvider(BaseNotificationProvider):
             blocks.append({"type": "divider"})
             blocks.extend(self._build_saved_blocks(result))
 
+        if result.skipped_items:
+            blocks.append({"type": "divider"})
+            blocks.extend(self._build_skipped_blocks(result))
+
         # Context/footer
         blocks.append(self._build_context_block(result))
 
@@ -180,6 +184,8 @@ class SlackProvider(BaseNotificationProvider):
                 text += f". Would move *{moved_count}* items ({moved_size}) to the archive"
             else:
                 text += f". Moved *{moved_count}* items ({moved_size}) to the archive"
+        if result.skipped_items:
+            text += f". Skipped *{len(result.skipped_items)}* planned items"
         if result.error:
             text = self.build_summary(result)
 
@@ -352,6 +358,18 @@ class SlackProvider(BaseNotificationProvider):
         })
 
         return blocks
+
+    def _build_skipped_blocks(self, result: RunResult) -> list[dict]:
+        """Build blocks for planned titles that apply left alone."""
+        lines = ["*Skipped planned items*"]
+        lines.extend(f"• {line}" for line in self.build_skipped_lines(result, max_items=5))
+        return [{
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "\n".join(lines),
+            },
+        }]
 
     def _build_context_block(self, result: RunResult) -> dict:
         """Build the context/footer block."""

@@ -102,6 +102,9 @@ class DiscordProvider(BaseNotificationProvider):
         if result.saved_items:
             embeds.append(self._build_saved_embed(result))
 
+        if result.skipped_items:
+            embeds.append(self._build_skipped_embed(result))
+
         payload = {
             "username": username,
             "embeds": embeds,
@@ -276,4 +279,13 @@ class DiscordProvider(BaseNotificationProvider):
             "title": "Saved from Deletion",
             "description": "\n".join(lines),
             "color": self.COLOR_SUCCESS,
+        }
+
+    def _build_skipped_embed(self, result: RunResult) -> dict:
+        """Build embed for planned titles that apply left alone."""
+        lines = [f"• {line}" for line in self.build_skipped_lines(result, max_items=5)]
+        return {
+            "title": "Skipped planned items",
+            "description": self._truncate("\n".join(lines), 4096),
+            "color": self.COLOR_WARNING,
         }

@@ -439,12 +439,27 @@ def prepare_target(target, config_path):
     return sink, None
 
 
+PLAN_VERSION = 1
+
+
 def _title(media):
     return {"title": media.get("title"), "year": media.get("year")}
 
 
 def _size(media):
     return media.get("sizeOnDisk") or (media.get("statistics") or {}).get("sizeOnDisk", 0)
+
+
+def _ids(media):
+    """Stable identifiers so --apply can match a title without relying on its name."""
+    ids = {"arr_id": media.get("id")}
+    if media.get("tmdbId") is not None:
+        ids["tmdb_id"] = media["tmdbId"]
+    if media.get("tvdbId") is not None:
+        ids["tvdb_id"] = media["tvdbId"]
+    if media.get("imdbId"):
+        ids["imdb_id"] = media["imdbId"]
+    return ids
 
 
 class DryRunReport:
@@ -485,30 +500,42 @@ class DryRunReport:
         if preview is None:
             self.note(name, "every title on the death row is still waiting for leaving_soon.duration, so no titles were evaluated")
 
-        def entries(items):
-            return [
-                {**_title(m), "size_bytes": _size(m), "matched": conditions.get(m.get("id"), []),
-                 **({"collection": m[COLLECTION_GROUP_KEY]} if m.get(COLLECTION_GROUP_KEY) else {})}
-                for m in items or []
-            ]
+        def entries(items, with_ids=False):
+            listed = []
+            for m in items or []:
+                entry = {
+                    **_title(m),
+                    "size_bytes": _size(m),
+                    "matched": conditions.get(m.get("id"), []),
+                    **({"collection": m[COLLECTION_GROUP_KEY]} if m.get(COLLECTION_GROUP_KEY) else {}),
+                }
+                if with_ids:
+                    entry.update(_ids(m))
+                listed.append(entry)
+            return listed
 
-        self.libraries.append({
+        library_entry = {
             "name": name,
             "type": media_type,
             "instance": instance,
+            "action_mode": library.get("action_mode") or "delete",
             "leaving_soon": bool(library.get("leaving_soon")),
-            "would_delete": entries(deleted),
-            "would_move": entries(moved),
+            "would_delete": entries(deleted, with_ids=True),
+            "would_move": entries(moved, with_ids=True),
             "next_up": entries(preview),
             "kept": list(self._kept.pop(name, {}).values()),
             "notes": self._notes.pop(name, []),
-        })
+        }
+        if library.get("id"):
+            library_entry["id"] = library["id"]
+        self.libraries.append(library_entry)
 
     def failures(self, failures):
         self.failed_libraries = [{"name": name, "message": message} for name, message in failures]
 
     def to_dict(self):
         return {
+            "plan_version": PLAN_VERSION,
             "dry_run": True,
             "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "libraries": self.libraries,

@@ -288,7 +288,7 @@ Deleterr is configured via a YAML file. An example configuration file, `settings
 
 Please refer to the [configuration guide](https://rfsbraz.github.io/deleterr/CONFIGURATION) for a full list of options and their descriptions.
 
-To check a config before a run, use `deleterr --validate` (add `--json` for machine readable output). It checks the file against the schema and the startup rules, then checks that Plex, Tautulli, Radarr and Sonarr answer. It is read only and exits with 1 when something is wrong. `deleterr --inventory` lists the real Plex libraries, tags, quality profiles and Tautulli users and flags names in your config that do not exist. `deleterr --dry-run --report-json /tmp/report.json` writes a JSON dry-run report with what would be deleted, which rule caught each title and what each exclusion kept. See the [command line guide](https://rfsbraz.github.io/deleterr/cli).
+To check a config before a run, use `deleterr --validate` (add `--json` for machine readable output). It checks the file against the schema and the startup rules, then checks that Plex, Tautulli, Radarr and Sonarr answer. It is read only and exits with 1 when something is wrong. `deleterr --inventory` lists the real Plex libraries, tags, quality profiles and Tautulli users and flags names in your config that do not exist. `deleterr --dry-run --report-json /tmp/report.json` writes a JSON dry-run report with what would be deleted, which rule caught each title and what each exclusion kept. After you review that plan, `deleterr --apply /tmp/report.json` deletes or moves only the titles in the file. See the [command line guide](https://rfsbraz.github.io/deleterr/cli).
 
 ## Image Availability
 

@@ -7,7 +7,8 @@ You can describe what you want deleted in plain words and let an AI agent write 
 | [JSON Schema](https://rfsbraz.github.io/deleterr/settings.schema.json) | Every setting, its type and its default. |
 | [`--inventory`](cli.md#list-what-exists) | The real library, instance, tag, quality profile and Tautulli user names. |
 | [`--validate`](cli.md#validate-a-config) | A pass or fail with the field path of every problem. |
-| [`--dry-run --report-json`](cli.md#dry-run-report) | What would be deleted, why, and what each exclusion kept. |
+| [`--dry-run --report-json`](cli.md#dry-run-report) | What would be deleted, why, and what each exclusion kept. The JSON is a `plan_version` 1 plan a person can later pass to `--apply`. |
+| [`--apply`](cli.md#apply-a-plan) | Executes a reviewed plan. The agent never runs this. |
 | [Recipes](recipes.md) | Plain-English conditions with their YAML. |
 
 The site also publishes [llms.txt](llms.txt), an index an agent can read first.

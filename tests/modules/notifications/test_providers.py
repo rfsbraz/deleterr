@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.modules.notifications.models import DeletedItem, LibraryFailure, RunResult
+from app.modules.notifications.models import DeletedItem, LibraryFailure, RunResult, SkippedItem
 from app.modules.notifications.providers.webhook import WebhookProvider
 from app.modules.notifications.providers.discord import DiscordProvider
 from app.modules.notifications.providers.email import DEFAULT_TEMPLATE_PATH, EmailProvider
@@ -717,6 +717,23 @@ class TestEmailProvider:
 
         assert "Movie 1" in text
         assert "Show 1" in text
+
+    def test_skipped_planned_titles_are_named_with_the_reason(self):
+        result = create_test_result(deleted_movies=1)
+        result.add_skipped(SkippedItem("Old Western", 2001, "Films", "exclude.titles", arr_id=1))
+        email = EmailProvider({
+            "smtp_server": "smtp.example.com",
+            "from_address": "test@example.com",
+            "to_addresses": ["user@example.com"],
+        })
+
+        assert "Old Western (2001): exclude.titles" in email._build_run_summary_text(result)
+        assert "Old Western (2001): exclude.titles" in email._build_run_summary_html(result)
+        discord = DiscordProvider({"webhook_url": "https://discord.example/webhook"})
+        assert any(
+            "Old Western" in embed.get("description", "")
+            for embed in discord._build_payload(result, "deleterr", None)["embeds"]
+        )
 
     @patch("app.modules.notifications.providers.email.smtplib.SMTP")
     def test_send_leaving_soon_success(self, mock_smtp_class):

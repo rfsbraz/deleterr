@@ -233,6 +233,7 @@ def archive_delete_library(library):
     }
     archive.pop("move", None)
     archive["_archive_stage"] = True
+    archive["_parent_id"] = library.get("id")
     if library.get("leaving_soon"):
         # Keep the warning period, but store archive timers apart from the move stage.
         # Use the parent's instance fingerprint when it has no explicit id, so two
@@ -703,6 +704,8 @@ class MediaCleaner:
     report = None
     _report_library = None
     _full_item_match = None  # the tag exclusion that matched on the full Plex item, if one did
+    # Set by --apply so only titles in the plan can be deleted or moved (see app/plan.py)
+    plan = None
 
     def __init__(self, config, media_server=None):
         self.config = config
@@ -892,12 +895,18 @@ class MediaCleaner:
         )
 
     def filter_shows(self, library, unfiltered_all_show_data):
-        return [
-            show
-            for show in unfiltered_all_show_data
-            if show["seriesType"]
-               == library.get("series_type", DEFAULT_SONARR_SERIES_TYPE)
-        ]
+        wanted = library.get("series_type", DEFAULT_SONARR_SERIES_TYPE)
+        kept = []
+        for show in unfiltered_all_show_data:
+            if show["seriesType"] == wanted:
+                kept.append(show)
+            else:
+                # Apply re-checks every planned title. A series-type mismatch
+                # is a skip, not an unfinished action.
+                self._plan_note(
+                    library, show, f"series_type: {show.get('seriesType')}"
+                )
+        return kept
 
     def get_ordered_candidates(self, library, media_instance, media_type, all_data=None):
         """
@@ -969,6 +978,7 @@ class MediaCleaner:
         recovered_space, recovered = self.recover_outstanding_archive_moves(
             library, sonarr_instance, "show", unfiltered_all_show_data
         )
+        recovered_space, recovered = self._plan_recovered(library, recovered_space, recovered)
         if not library_meets_disk_space_threshold(library, sonarr_instance):
             self._note_disk_threshold(library)
             if recovered:
@@ -1088,6 +1098,9 @@ class MediaCleaner:
         reconciled_space, reconciled_items = self._reconcile_pending_moves(
             library, sonarr_instance, all_show_data, "show"
         )
+        reconciled_space, reconciled_items = self._plan_recovered(
+            library, reconciled_space, reconciled_items
+        )
         saved_space += reconciled_space
         deleted_items.extend(reconciled_items)
         actions_performed += len(reconciled_items)
@@ -1101,6 +1114,12 @@ class MediaCleaner:
                 if library.get("_no_actions") or (
                     max_actions_per_run and actions_performed >= max_actions_per_run
                 ):
+                    # Apply must keep evaluating planned titles after the cap so
+                    # a later retry still has the unacted rows in the plan file.
+                    if self._plan_defer_if_applying(library, sonarr_show):
+                        if preview_next > 0 and len(preview_candidates) < preview_next:
+                            preview_candidates.append(sonarr_show)
+                        continue
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(sonarr_show)
@@ -1176,6 +1195,7 @@ class MediaCleaner:
                 sonarr_instance,
                 sonarr_show,
             ):
+                self._plan_action_failed(library, sonarr_show)
                 return None
 
         return disk_size
@@ -1232,6 +1252,7 @@ class MediaCleaner:
         recovered_space, recovered = self.recover_outstanding_archive_moves(
             library, radarr_instance, "movie"
         )
+        recovered_space, recovered = self._plan_recovered(library, recovered_space, recovered)
         if not library_meets_disk_space_threshold(library, radarr_instance):
             self._note_disk_threshold(library)
             if recovered:
@@ -1421,6 +1442,9 @@ class MediaCleaner:
         reconciled_space, reconciled_items = self._reconcile_pending_moves(
             library, radarr_instance, all_movie_data, "movie"
         )
+        reconciled_space, reconciled_items = self._plan_recovered(
+            library, reconciled_space, reconciled_items
+        )
         saved_space += reconciled_space
         deleted_items.extend(reconciled_items)
         actions_performed += len(reconciled_items)
@@ -1448,9 +1472,10 @@ class MediaCleaner:
                         ),
                     )
                 in_batch = {id(m) for m in batch}
-                preview_candidates = take_batch(
-                    [m for m in candidates if id(m) not in in_batch], preview_next
-                )
+                leftover = [m for m in candidates if id(m) not in in_batch]
+                preview_candidates = take_batch(leftover, preview_next)
+                for movie in leftover:
+                    self._plan_defer_if_applying(library, movie)
                 candidates = batch
 
             for radarr_movie in candidates:
@@ -1458,6 +1483,12 @@ class MediaCleaner:
                     library.get("_no_actions")
                     or (max_actions_per_run and actions_performed >= max_actions_per_run)
                 ):
+                    # Apply must keep evaluating planned titles after the cap so
+                    # a later retry still has the unacted rows in the plan file.
+                    if self._plan_defer_if_applying(library, radarr_movie):
+                        if preview_next > 0 and len(preview_candidates) < preview_next:
+                            preview_candidates.append(radarr_movie)
+                        continue
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(radarr_movie)
@@ -1530,6 +1561,7 @@ class MediaCleaner:
                 radarr_instance,
                 radarr_movie,
             ):
+                self._plan_action_failed(library, radarr_movie)
                 return None
 
         return disk_size
@@ -1747,6 +1779,9 @@ class MediaCleaner:
                 else media_instance.get_series()
             )
         self._recovery_scan_succeeded = False
+        plan = getattr(self, "plan", None)
+        if plan is not None and hasattr(plan, "allows"):
+            items = [item for item in items or [] if self._plan_allows(library, item)]
         if media_type == "movie":
             self._radarr_commands(
                 media_instance, library.get("name", "Movies"), refresh=True
@@ -1933,6 +1968,11 @@ class MediaCleaner:
         saved_space = 0
         if not isinstance(items, list):
             return 0, []
+        plan = getattr(self, "plan", None)
+        if plan is not None and hasattr(plan, "allows"):
+            # Filter before waiting, marking files_moved, or forgetting state.
+            # Rule evaluation still sees the full library list.
+            items = [item for item in items if self._plan_allows(library, item)]
         outstanding = self._state().get_archive_moves()
         for item in items:
             if (media_instance, item.get("id")) in self.files_moved:
@@ -1962,6 +2002,8 @@ class MediaCleaner:
                 )
                 size = item.get("statistics", {}).get("sizeOnDisk", 0)
             if not finished:
+                if self._plan_allows(library, item):
+                    self._plan_action_failed(library, item)
                 continue
             self.files_moved.add((media_instance, item["id"]))
             moved.append(item)
@@ -2905,6 +2947,7 @@ class MediaCleaner:
         # One immutable snapshot serves collection protection, sorting and rules.
         activity_data = WatchActivityIndex(activity_data)
         self._report_library = library_config.get("name")
+        self._plan_library = library_config
         self._metadata_reload_failed = False
 
         # get the time thresholds from the config
@@ -3007,6 +3050,7 @@ class MediaCleaner:
             if keep_entry and not has_files(media_data):
                 # Left by an earlier delete_unmonitor run, or never downloaded. There is nothing to delete.
                 logger.debug(f"{media_data['title']} ({media_data['year']}) has no files left, skipping")
+                self._plan_note(library_config, media_data, "already deleted")
                 continue
 
             archive_root = move_root_folder(library_config)
@@ -3023,6 +3067,7 @@ class MediaCleaner:
                     logger.debug(
                         f"{media_data['title']} ({media_data['year']}) is already in '{archive_root}', skipping"
                     )
+                    self._plan_note(library_config, media_data, "already moved")
                     continue
                 if unfinished:
                     logger.debug(
@@ -3080,6 +3125,7 @@ class MediaCleaner:
                         f"Normalized title: '{normalize_title(media_data['title'])}'"
                     )
                     unmatched += 1
+                self._plan_note(library_config, media_data, "not found in Plex")
                 continue
             if not self.is_movie_actionable(
                     library_config,
@@ -3098,6 +3144,9 @@ class MediaCleaner:
                     plex_library_key=plex_library.key,
                     inclusion=inclusions.match(media_data, plex_media_item),
             ):
+                continue
+
+            if not self._plan_allows(library_config, media_data):
                 continue
 
             media_data[PLEX_RATING_KEY] = plex_media_item.ratingKey
@@ -3132,12 +3181,12 @@ class MediaCleaner:
         Units are yielded contiguously and tagged with COLLECTION_GROUP_KEY.
         """
         if self._collection_membership is COLLECTIONS_UNAVAILABLE:
-            # The warning was logged when loading failed, and nothing is deleted. Say so in a report.
-            if self.report is not None:
-                for media_data, _ in qualified:
-                    self._rejected(
-                        media_data, "keep_collections_together", "Plex collections could not be loaded"
-                    )
+            # The warning was logged when loading failed, and nothing is deleted.
+            # Record the reason for a report and for --apply skip notes.
+            for media_data, _ in qualified:
+                self._rejected(
+                    media_data, "keep_collections_together", "Plex collections could not be loaded"
+                )
             return
         leaving_soon = ((library_config.get("leaving_soon") or {}).get("collection") or {}).get(
             "name", "Leaving Soon"
@@ -3172,7 +3221,7 @@ class MediaCleaner:
         logger.debug(
             f"{len(qualified) - len(ordered)} movies kept because another member of their collection does not qualify"
         )
-        if self.report is not None:
+        if self.report is not None or getattr(self, "plan", None) is not None:
             for media_data, item in qualified:
                 if str(item.ratingKey) in blocked:
                     self._rejected(
@@ -3578,10 +3627,71 @@ class MediaCleaner:
 
         return True
 
+    def _plan_action(self, library):
+        if library.get("_archive_stage") or not moves_to_archive(library):
+            return "delete"
+        return "move"
+
+    def _plan_action_failed(self, library, media_data):
+        """Remember an unfinished planned delete or move so apply can keep the plan."""
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "note_failure"):
+            return
+        plan.note_failure(library, media_data, "the delete or move did not finish")
+
+    def _plan_allows(self, library, media_data):
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "allows"):
+            return True
+        return plan.allows(library, media_data, self._plan_action(library))
+
+    def _plan_note(self, library, media_data, reason):
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "planned_items"):
+            return
+        action = self._plan_action(library)
+        planned = plan.planned_items(library, action)
+        if any(item.get("arr_id") == media_data.get("id") for item in planned):
+            plan.note_skip(library, media_data, reason)
+
+    def _plan_defer_if_applying(self, library, media_data):
+        """Mark a planned title deferred when apply hits the run limit. True while applying."""
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "note_deferred"):
+            return False
+        action = self._plan_action(library)
+        planned = plan.planned_items(library, action)
+        if any(item.get("arr_id") == media_data.get("id") for item in planned):
+            plan.note_deferred(library, media_data, "deferred by max_actions_per_run")
+        return True
+
+    def _plan_recovered(self, library, space, items):
+        """Keep recovered moves only when they are in the plan being applied."""
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "allows") or not items:
+            return space, items
+        kept = [item for item in items if self._plan_allows(library, item)]
+        if len(kept) == len(items):
+            return space, items
+        kept_ids = {item.get("id") for item in kept}
+        dropped = [item for item in items if item.get("id") not in kept_ids]
+        dropped_space = sum(
+            (item.get("sizeOnDisk") or (item.get("statistics") or {}).get("sizeOnDisk", 0))
+            for item in dropped
+        )
+        return max(0, space - dropped_space), kept
+
     def _rejected(self, media_data, rule, detail=None):
         """Record why a title was left alone, when a report is wanted. Always rejects."""
         if self.report is not None:
             self.report.kept(self._report_library, media_data, rule, detail)
+        plan = getattr(self, "plan", None)
+        if plan is not None and hasattr(plan, "note_skip"):
+            reason = f"{rule}: {detail}" if detail else rule
+            library = {"name": self._report_library}
+            # The current library dict is stored while a plan is being applied.
+            library = getattr(self, "_plan_library", None) or library
+            self._plan_note(library, media_data, reason)
         return False
 
     def _record_matched(self, library, activity_data, media_data, plex_media_item, inclusion=None):

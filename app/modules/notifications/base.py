@@ -85,15 +85,28 @@ class BaseNotificationProvider(ABC):
         moved_count = len(result.moved_items)
         moved_size = self.format_size(result.total_moved_bytes)
 
+        skipped_count = len(result.skipped_items)
         if result.is_dry_run:
             summary = f"Would delete {deleted_count} items, freeing {freed_size}"
             if moved_count:
                 summary += f". Would move {moved_count} items ({moved_size}) to the archive"
+            if skipped_count:
+                summary += f". Skipped {skipped_count} planned items"
             return summary
         summary = f"Deleted {deleted_count} items, freed {freed_size}"
         if moved_count:
             summary += f". Moved {moved_count} items ({moved_size}) to the archive"
+        if skipped_count:
+            summary += f". Skipped {skipped_count} planned items"
         return summary
+
+    def build_skipped_lines(self, result: RunResult, max_items: int = 10) -> list[str]:
+        """One line per skipped planned title, capped like the other item lists."""
+        lines = [item.format_line() for item in result.skipped_items[:max_items]]
+        remaining = len(result.skipped_items) - max_items
+        if remaining > 0:
+            lines.append(f"... and {remaining} more")
+        return lines
 
     def build_failure_lines(self, result: RunResult) -> list[str]:
         """One "library: error" line per failed library."""
