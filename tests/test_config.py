@@ -696,3 +696,61 @@ class TestLeavingSoonStateKeyValidation:
         }
         with pytest.raises(SystemExit):
             Config(settings).validate_leaving_soon_state_keys()
+
+
+class TestLeavingSoonDaysLeftValidation:
+    def test_reserved_countdown_base_label_is_rejected_when_days_left_on(self):
+        library = {
+            "name": "Movies",
+            "leaving_soon": {
+                "labels": {"name": "leaving-7d", "days_left": True},
+            },
+        }
+        with pytest.raises(SystemExit):
+            Config({"libraries": [library]}).validate_leaving_soon(library)
+
+    def test_reserved_countdown_base_label_allowed_when_days_left_off(self):
+        library = {
+            "name": "Movies",
+            "leaving_soon": {
+                "labels": {"name": "leaving-7d", "days_left": False},
+            },
+        }
+        assert Config({"libraries": [library]}).validate_leaving_soon(library)
+
+    def test_include_plex_labels_rejects_countdown_labels_when_days_left_on(self):
+        library = {
+            "name": "Movies",
+            "include": {"plex_labels": ["leaving-0d"]},
+            "leaving_soon": {
+                "labels": {"name": "leaving-soon", "days_left": True},
+            },
+        }
+        with pytest.raises(SystemExit):
+            Config({"libraries": [library]}).validate_inclusions(library)
+
+    def test_include_plex_labels_allows_countdown_shaped_label_when_days_left_off(self):
+        library = {
+            "name": "Movies",
+            "include": {"plex_labels": ["leaving-0d"]},
+            "leaving_soon": {
+                "labels": {"name": "leaving-soon", "days_left": False},
+            },
+        }
+        assert Config({"libraries": [library]}).validate_inclusions(library)
+
+    def test_include_plex_labels_rejects_sibling_countdown_labels(self):
+        tagging = {
+            "id": "movies-soon",
+            "name": "Movies",
+            "leaving_soon": {
+                "labels": {"name": "leaving-soon", "days_left": True},
+            },
+        }
+        including = {
+            "id": "movies-force",
+            "name": "Movies",
+            "include": {"plex_labels": ["Leaving-3d"]},
+        }
+        with pytest.raises(SystemExit):
+            Config({"libraries": [tagging, including]}).validate_inclusions(including)

@@ -129,6 +129,159 @@ leaving_soon:
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `name` | string | - | Label to apply to items scheduled for deletion |
+| `days_left` | boolean | `false` | Also write a per-item `leaving-<N>d` label with the whole days remaining until deletion |
+
+### Days-left labels for Kometa overlays
+
+Set `leaving_soon.labels.days_left: true` together with `leaving_soon.labels.name`. `labels.name` cannot itself be a `leaving-<N>d` countdown label, because each run replaces those labels. Deleterr then writes one extra label per Leaving Soon item, `leaving-<N>d`, where `<N>` is the whole days remaining until that item's deletion deadline. The count uses the same one-hour tolerance as Leaving Soon due-date checks, then floors to whole days and clamps at `0`, so a newly tagged `7d` item starts at `leaving-7d` and deletion day or overdue items show `leaving-0d`. Each run replaces a stale `leaving-<M>d` label so an item never keeps more than one countdown label. The countdown label is removed when the item leaves Leaving Soon (watched, excluded, deleted, or removed from the collection or base label). Labels that do not match `leaving-<N>d` exactly are left alone.
+
+The deadline is the same one notifications and the collection description use: `tagged_at + duration` when `duration` is set, otherwise the next scheduler run. If neither a duration nor a schedule can produce a deadline, Deleterr skips the countdown label and logs why, leaving any previous countdown label unchanged. Turning `days_left` off, or removing `leaving_soon`, does not remove existing `leaving-<N>d` labels.
+
+With `keep_collections_together`, movies that share a Plex collection use the latest due date in that collection. That way a film tagged earlier does not sit at `leaving-0d` while the rest of the collection is still waiting.
+
+When two Leaving Soon rules share a Plex library, each rule writes countdown labels only for the items it owns and leaves a sibling rule's `leaving-<N>d` labels alone.
+
+Countdown labels are written only after Plex confirms the item is on the Leaving Soon death row. If that confirmation read fails, existing countdown labels stay unchanged.
+
+Dry runs never write or remove these labels. The log lists the labels that would change.
+
+```yaml
+leaving_soon:
+  duration: "7d"
+  collection:
+    name: "Leaving Soon"
+  labels:
+    name: "leaving-soon"
+    days_left: true
+```
+
+Kometa can then draw "Leaving in N days" from those labels. Add one overlay per day you want to show, up to the Leaving Soon duration. Day 0 is `leaving-0d`:
+
+```yaml
+overlays:
+  leaving_7d:
+    overlay:
+      name: text(Leaving in 7 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-7d
+  leaving_6d:
+    overlay:
+      name: text(Leaving in 6 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-6d
+  leaving_5d:
+    overlay:
+      name: text(Leaving in 5 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-5d
+  leaving_4d:
+    overlay:
+      name: text(Leaving in 4 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-4d
+  leaving_3d:
+    overlay:
+      name: text(Leaving in 3 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-3d
+  leaving_2d:
+    overlay:
+      name: text(Leaving in 2 days)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-2d
+  leaving_1d:
+    overlay:
+      name: text(Leaving in 1 day)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-1d
+  leaving_0d:
+    overlay:
+      name: text(Leaving today)
+      horizontal_offset: 0
+      horizontal_align: center
+      vertical_offset: 0
+      vertical_align: bottom
+      font_size: 72
+      font_color: "#FFFFFF"
+      back_color: "#B00020E6"
+      back_width: 1000
+      back_height: 150
+    plex_search:
+      all:
+        label: leaving-0d
+```
+
+If your duration is longer than 7 days, copy another overlay block and change the day number in both the text and the `leaving-<N>d` label.
 
 ## User Notifications
 

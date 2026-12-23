@@ -243,6 +243,7 @@ libraries:
         name: "Leaving Soon"
       labels:
         name: "leaving-soon"
+        # days_left: true  # Optional leaving-<N>d labels for Kometa "Leaving in N days" overlays
 
 notifications:
   leaving_soon:

@@ -210,6 +210,7 @@ WARN_ONLY = {
     "notifications.leaving_soon.email.use_ssl": ("the Leaving Soon email connection uses SSL", "the Leaving Soon email connection does not use SSL"),
     "libraries.allow_empty_watch_history": ("a library whose watch history comes back empty is still processed", "a library whose watch history comes back empty is skipped"),
     "libraries.keep_collections_together": ("a collection is only deleted whole", "collection members are deleted one by one"),
+    "libraries.leaving_soon.labels.days_left": ("Leaving Soon items also get a leaving-<N>d countdown label", "Leaving Soon items keep only the configured Leaving Soon label"),
     "libraries.apply_last_watch_threshold_to_collections": ("a title is kept when any title of its collection was watched recently", "each title is judged on its own"),
     "libraries.exclude.seerr.update_status": ("deleted titles are marked as deleted in Seerr", "Seerr is not updated"),
     "libraries.exclude.seerr.include_pending": ("titles with a pending request are protected", "only approved requests protect a title"),

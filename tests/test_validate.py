@@ -677,6 +677,38 @@ def _checks_plex_watchlist(value):
     return cleaner.plex_watchlist.get_items.called
 
 
+def _writes_days_left_labels(value):
+    config = MagicMock(settings={
+        "dry_run": False,
+        "scheduler": {},
+        "plex": {"url": "http://plex.invalid:32400", "token": "t"},
+        "tautulli": {"url": "http://tautulli.invalid:8181", "api_key": "k"},
+    })
+    server = MagicMock()
+    plex_item = MagicMock(ratingKey="1001", title="Old Western", labels=[])
+    server.find_item.return_value = plex_item
+    server.get_items_with_label.return_value = []
+    plex_library = MagicMock()
+    plex_library.listFilterChoices.return_value = []
+    library = {
+        "name": "Films",
+        "leaving_soon": {
+            "duration": "7d",
+            "labels": {"name": "leaving-soon", "days_left": value},
+        },
+    }
+    with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+        cleaner = MediaCleaner(config, media_server=server)
+        cleaner.process_leaving_soon(
+            library, plex_library, [{"title": "Old Western", "year": 2001}], "movie"
+        )
+    return any(
+        isinstance(call.args[1], str) and call.args[1].startswith("leaving-") and call.args[1][8:-1].isdigit() and call.args[1].endswith("d")
+        for call in server.add_label.call_args_list
+        if len(call.args) > 1
+    )
+
+
 CONSUMERS = {
     "libraries.allow_empty_watch_history": _guard_allows,
     "notifications.notify_on_dry_run": _notifies_on_dry_run,
@@ -696,6 +728,7 @@ CONSUMERS = {
     "libraries.exclude.seerr.include_pending": _protects_pending_requests,
     "libraries.exclude.seerr.protect_unwatched_requesters.enabled": _checks_requesters,
     "libraries.exclude.plex_watchlist": _checks_plex_watchlist,
+    "libraries.leaving_soon.labels.days_left": _writes_days_left_labels,
 }
 
 # Every other bool in the schema, and why it is not read by truthiness alone.

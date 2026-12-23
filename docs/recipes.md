@@ -253,7 +253,7 @@ libraries:
         name: "Leaving Soon"
 ```
 
-Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. The batch is `max_actions_per_run` unless the library already sets `leaving_soon.batch_size` or `preview_next`, which win. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. See [Leaving Soon](features/leaving-soon.md).
+Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. The batch is `max_actions_per_run` unless the library already sets `leaving_soon.batch_size` or `preview_next`, which win. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. To drive a Kometa "Leaving in N days" overlay, set `leaving_soon.labels.name` and `leaving_soon.labels.days_left: true`. See [Leaving Soon](features/leaving-soon.md).
 
 ### "Move movies nobody has watched in 90 days to the archive, then delete them from the archive after 365 days"
 

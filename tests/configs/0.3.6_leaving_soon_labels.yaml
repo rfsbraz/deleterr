@@ -1,0 +1,29 @@
+# Existing Leaving Soon label configs without days_left must keep parsing.
+# days_left is optional and defaults to false.
+
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 30
+    leaving_soon:
+      duration: "7d"
+      collection:
+        name: "Leaving Soon"
+      labels:
+        name: "leaving-soon"
