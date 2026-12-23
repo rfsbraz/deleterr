@@ -1025,6 +1025,34 @@ class Config:
                 "warning period ends. Use a different label."
             )
 
+        from app.media_cleaner import is_days_left_label
+
+        countdown_labels = [
+            label for label in labels
+            if is_days_left_label(str(label).lower())
+        ]
+        if not countdown_labels:
+            return
+        for rule in self.settings.get("libraries") or []:
+            if not isinstance(rule, dict) or own_key is None:
+                continue
+            rule_name = rule.get("name")
+            if not isinstance(rule_name, str) or rule_name.lower().strip() != own_key:
+                continue
+            leaving_soon = rule.get("leaving_soon")
+            labels_config = leaving_soon.get("labels") if isinstance(leaving_soon, dict) else None
+            if not isinstance(labels_config, dict) or not labels_config.get("days_left"):
+                continue
+            if not labels_config.get("name", "leaving-soon"):
+                continue
+            listed = countdown_labels[0]
+            self.log_and_exit(
+                f"include.plex_labels in library '{own_name}' lists '{listed}', "
+                "a leaving-<N>d countdown label written while leaving_soon.labels.days_left "
+                "is enabled for this Plex library. Tagged titles would be force-included "
+                "and could not be saved by watching them. Use a different label."
+            )
+
     def validate_leaving_soon(self, library):
         """Validate leaving_soon configuration for a library."""
         leaving_soon = library.get("leaving_soon")
@@ -1041,6 +1069,24 @@ class Config:
                 self.log_and_exit(
                     f"Invalid leaving_soon duration '{duration}' in library "
                     f"'{library.get('name')}': {e}"
+                )
+
+        labels = leaving_soon.get("labels")
+        if isinstance(labels, dict) and labels.get("days_left") and not labels.get("name", "leaving-soon"):
+            self.log_and_exit(
+                f"leaving_soon.labels.days_left in library '{library.get('name')}' "
+                "requires leaving_soon.labels.name"
+            )
+
+        if isinstance(labels, dict) and labels.get("days_left"):
+            from app.media_cleaner import is_days_left_label
+
+            label_name = labels.get("name", "leaving-soon")
+            if label_name and is_days_left_label(str(label_name).lower()):
+                self.log_and_exit(
+                    f"leaving_soon.labels.name '{label_name}' in library "
+                    f"'{library.get('name')}' cannot be a leaving-<N>d countdown label "
+                    "when leaving_soon.labels.days_left is enabled"
                 )
 
         return True

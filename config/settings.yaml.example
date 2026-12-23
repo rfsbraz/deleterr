@@ -168,9 +168,13 @@ libraries:
     #   resolutions: ["2160p"]  # 4k and 3840x2160 mean the same
     #   # video_codecs: ["hevc"]
     #   # max_bitrate: 20000  # Video bitrate in kbps
-    # leaving_soon:
+    # leaving_soon:  # Tag titles before deletion so viewers can watch them first
+    #   duration: "7d"
     #   collection:
     #     name: "Leaving Soon"
+    #   labels:
+    #     name: "leaving-soon"
+    #     # days_left: true  # Also write leaving-<N>d labels for Kometa "Leaving in N days" overlays. Off by default
     #   # Keep a title after someone removes it from Leaving Soon in Plex. Off unless set.
     #   respect_manual_removals: true
   - name: "TV Shows"
