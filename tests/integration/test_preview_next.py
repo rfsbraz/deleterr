@@ -22,6 +22,7 @@ class MockPlexMediaItem:
         self.title = title
         self.year = year
         self.guid = guid or f"plex://movie/{title.lower().replace(' ', '-')}"
+        self.ratingKey = self.guid.rsplit("/", 1)[-1]
         self.guids = [MagicMock(id=g) for g in (guids or [])]
         self.addedAt = added_at or datetime.now() - timedelta(days=60)
         self.collections = []
