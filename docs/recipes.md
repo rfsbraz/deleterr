@@ -203,6 +203,41 @@ libraries:
     last_watched_threshold: 365
 ```
 
+### "Move shows nobody watched in 90 days to the archive, then delete them from the archive after 365 days"
+
+```yaml
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"
+      last_watched_threshold: 365
+```
+
+`/data/archive/tv` must already be a root folder in Sonarr. Mount that folder for Plex and add it to the same Plex library, so moved shows stay playable after Deleterr asks Plex to scan. Items already in the archive folder are not moved again. After 365 days without a watch, Deleterr deletes them from the archive. See [Action Modes](features/action-modes.md).
+
+### "Move old shows to the archive, then delete from a second library that only sees the archive folder"
+
+```yaml
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: delete
+    root_folder: "/data/archive/tv"
+    last_watched_threshold: 365
+```
+
+Use two library entries when the live library and the archive need different `exclude`/`include`, `leaving_soon`, `max_actions_per_run`, or `disk_size_threshold` rules. The second entry only acts on shows whose Sonarr path is `/data/archive/tv`. `/data/archive/tv` must already be a root folder in Sonarr, mounted for Plex, and added to the same Plex library.
+
 ---
 
 ## Pace and safety
@@ -268,4 +303,24 @@ libraries:
       last_watched_threshold: 365
 ```
 
-`/data/archive/movies` must already be a root folder in Radarr. Items already in that folder are not moved again. After 365 days without a watch, Deleterr deletes them from the archive. See [Action Modes](features/action-modes.md).
+`/data/archive/movies` must already be a root folder in Radarr. Mount that folder for Plex and add it to the same Plex library, so moved movies stay playable after Deleterr asks Plex to scan. Items already in that folder are not moved again. After 365 days without a watch, Deleterr deletes them from the archive. See [Action Modes](features/action-modes.md).
+
+### "Move old movies to the archive, then delete from a second library that only sees the archive folder"
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    root_folder: "/data/archive/movies"
+    last_watched_threshold: 365
+```
+
+Use two library entries when the live library and the archive need different `exclude`/`include`, `leaving_soon`, `max_actions_per_run`, or `disk_size_threshold` rules. The second entry only acts on movies whose Radarr path is `/data/archive/movies`. `/data/archive/movies` must already be a root folder in Radarr, mounted for Plex, and added to the same Plex library.
