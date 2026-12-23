@@ -758,9 +758,6 @@ class MediaCleaner:
         # local-service ssl_verify setting through.
         self.imdb = Imdb()
 
-        plex_token = (config.settings.get("plex") or {}).get("token")
-        self.plex_watchlist = PlexWatchlist(plex_token)
-
         # Initialize Seerr if configured
         seerr_config = config.settings.get("seerr", {})
         if seerr_config.get("url") and seerr_config.get("api_key"):
@@ -781,6 +778,9 @@ class MediaCleaner:
             config.settings.get("plex").get("token"),
             timeout=120,
             session=session,
+        )
+        self.plex_watchlist = PlexWatchlist(
+            config.settings.get("plex").get("token"), self.plex.machineIdentifier
         )
 
     def get_justwatch_instance(self, library):

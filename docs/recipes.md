@@ -98,7 +98,7 @@ libraries:
       plex_watchlist: true
 ```
 
-This keeps a title if it is on the token owner's watchlist or on a Plex friend's watchlist that the owner can read. It is off unless you set it. Managed Home users, shared users who are not friends, and private friend watchlists cannot be read. See [Plex Watchlists](integrations/plex-watchlist.md).
+This keeps a title if it is on the token owner's watchlist or on the watchlist of a Plex friend who has access to your server, if the owner can read it. It is off unless you set it. Managed Home users, shared users who are not friends, and private friend watchlists cannot be read. See [Plex Watchlists](integrations/plex-watchlist.md).
 
 ### "Only delete 4K copies, and never a remux"
 
