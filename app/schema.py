@@ -311,6 +311,13 @@ class LeavingSoonConfig(BaseModel):
         description="Number of items to add to the Leaving Soon collection per cycle. "
                     "Defaults to the library's max_actions_per_run if not set",
     )
+    respect_manual_removals: bool = Field(
+        default=False,
+        description="When true, a title Deleterr tagged and someone then removed from the "
+                    "Leaving Soon collection and label is skipped while it still matches the "
+                    "deletion rules. Default false keeps the previous behavior: the title is "
+                    "not deleted on the next run, and Deleterr can tag it again later",
+    )
 
 
 class TraktExclusions(BaseModel):

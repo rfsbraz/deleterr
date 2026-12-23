@@ -175,6 +175,8 @@ libraries:
     #   labels:
     #     name: "leaving-soon"
     #     # days_left: true  # Also write leaving-<N>d labels for Kometa "Leaving in N days" overlays. Off by default
+    #   # Keep a title after someone removes it from Leaving Soon in Plex. Off unless set.
+    #   respect_manual_removals: true
   - name: "TV Shows"
     # id: "tv-shows-standard"  # Set a unique id when multiple leaving_soon rules share this Plex library and would otherwise collide (same instance/series_type)
     action_mode: delete

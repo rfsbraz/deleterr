@@ -1,0 +1,45 @@
+# Config that keeps a title after it is removed from Leaving Soon in Plex
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "YOUR_RADARR_API_KEY"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    last_watched_threshold: 90
+    added_at_threshold: 180
+    leaving_soon:
+      duration: "7d"
+      batch_size: 10
+      collection:
+        name: "Leaving Soon"
+      labels:
+        name: "leaving-soon"
+      respect_manual_removals: true
+
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "delete"
+    last_watched_threshold: 365
+    added_at_threshold: 180
+    leaving_soon:
+      batch_size: 5
+      collection:
+        name: "Leaving Soon"

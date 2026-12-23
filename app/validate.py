@@ -213,6 +213,7 @@ WARN_ONLY = {
     "libraries.exclude.seerr.update_status": ("deleted titles are marked as deleted in Seerr", "Seerr is not updated"),
     "libraries.exclude.seerr.include_pending": ("titles with a pending request are protected", "only approved requests protect a title"),
     "libraries.exclude.seerr.protect_unwatched_requesters.enabled": ("titles their requester has not watched are protected", "requesters are not checked"),
+    "libraries.leaving_soon.respect_manual_removals": ("a title removed from Leaving Soon in Plex is kept while it still matches", "a removed title can be tagged again later"),
     "libraries.exclude.plex_watchlist": ("titles on a readable Plex watchlist are protected", "Plex watchlists are not checked"),
 }
 

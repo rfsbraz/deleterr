@@ -658,6 +658,15 @@ def _protects_pending_requests(value):
     return Seerr.is_requested(seerr, 1, value)
 
 
+def _respects_manual_removals(value):
+    from app.deleterr import Deleterr
+
+    instance = Deleterr.__new__(Deleterr)
+    return instance._respect_manual_removals(
+        {"leaving_soon": {"respect_manual_removals": value}}
+    )
+
+
 def _checks_requesters(value):
     from app.media_cleaner import check_excluded_seerr_requester_watch
 
@@ -727,6 +736,7 @@ CONSUMERS = {
     "libraries.exclude.seerr.update_status": _updates_seerr,
     "libraries.exclude.seerr.include_pending": _protects_pending_requests,
     "libraries.exclude.seerr.protect_unwatched_requesters.enabled": _checks_requesters,
+    "libraries.leaving_soon.respect_manual_removals": _respects_manual_removals,
     "libraries.exclude.plex_watchlist": _checks_plex_watchlist,
     "libraries.leaving_soon.labels.days_left": _writes_days_left_labels,
 }

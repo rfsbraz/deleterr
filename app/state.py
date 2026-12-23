@@ -402,6 +402,129 @@ class StateManager:
 
         self.save(state)
 
+    def get_manual_removals(self, state_key: str) -> set[str]:
+        """Rating keys this rule recorded after a manual Leaving Soon removal."""
+        state = self.load()
+        bucket = state.get("leaving_soon_removals", {}).get(state_key, [])
+        if isinstance(bucket, dict):
+            return {str(key) for key in bucket}
+        if isinstance(bucket, list):
+            return {str(key) for key in bucket}
+        return set()
+
+    def set_manual_removals(self, state_key: str, rating_keys: set[str], persist: bool = True):
+        """Replace this rule's remembered manual removals.
+
+        ``persist`` False skips the write. Dry runs that started a memory
+        session still pass persist True, and those writes stay in memory.
+        """
+        if not persist:
+            return
+        state = self.load()
+        removals = state.setdefault("leaving_soon_removals", {})
+        keys = sorted({str(key) for key in rating_keys})
+        if keys:
+            removals[state_key] = keys
+        else:
+            removals.pop(state_key, None)
+            if not removals:
+                state.pop("leaving_soon_removals", None)
+        self.save(state)
+
+    def adopt_manual_removals(
+        self,
+        state_key: str,
+        previous_keys: list[str] | None = None,
+        persist: bool = True,
+    ) -> set[str]:
+        """Move remembered removals from previous state keys into ``state_key``.
+
+        The move is one load and one save, so a failed write cannot drop the
+        keep from both the old key and the new key.
+        """
+        state = self.load()
+        removals = state.get("leaving_soon_removals", {})
+        if not isinstance(removals, dict):
+            removals = {}
+
+        def _keys(bucket):
+            if isinstance(bucket, dict):
+                return {str(key) for key in bucket}
+            if isinstance(bucket, list):
+                return {str(key) for key in bucket}
+            return set()
+
+        remembered = _keys(removals.get(state_key, []))
+        moved = False
+        for source_key in previous_keys or []:
+            if not source_key or source_key == state_key:
+                continue
+            source = _keys(removals.get(source_key, []))
+            if not source:
+                continue
+            remembered |= source
+            removals.pop(source_key, None)
+            moved = True
+        if not persist:
+            return remembered
+        if remembered:
+            removals[state_key] = sorted(remembered)
+        else:
+            removals.pop(state_key, None)
+        if removals:
+            state["leaving_soon_removals"] = removals
+        else:
+            state.pop("leaving_soon_removals", None)
+        if moved or remembered:
+            self.save(state)
+        return remembered
+
+    def transfer_manual_removals(
+        self,
+        dest_key: str,
+        source_key: str,
+        rating_keys: set[str],
+        persist: bool = True,
+    ):
+        """Move specific removal keys from ``source_key`` to ``dest_key`` in one save."""
+        if not persist or not dest_key or dest_key == source_key:
+            return
+        keys = {str(key) for key in rating_keys}
+        if not keys:
+            return
+        state = self.load()
+        removals = state.setdefault("leaving_soon_removals", {})
+        source = removals.get(source_key, [])
+        if isinstance(source, dict):
+            source_keys = {str(key) for key in source}
+        elif isinstance(source, list):
+            source_keys = {str(key) for key in source}
+        else:
+            source_keys = set()
+        dest = removals.get(dest_key, [])
+        if isinstance(dest, dict):
+            dest_keys = {str(key) for key in dest}
+        elif isinstance(dest, list):
+            dest_keys = {str(key) for key in dest}
+        else:
+            dest_keys = set()
+        moved = source_keys & keys
+        if not moved:
+            return
+        source_keys -= moved
+        dest_keys |= moved
+        if source_keys:
+            removals[source_key] = sorted(source_keys)
+        else:
+            removals.pop(source_key, None)
+        if dest_keys:
+            removals[dest_key] = sorted(dest_keys)
+        else:
+            removals.pop(dest_key, None)
+        if not removals:
+            state.pop("leaving_soon_removals", None)
+        self.save(state)
+
     def cleanup_library(self, state_key: str, active_rating_keys: set):
         """Remove stale entries that are no longer in any collection.
 

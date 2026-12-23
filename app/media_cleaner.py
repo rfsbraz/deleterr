@@ -497,6 +497,9 @@ class MediaCleaner:
         # {ratingKey: {collection titles}}.
         self._collection_membership = None
         self._collection_membership_library = None
+        # True when a Plex metadata reload failed during the current rule scan.
+        # The title is skipped, but that is not proof it stopped matching.
+        self._metadata_reload_failed = False
         self._justwatch_instances = {}  # Cache for JustWatch instances per country
         # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
         # entries still exist, so another rule on the same instance would match them again.
@@ -2031,6 +2034,7 @@ class MediaCleaner:
         # One immutable snapshot serves collection protection, sorting and rules.
         activity_data = WatchActivityIndex(activity_data)
         self._report_library = library_config.get("name")
+        self._metadata_reload_failed = False
 
         # get the time thresholds from the config
         last_watched_threshold = library_config.get("last_watched_threshold", None)
@@ -2571,6 +2575,7 @@ class MediaCleaner:
                     f"Could not load full Plex metadata for {media_data['title']}, "
                     f"skipping because exclusions can't be verified: {e}"
                 )
+                self._metadata_reload_failed = True
                 return False
         for key, check in zip(PLEX_TAG_EXCLUSION_KEYS, PLEX_TAG_EXCLUSION_CHECKS):
             if not check(media_data, plex_media_item, exclude):
