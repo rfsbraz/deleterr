@@ -60,7 +60,9 @@ def _leaving_soon_peers(library: dict, libraries: list) -> list:
     return [
         lib
         for lib in libraries
-        if lib.get("name") == name and lib.get("leaving_soon")
+        if lib.get("name") == name
+        and lib.get("leaving_soon")
+        and not lib.get("_archive_stage")
     ]
 
 
@@ -152,8 +154,12 @@ def find_leaving_soon_state_key_collisions(libraries: list) -> list[str]:
         return errors
 
     # Same-library peers with identical fingerprints need unique ids.
+    # Generated archive-delete stages inherit the parent fingerprint and already
+    # receive their own id, so they are not user rules that still need one.
     by_name = {}
     for index, lib in leaving_soon_libs:
+        if lib.get("_archive_stage"):
+            continue
         by_name.setdefault(lib.get("name", "Unknown"), []).append((index, lib))
 
     for name, peers in by_name.items():
@@ -345,6 +351,32 @@ class StateManager:
             except OSError:
                 pass
             raise
+
+    def get_archive_moves(self) -> dict:
+        """Outstanding archive moves that have not yet been reported and scanned."""
+        moves = self.load().get("archive_moves") or {}
+        return dict(moves) if isinstance(moves, dict) else {}
+
+    def remember_archive_move(self, key: str, payload: dict):
+        """Record a move that Radarr or Sonarr has started."""
+        state = self.load()
+        moves = state.setdefault("archive_moves", {})
+        if not isinstance(moves, dict):
+            moves = {}
+            state["archive_moves"] = moves
+        moves[key] = payload
+        self.save(state)
+
+    def forget_archive_move(self, key: str):
+        """Drop a move after it has been reported and Plex has been asked to scan."""
+        state = self.load()
+        moves = state.get("archive_moves")
+        if not isinstance(moves, dict) or key not in moves:
+            return
+        moves.pop(key, None)
+        if not moves:
+            state.pop("archive_moves", None)
+        self.save(state)
 
     def get_tagged_dates(self, state_key: str) -> dict:
         """Get {rating_key: iso_timestamp} for a rule's state bucket.

@@ -101,7 +101,7 @@ def test_settings_per_instance_and_action_mode(action_mode, setting, instance):
         "name": "TV Shows",
         "action_mode": action_mode,
         instance: "test",
-        setting: True,
+        setting: {"root_folder": "/data/archive"} if setting == "move" else True,
     }
 
     instance_config = [

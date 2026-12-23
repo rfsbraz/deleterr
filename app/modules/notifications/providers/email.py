@@ -237,6 +237,14 @@ class EmailProvider(BaseNotificationProvider):
                 html += f'<div class="item"><em>...and {len(result.deleted_shows) - 10} more</em></div>'
             html += '</div>'
 
+        if result.moved_items:
+            html += '<div class="section"><div class="section-title">Moved to archive</div>'
+            for item in result.moved_items[:10]:
+                html += f'<div class="item">{item.format_title()} - {self.format_size(item.size_bytes)}</div>'
+            if len(result.moved_items) > 10:
+                html += f'<div class="item"><em>...and {len(result.moved_items) - 10} more</em></div>'
+            html += '</div>'
+
         if result.preview_items:
             html += '<div class="section"><div class="section-title">⏰ Next Scheduled Deletions</div>'
             for item in result.preview_items[:5]:
@@ -275,6 +283,14 @@ class EmailProvider(BaseNotificationProvider):
                 lines.append(f"  - {item.format_title()} ({self.format_size(item.size_bytes)})")
             if len(result.deleted_shows) > 10:
                 lines.append(f"  ...and {len(result.deleted_shows) - 10} more")
+            lines.append("")
+
+        if result.moved_items:
+            lines.append("Moved to archive:")
+            for item in result.moved_items[:10]:
+                lines.append(f"  - {item.format_title()} ({self.format_size(item.size_bytes)})")
+            if len(result.moved_items) > 10:
+                lines.append(f"  ...and {len(result.moved_items) - 10} more")
             lines.append("")
 
         if result.preview_items:
@@ -374,10 +390,19 @@ class EmailProvider(BaseNotificationProvider):
     def _build_leaving_soon_html_simple(self, context: dict) -> str:
         """Build simple HTML content when Jinja2 is unavailable or template fails."""
         deletion_date_str = context.get("deletion_date_str")
+        moving = bool(context.get("moving_to_archive"))
         if deletion_date_str:
-            warning_text = f'The items below will be removed on <strong>{deletion_date_str}</strong>.'
+            warning_text = (
+                f'The items below will be moved to archive on <strong>{deletion_date_str}</strong>.'
+                if moving
+                else f'The items below will be removed on <strong>{deletion_date_str}</strong>.'
+            )
         else:
-            warning_text = 'The items below are scheduled for deletion on the next cleanup cycle.'
+            warning_text = (
+                'The items below are scheduled for moving to archive on the next cleanup cycle.'
+                if moving
+                else 'The items below are scheduled for deletion on the next cleanup cycle.'
+            )
 
         html = f"""<!DOCTYPE html>
 <html>
@@ -398,7 +423,7 @@ class EmailProvider(BaseNotificationProvider):
     <div class="container">
         <div class="header">
             <h1>⏰ Leaving Soon</h1>
-            <p>The following titles are scheduled for removal</p>
+            <p>{"The following titles are moving to archive" if moving else "The following titles are scheduled for removal"}</p>
         </div>
         <div class="content">
             <div class="warning">
@@ -440,13 +465,22 @@ class EmailProvider(BaseNotificationProvider):
     def _build_leaving_soon_text(self, items: list[DeletedItem], context: Optional[dict] = None, saved_items: Optional[list[DeletedItem]] = None) -> str:
         """Build plain text content for leaving soon email."""
         deletion_date_str = (context or {}).get("deletion_date_str")
+        moving = bool((context or {}).get("moving_to_archive"))
         if deletion_date_str:
-            schedule_text = f"The following titles will be removed on {deletion_date_str}."
+            schedule_text = (
+                f"The following titles will be moved to archive on {deletion_date_str}."
+                if moving
+                else f"The following titles will be removed on {deletion_date_str}."
+            )
         else:
-            schedule_text = "The following titles are scheduled for deletion on the next cleanup cycle."
+            schedule_text = (
+                "The following titles are scheduled for moving to archive on the next cleanup cycle."
+                if moving
+                else "The following titles are scheduled for deletion on the next cleanup cycle."
+            )
 
         lines = [
-            "Leaving Soon - Content scheduled for removal",
+            "Leaving Soon - Content moving to archive" if moving else "Leaving Soon - Content scheduled for removal",
             "",
             schedule_text,
             "If you want to keep any of them, watch them before then!",

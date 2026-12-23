@@ -39,6 +39,24 @@ def test_get_quality_profiles(dsonarr):
     dsonarr.instance.quality_profile.get.assert_called_once()
 
 
+def test_get_root_folder(dsonarr):
+    dsonarr.instance.root_folder.get.return_value = [{"path": "/data/tv"}]
+    assert dsonarr.get_root_folder() == [{"path": "/data/tv"}]
+    dsonarr.instance.root_folder.get.assert_called_once_with()
+
+
+def test_get_series_by_id(dsonarr):
+    dsonarr.instance.series.get.return_value = {"id": 201, "title": "Show A"}
+    assert dsonarr.get_series_by_id(201)["title"] == "Show A"
+    dsonarr.instance.series.get.assert_called_once_with(201)
+
+
+def test_get_episode_files(dsonarr):
+    dsonarr.instance.episode_file.get.return_value = [{"id": 11}]
+    assert dsonarr.get_episode_files(201) == [{"id": 11}]
+    dsonarr.instance.episode_file.get.assert_called_once_with(series_id=201)
+
+
 def test_get_disk_space(dsonarr):
     dsonarr.instance.system.get_diskspace.return_value = [{"path": "/tv", "freeSpace": 1000000}]
     disk_space = dsonarr.get_disk_space()

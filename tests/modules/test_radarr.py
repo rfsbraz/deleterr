@@ -27,13 +27,33 @@ def test_get_tags(dradarr):
     dradarr.instance.tag.get.assert_called_once()
 
 def test_get_movie_file_unwraps_a_list(dradarr):
-    dradarr.instance.get_movie_file.return_value = [{"id": 9, "mediaInfo": {"videoCodec": "x265"}}]
+    dradarr.instance.movie_file.get.return_value = [{"id": 9, "mediaInfo": {"videoCodec": "x265"}}]
     assert dradarr.get_movie_file(9)["id"] == 9
+    dradarr.instance.movie_file.get.assert_called_once_with(9)
 
 
 def test_get_movie_file_returns_an_object(dradarr):
-    dradarr.instance.get_movie_file.return_value = {"id": 9}
+    dradarr.instance.movie_file.get.return_value = {"id": 9}
     assert dradarr.get_movie_file(9) == {"id": 9}
+    dradarr.instance.movie_file.get.assert_called_once_with(9)
+
+
+def test_get_root_folder(dradarr):
+    dradarr.instance.root_folder.get.return_value = [{"path": "/data/movies"}]
+    assert dradarr.get_root_folder() == [{"path": "/data/movies"}]
+    dradarr.instance.root_folder.get.assert_called_once_with()
+
+
+def test_get_movie_by_id(dradarr):
+    dradarr.instance.movie.get.return_value = {"id": 101, "title": "Movie A"}
+    assert dradarr.get_movie_by_id(101)["title"] == "Movie A"
+    dradarr.instance.movie.get.assert_called_once_with(101)
+
+
+def test_get_commands(dradarr):
+    dradarr.instance.command.get.return_value = [{"id": 1, "name": "BulkMoveMovie"}]
+    assert dradarr.get_commands()[0]["name"] == "BulkMoveMovie"
+    dradarr.instance.command.get.assert_called_once_with()
 
 
 def test_get_quality_profiles(dradarr):

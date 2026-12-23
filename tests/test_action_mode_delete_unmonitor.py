@@ -661,7 +661,7 @@ def test_list_exclusion_that_is_off_is_accepted():
 def test_unknown_mode_lists_the_valid_ones():
     message = _rejection(_movie_library(action_mode="unmonitor"))
 
-    assert message.endswith("it should be one of: 'delete', 'delete_unmonitor'.")
+    assert message.endswith("it should be one of: 'delete', 'delete_unmonitor', 'move'.")
 
 
 @pytest.mark.parametrize(

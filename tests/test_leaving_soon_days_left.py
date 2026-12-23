@@ -644,11 +644,20 @@ class TestDaysLeftDeleterrWiring:
         plex_library = _plex_library("movies")
         deleterr.media_server.get_library.return_value = plex_library
 
-        def failed_read(library, plex_library):
+        reads = {"count": 0}
+
+        def failed_confirmation(library, plex_library):
+            # The pre-rewrite sibling refresh must succeed. Only the later
+            # confirmation read fails, so the base label is written and the
+            # countdown label is not.
+            reads["count"] += 1
+            if reads["count"] == 1:
+                deleterr._death_row_read_failed = False
+                return []
             deleterr._death_row_read_failed = True
             return []
 
-        deleterr._get_death_row_items = failed_read
+        deleterr._get_death_row_items = failed_confirmation
 
         deleterr._process_library_leaving_soon(
             rule, [{"title": "New Movie", "year": 2020}], "movie"
@@ -805,3 +814,80 @@ class TestDaysLeftDeleterrWiring:
         deleterr._refresh_waiting_days_left_labels.assert_called_once_with(
             rule, [waiting], [foreign]
         )
+
+    def test_waiting_move_stage_keeps_countdown_refresh_after_archive_stage(self):
+        """An archive death-row pass must not clear the move stage's waiting flag."""
+        rule = _rule("rule-a")
+        rule["action_mode"] = "move"
+        rule["move"] = {
+            "root_folder": "/data/archive/movies",
+            "last_watched_threshold": 365,
+        }
+        waiting = _item(1, "Waiting Movie", ["leaving-soon", "leaving-5d"])
+        archive_waiting = _item(2, "Archive Movie", ["leaving-soon", "leaving-3d"])
+        deleterr = _deleterr([rule], {"rule-a": {"1": datetime.now().isoformat()}})
+        deleterr.radarr = {"Radarr": MagicMock()}
+        deleterr.sonarr = {}
+        deleterr.run_result = MagicMock()
+        deleterr.report = None
+        deleterr.libraries_processed = 0
+        deleterr.libraries_failed = 0
+
+        def death_row(library, media_instance, media_type, all_data=None):
+            deleterr._death_row_read_failed = False
+            if library.get("_archive_stage"):
+                # Archive still has eligible work, so it clears the waiting flag.
+                deleterr._leaving_soon_waiting_skip = False
+                return (0, [], [], [], [archive_waiting], [])
+            deleterr._leaving_soon_waiting_skip = True
+            return (0, [], None, [], [waiting], [])
+
+        deleterr._process_death_row = death_row
+        deleterr._process_library_leaving_soon = MagicMock()
+        deleterr._refresh_waiting_days_left_labels = MagicMock()
+
+        deleterr.process_radarr()
+
+        deleterr._refresh_waiting_days_left_labels.assert_called_once_with(
+            rule, [waiting], []
+        )
+        deleterr._process_library_leaving_soon.assert_called_once()
+
+    def test_waiting_archive_stage_refreshes_its_countdown_labels(self):
+        rule = _rule("rule-a")
+        rule["action_mode"] = "move"
+        rule["move"] = {
+            "root_folder": "/data/archive/movies",
+            "last_watched_threshold": 365,
+        }
+        preview = [{"title": "Next Movie", "year": 2020}]
+        archive_waiting = _item(2, "Archive Movie", ["leaving-soon", "leaving-3d"])
+        deleterr = _deleterr([rule], {"rule-a": {}})
+        deleterr.radarr = {"Radarr": MagicMock()}
+        deleterr.sonarr = {}
+        deleterr.run_result = MagicMock()
+        deleterr.report = None
+        deleterr.libraries_processed = 0
+        deleterr.libraries_failed = 0
+
+        def death_row(library, media_instance, media_type, all_data=None):
+            deleterr._death_row_read_failed = False
+            if library.get("_archive_stage"):
+                deleterr._leaving_soon_waiting_skip = True
+                return (0, [], None, [], [archive_waiting], [])
+            deleterr._leaving_soon_waiting_skip = False
+            return (0, [], preview, [], [], [])
+
+        deleterr._process_death_row = death_row
+        deleterr._process_library_leaving_soon = MagicMock()
+        deleterr._refresh_waiting_days_left_labels = MagicMock()
+
+        deleterr.process_radarr()
+
+        archive_calls = [
+            call for call in deleterr._refresh_waiting_days_left_labels.call_args_list
+            if call.args[0].get("_archive_stage")
+        ]
+        assert len(archive_calls) == 1
+        assert archive_calls[0].args[1] == [archive_waiting]
+        deleterr._process_library_leaving_soon.assert_called_once()

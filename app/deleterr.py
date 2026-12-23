@@ -22,8 +22,10 @@ from app.media_cleaner import (
     MediaCleaner,
     PartialDeletionError,
     WatchDataError,
+    archive_delete_library,
     collection_info,
     keeps_arr_entry,
+    moves_to_archive,
     parse_leaving_soon_duration,
     take_batch,
     whole_groups_only,
@@ -224,6 +226,15 @@ class Deleterr:
 
         return items_to_delete
 
+    def _leaving_soon_libraries(self):
+        """Configured libraries plus archive-delete stages that keep Leaving Soon."""
+        libraries = list(self.config.settings.get("libraries", []))
+        for library in list(libraries):
+            archive = archive_delete_library(library)
+            if archive is not None and archive.get("leaving_soon"):
+                libraries.append(archive)
+        return libraries
+
     def _respect_manual_removals(self, library) -> bool:
         """Whether this rule keeps titles a user removed from Leaving Soon."""
         leaving_soon = library.get("leaving_soon") or {}
@@ -235,7 +246,7 @@ class Deleterr:
         if not callable(getter):
             return set()
         previous = previous_leaving_soon_state_keys(
-            library, self.config.settings.get("libraries", [])
+            library, self._leaving_soon_libraries()
         )
         adopt = getattr(self.state_manager, "adopt_manual_removals", None)
         if callable(adopt):
@@ -262,7 +273,7 @@ class Deleterr:
         getter = getattr(self.state_manager, "get_manual_removals", None)
         if not callable(getter):
             return set()
-        libraries = self.config.settings.get("libraries", [])
+        libraries = self._leaving_soon_libraries()
         library_name = library.get("name", "Unknown")
         persist = self._leaving_soon_persist(self.config.settings.get("dry_run", True))
         owned = set()
@@ -418,7 +429,7 @@ class Deleterr:
     def _leaving_soon_state_key(self, library):
         """State bucket key for this library rule's leaving-soon timers."""
         return leaving_soon_state_key(
-            library, self.config.settings.get("libraries", [])
+            library, self._leaving_soon_libraries()
         )
 
     def _rule_days_left_enabled(self, library):
@@ -563,7 +574,7 @@ class Deleterr:
     def _resolve_leaving_soon_tagged_dates(self, library, state_key, persist=True):
         """Load this rule's timers, adopting from previous keys when identity changed."""
         previous = previous_leaving_soon_state_keys(
-            library, self.config.settings.get("libraries", [])
+            library, self._leaving_soon_libraries()
         )
         resolve = getattr(self.state_manager, "resolve_tagged_dates", None)
         if callable(resolve):
@@ -577,6 +588,38 @@ class Deleterr:
         tagged = self.state_manager.get_tagged_dates(state_key)
         return tagged if isinstance(tagged, dict) else {}
 
+    def _refresh_foreign_plex_items(self, library, plex_library, foreign_plex_items):
+        """Keep sibling-owned titles that were tagged after the earlier snapshot."""
+        state_key = self._leaving_soon_state_key(library)
+        sibling_keys = self._sibling_owned_rating_keys(library, state_key)
+        live_items = self._get_death_row_items(library, plex_library)
+        if getattr(self, "_death_row_read_failed", False):
+            return list(foreign_plex_items or [])
+
+        live_by_key = {}
+        for item in live_items or []:
+            key = getattr(item, "ratingKey", None)
+            if key is not None:
+                live_by_key[key] = item
+
+        refreshed = []
+        seen = set()
+        # A stale snapshot can still name an item the archive stage already
+        # deleted. Keep a foreign item only while it is still on the live row.
+        for item in foreign_plex_items or []:
+            key = getattr(item, "ratingKey", None)
+            if key is None or key in seen or key not in live_by_key:
+                continue
+            refreshed.append(live_by_key[key])
+            seen.add(key)
+        for item in live_items or []:
+            key = getattr(item, "ratingKey", None)
+            if key is None or key in seen or str(key) not in sibling_keys:
+                continue
+            refreshed.append(item)
+            seen.add(key)
+        return refreshed
+
     def _sibling_owned_rating_keys(self, library, state_key):
         """Rating keys already claimed in other rules' Leaving Soon state buckets.
 
@@ -584,7 +627,7 @@ class Deleterr:
         not depend on which rule runs first after an identity change (for
         example a sibling that just gained an explicit ``id``).
         """
-        libraries = self.config.settings.get("libraries", [])
+        libraries = self._leaving_soon_libraries()
         library_name = library.get("name", "Unknown")
         is_dry_run = self.config.settings.get("dry_run", True)
         persist = self._leaving_soon_persist(is_dry_run)
@@ -823,7 +866,28 @@ class Deleterr:
                 duration to elapse, or when the Plex library or death-row read failed
                 (signals caller to skip collection/state updates).
         """
-        from app.media_cleaner import library_meets_disk_space_threshold
+        from app.media_cleaner import library_meets_disk_space_threshold, moves_to_archive
+
+        recovered_space, recovered_items = 0, []
+        if moves_to_archive(library) and not self.config.settings.get("dry_run", True):
+            recovered_space, recovered_items = self.media_cleaner.recover_outstanding_archive_moves(
+                library, media_instance, media_type, all_data
+            )
+
+        def with_recovered(space, deleted, preview, saved, prior, foreign):
+            if not recovered_items:
+                return space, deleted, preview, saved, prior, foreign
+            recovered_ids = {item.get("id") for item in recovered_items}
+            deleted = list(recovered_items) + [
+                item for item in deleted if item.get("id") not in recovered_ids
+            ]
+            self.media_cleaner._forget_recovered_moves(
+                library, media_type, media_instance, recovered_items
+            )
+            saved = self._saved_without_recovered_moves(
+                saved, recovered_items, media_instance, media_type
+            )
+            return space + recovered_space, deleted, preview, saved, prior, foreign
 
         if not library_meets_disk_space_threshold(library, media_instance):
             self.media_cleaner._note_disk_threshold(library)
@@ -835,7 +899,7 @@ class Deleterr:
                     "death row will be cleared (no deletions needed)",
                     library_name,
                 )
-            return 0, [], [], [], [], []
+            return with_recovered(0, [], [], [], [], [])
 
         library_name = library.get("name", "Unknown")
 
@@ -859,7 +923,7 @@ class Deleterr:
                 raise  # a report must not show an unreadable library as an empty scan
             # preview=None skips the collection rewrite. An empty preview would
             # clear a waiting batch if Plex recovers before the update.
-            return 0, [], None, [], [], []
+            return with_recovered(0, [], None, [], [], [])
 
         # Get death row items (items tagged on previous run)
         all_death_row_plex_items = self._get_death_row_items(library, plex_library)
@@ -873,7 +937,7 @@ class Deleterr:
                 "death-row read failed; waiting items and timers are left unchanged",
                 library_name,
             )
-            return 0, [], None, [], all_death_row_plex_items, []
+            return with_recovered(0, [], None, [], all_death_row_plex_items, [])
 
         leaving_soon_config = library.get("leaving_soon", {})
         duration_str = leaving_soon_config.get("duration") if leaving_soon_config else None
@@ -899,7 +963,7 @@ class Deleterr:
         # Claim unassigned v1 library-name timers that no sibling owns yet. For
         # multi-rule upgrades the claim is finalized after the candidate scan so
         # only items this rule still matches are adopted.
-        libraries = self.config.settings.get("libraries", [])
+        libraries = self._leaving_soon_libraries()
         sibling_rules = [
             lib for lib in libraries
             if lib.get("name") == library_name and lib.get("leaving_soon")
@@ -984,7 +1048,7 @@ class Deleterr:
             )
             self._log_manual_removal_skips(plex_library, removed_keys)
             self._leaving_soon_waiting_skip = True
-            return 0, [], None, [], all_death_row_plex_items, foreign_from_collection
+            return with_recovered(0, [], None, [], all_death_row_plex_items, foreign_from_collection)
 
         death_row_keys = {item.ratingKey for item in death_row_plex_items}
 
@@ -1238,6 +1302,7 @@ class Deleterr:
 
         # Delete items that are in death row AND still match deletion rules
         keep_entry = keeps_arr_entry(library)
+        moving = moves_to_archive(library)
         failed_groups = set()
         retry_items = []  # not deleted this run and retried next run (keep_collections_together)
         for media_item in items_to_delete:
@@ -1265,11 +1330,26 @@ class Deleterr:
                 is_dry_run=is_dry_run,
                 extra_info=extra_info,
                 unmonitor=keep_entry,
+                move=moving,
             )
 
             if not is_dry_run:
                 try:
-                    if media_type == "movie":
+                    if moving:
+                        if media_type == "movie":
+                            moved_ok = self.media_cleaner.delete_movie_if_allowed(
+                                library, media_instance, media_item
+                            )
+                        else:
+                            moved_ok = self.media_cleaner.delete_show_if_allowed(
+                                library, media_instance, media_item
+                            )
+                        if not moved_ok:
+                            if group:
+                                failed_groups.add(group)
+                            retry_items.append(media_item)
+                            continue
+                    elif media_type == "movie":
                         if keep_entry:
                             self.media_cleaner.unmonitor_and_delete_movie_file(media_instance, media_item)
                         else:
@@ -1295,8 +1375,9 @@ class Deleterr:
                             continue
                         self.media_cleaner._update_seerr_status(library, media_item, "tv")
                 except Exception as e:
+                    action = "move" if moving else "delete"
                     logger.error(
-                        f"Failed to delete '{media_item['title']}' from "
+                        f"Failed to {action} '{media_item['title']}' from "
                         f"{'Radarr' if media_type == 'movie' else 'Sonarr'}: {e}. "
                         "Will retry on next run."
                     )
@@ -1307,6 +1388,12 @@ class Deleterr:
 
             saved_space += disk_size
             deleted_items.append(media_item)
+
+        if moving and deleted_items and not is_dry_run:
+            if self.media_cleaner.scan_plex_library(library):
+                self.media_cleaner._forget_recorded_archive_moves(
+                    library, media_type, media_instance, deleted_items
+                )
 
         # Clean up state for deleted items
         if deleted_items and not is_dry_run:
@@ -1470,7 +1557,34 @@ class Deleterr:
             len(new_candidates),
         )
 
-        return saved_space, deleted_items, preview_candidates, saved_plex_items, all_death_row_plex_items, foreign_plex_items
+        return with_recovered(
+            saved_space, deleted_items, preview_candidates, saved_plex_items,
+            all_death_row_plex_items, foreign_plex_items,
+        )
+
+    def _saved_without_recovered_moves(self, saved, recovered_items, media_instance, media_type):
+        """Drop recovered moves from saved-item notifications.
+
+        Recovery takes the title out of the candidate list, so an expired Leaving
+        Soon timer would otherwise look like the title was saved from deletion.
+        """
+        if not saved or not recovered_items:
+            return list(saved or [])
+        recovered_ids = {item.get("id") for item in recovered_items}
+        kept = []
+        for plex_item in saved:
+            if media_type == "movie":
+                media = self._lookup_radarr_movie(plex_item, media_instance)
+            else:
+                media = self._lookup_sonarr_series(plex_item, media_instance)
+            if isinstance(media, dict) and media.get("id") in recovered_ids:
+                logger.info(
+                    "'%s' finished moving to the archive and is not saved from deletion",
+                    getattr(plex_item, "title", "Unknown"),
+                )
+                continue
+            kept.append(plex_item)
+        return kept
 
     def _get_deletion_candidates(self, library, media_instance, plex_library, media_type, all_data=None, limit=None):
         """
@@ -1606,6 +1720,127 @@ class Deleterr:
             self.configuration_failures = getattr(self, "configuration_failures", 0) + 1
         self.library_failures.append((library_name, message))
 
+    def _items_size(self, items, media_type):
+        if media_type == "movie":
+            return sum(item.get("sizeOnDisk", 0) for item in items)
+        return sum(item.get("statistics", {}).get("sizeOnDisk", 0) for item in items)
+
+    def _split_moved_and_deleted(self, library, deleted):
+        if moves_to_archive(library):
+            return list(self.media_cleaner.last_moved), list(self.media_cleaner.last_archive_deleted)
+        return [], list(deleted)
+
+    def _after_death_row_archive(self, library, media_instance, media_type, space, deleted, all_data=None):
+        """Death row moves first. Archive deletes, when configured, run after that."""
+        moved = list(deleted) if moves_to_archive(library) else []
+        remaining = [] if moves_to_archive(library) else list(deleted)
+        archive = archive_delete_library(library)
+        self.media_cleaner.last_moved = moved
+        self.media_cleaner.last_archive_deleted = []
+        if archive is None:
+            return moved, remaining, space, None, None
+        archive_refresh = None
+        archive_preview = []
+        if archive.get("leaving_soon"):
+            archive_space, archive_deleted, archive_preview, saved, prior_death_row, foreign = (
+                self._process_death_row(archive, media_instance, media_type, all_data)
+            )
+            if archive_preview is not None:
+                archive_refresh = (
+                    archive, archive_preview, media_type, saved, prior_death_row, foreign
+                )
+            else:
+                # Waiting archive batches skip the collection rewrite, but countdown
+                # labels still have to move each run.
+                self._refresh_waiting_days_left_labels(
+                    archive, prior_death_row, foreign
+                )
+        elif media_type == "movie":
+            archive_space, archive_deleted, archive_preview = self.media_cleaner.process_library_movies(
+                archive, media_instance
+            )
+        else:
+            archive_space, archive_deleted, archive_preview = self.media_cleaner.process_library(
+                archive, media_instance, all_data if all_data is not None else media_instance.get_series()
+            )
+        self.media_cleaner.last_archive_deleted = list(archive_deleted)
+        return moved, list(archive_deleted), space + archive_space, archive_refresh, archive_preview
+
+    def _refresh_archive_leaving_soon(self, archive_refresh):
+        """Rewrite the archive Leaving Soon collection after completed actions are recorded."""
+        if not archive_refresh:
+            return
+        archive, preview, media_type, saved, prior_death_row, foreign = archive_refresh
+        self._process_library_leaving_soon(
+            archive, preview, media_type, saved_plex_items=saved,
+            death_row_plex_items=prior_death_row,
+            foreign_plex_items=foreign,
+        )
+
+    def _record_partial_library_result(self, library, error, library_name, instance_name, media_type):
+        """Keep completed moves and deletions when a library fails mid-run."""
+        factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
+        saved_space = 0
+        moved_space = 0
+        if isinstance(error, PartialDeletionError):
+            if error.moved:
+                moved_space += error.saved_space
+                for item in error.deleted_items:
+                    self.run_result.add_moved(factory(item, library_name, instance_name))
+            else:
+                saved_space += error.saved_space
+                for item in error.deleted_items:
+                    self.run_result.add_deleted(factory(item, library_name, instance_name))
+            error = error.error
+        if moves_to_archive(library):
+            moved = list(getattr(self.media_cleaner, "last_moved", []) or [])
+            already = {
+                (item.instance_name, item.media_type, item.title, item.year, item.library_name)
+                for item in self.run_result.moved_items
+            }
+            fresh = [
+                item for item in moved
+                if (instance_name, media_type, item.get("title"), item.get("year"), library_name) not in already
+            ]
+            moved_space += self._items_size(fresh, media_type)
+            for item in fresh:
+                self.run_result.add_moved(factory(item, library_name, instance_name))
+        if moves_to_archive(library):
+            deleted = list(getattr(self.media_cleaner, "last_archive_deleted", []) or [])
+            already_deleted = {
+                (item.instance_name, item.media_type, item.title, item.year, item.library_name)
+                for item in self.run_result.deleted_items
+            }
+            fresh_deleted = [
+                item for item in deleted
+                if (instance_name, media_type, item.get("title"), item.get("year"), library_name) not in already_deleted
+            ]
+            saved_space += self._items_size(fresh_deleted, media_type)
+            for item in fresh_deleted:
+                self.run_result.add_deleted(factory(item, library_name, instance_name))
+        return error, saved_space, moved_space
+
+    def _record_library_actions(self, moved, deleted, library_name, instance_name, media_type):
+        factory = DeletedItem.from_radarr if media_type == "movie" else DeletedItem.from_sonarr
+        for item in moved:
+            self.run_result.add_moved(factory(item, library_name, instance_name))
+        for item in deleted:
+            self.run_result.add_deleted(factory(item, library_name, instance_name))
+
+    def _report_library_actions(self, library, media_type, instance, moved, deleted, preview):
+        self.report.add_library(library, media_type, instance, deleted, preview, moved=moved)
+
+    def _preview_for_report(self, preview, archive_preview):
+        """Include archive-stage previews in the dry-run report.
+
+        Each stage still refreshes its own Leaving Soon collection. The report
+        lists both stages so a run that only schedules archive deletions is not
+        shown as empty.
+        """
+        if preview is None and not archive_preview:
+            return None
+        return list(preview or []) + list(archive_preview or [])
+
     def process_radarr(self):
         for name, radarr in self.radarr.items():
             logger.info(f"Processing radarr instance: '{name}'")
@@ -1618,6 +1853,7 @@ class Deleterr:
             total_libraries = len(libraries_for_instance)
 
             saved_space = 0
+            moved_space = 0
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
@@ -1625,29 +1861,41 @@ class Deleterr:
                 library_start = time.time()
 
                 try:
+                    self.media_cleaner.last_moved = []
+                    self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
+                    archive_refresh = None
+                    archive_preview = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, radarr, "movie"
                         )
+                        parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
+                        parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
+                        moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
+                            library, radarr, "movie", space, deleted
+                        )
+                        # The archive stage reuses the death-row flags. Restore the
+                        # move stage's values before its Leaving Soon update.
+                        self._leaving_soon_waiting_skip = parent_waiting_skip
+                        self._death_row_read_failed = parent_death_row_read_failed
                     else:
                         # Normal deletion flow
                         space, deleted, preview = self.media_cleaner.process_library_movies(
                             library, radarr
                         )
+                        moved, deleted = self._split_moved_and_deleted(library, deleted)
                         saved = []
                         prior_death_row = None
                         foreign = []
 
-                    saved_space += space
+                    saved_space += space - self._items_size(moved, "movie")
+                    moved_space += self._items_size(moved, "movie")
 
-                    # Track deleted items for notifications
-                    for item in deleted:
-                        self.run_result.add_deleted(
-                            DeletedItem.from_radarr(item, library_name, name)
-                        )
+                    self._record_library_actions(moved, deleted, library_name, name, "movie")
+                    self._refresh_archive_leaving_soon(archive_refresh)
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1669,20 +1917,25 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self.report.add_library(library, "movie", name, deleted, preview)
+                        self._report_library_actions(
+                            library, "movie", name, moved, deleted,
+                            self._preview_for_report(preview, archive_preview),
+                        )
 
                     self.libraries_processed += 1
                     # Log library completion time
                     library_duration = time.time() - library_start
                     logger.info(f"Library '{library_name}' completed in {logger.format_duration(library_duration)}")
                 except Exception as e:
-                    if isinstance(e, PartialDeletionError):
-                        saved_space += e.saved_space
-                        for item in e.deleted_items:
-                            self.run_result.add_deleted(DeletedItem.from_radarr(item, library_name, name))
-                        e = e.error
+                    e, partial_saved, partial_moved = self._record_partial_library_result(
+                        library, e, library_name, name, "movie"
+                    )
+                    saved_space += partial_saved
+                    moved_space += partial_moved
                     self._handle_library_failure(library_name, e)
 
+            if moved_space:
+                logger.log_moved_space(moved_space, "movie", self.config.settings.get("dry_run", True))
             logger.log_freed_space(saved_space, "movie", self.config.settings.get("dry_run", True))
 
             # Log preview of next scheduled deletions
@@ -1709,6 +1962,7 @@ class Deleterr:
                 continue
 
             saved_space = 0
+            moved_space = 0
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
@@ -1716,29 +1970,41 @@ class Deleterr:
                 library_start = time.time()
 
                 try:
+                    self.media_cleaner.last_moved = []
+                    self.media_cleaner.last_archive_deleted = []
                     leaving_soon_config = library.get("leaving_soon")
 
+                    archive_refresh = None
+                    archive_preview = None
                     if leaving_soon_config:
                         # Death row pattern: delete previously tagged items, tag new preview
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, sonarr, "show", unfiltered_all_show_data
                         )
+                        parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
+                        parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
+                        moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
+                            library, sonarr, "show", space, deleted, unfiltered_all_show_data
+                        )
+                        # The archive stage reuses the death-row flags. Restore the
+                        # move stage's values before its Leaving Soon update.
+                        self._leaving_soon_waiting_skip = parent_waiting_skip
+                        self._death_row_read_failed = parent_death_row_read_failed
                     else:
                         # Normal deletion flow
                         space, deleted, preview = self.media_cleaner.process_library(
                             library, sonarr, unfiltered_all_show_data
                         )
+                        moved, deleted = self._split_moved_and_deleted(library, deleted)
                         saved = []
                         prior_death_row = None
                         foreign = []
 
-                    saved_space += space
+                    saved_space += space - self._items_size(moved, "show")
+                    moved_space += self._items_size(moved, "show")
 
-                    # Track deleted items for notifications
-                    for item in deleted:
-                        self.run_result.add_deleted(
-                            DeletedItem.from_sonarr(item, library_name, name)
-                        )
+                    self._record_library_actions(moved, deleted, library_name, name, "show")
+                    self._refresh_archive_leaving_soon(archive_refresh)
 
                     if leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
@@ -1760,20 +2026,25 @@ class Deleterr:
                         all_preview.extend(preview)
 
                     if self.report is not None:
-                        self.report.add_library(library, "show", name, deleted, preview)
+                        self._report_library_actions(
+                            library, "show", name, moved, deleted,
+                            self._preview_for_report(preview, archive_preview),
+                        )
 
                     self.libraries_processed += 1
                     # Log library completion time
                     library_duration = time.time() - library_start
                     logger.info(f"Library '{library_name}' completed in {logger.format_duration(library_duration)}")
                 except Exception as e:
-                    if isinstance(e, PartialDeletionError):
-                        saved_space += e.saved_space
-                        for item in e.deleted_items:
-                            self.run_result.add_deleted(DeletedItem.from_sonarr(item, library_name, name))
-                        e = e.error
+                    e, partial_saved, partial_moved = self._record_partial_library_result(
+                        library, e, library_name, name, "show"
+                    )
+                    saved_space += partial_saved
+                    moved_space += partial_moved
                     self._handle_library_failure(library_name, e)
 
+            if moved_space:
+                logger.log_moved_space(moved_space, "show", self.config.settings.get("dry_run", True))
             logger.log_freed_space(saved_space, "show", self.config.settings.get("dry_run", True))
 
             # Log preview of next scheduled deletions
@@ -1885,6 +2156,21 @@ class Deleterr:
 
         # Capture existing state keys BEFORE recording new tagged timestamps (for dedup)
         existing_keys = set(self.state_manager.get_tagged_dates(state_key).keys())
+
+        # A sibling stage may have tagged items after this rule snapshotted the
+        # collection. Re-read live sibling-owned items so this rewrite keeps them.
+        foreign_plex_items = self._refresh_foreign_plex_items(
+            library, plex_library, foreign_plex_items
+        )
+        if getattr(self, "_death_row_read_failed", False):
+            # The earlier snapshot can miss items a sibling stage just tagged.
+            # Rewriting from that snapshot would drop those tags and their timers.
+            logger.error(
+                "Skipping leaving_soon rewrite for library '%s' because the "
+                "death-row refresh failed; waiting items and timers are left unchanged",
+                library_name,
+            )
+            return
 
         # Process leaving_soon - tag preview items for next run
         resolved_plex_items = self.media_cleaner.process_leaving_soon(
@@ -2060,6 +2346,7 @@ class Deleterr:
                 seerr_url=seerr_url,
                 deletion_date=deletion_date,
                 saved_items=saved_items,
+                moving_to_archive=moves_to_archive(library),
             )
             if not success and (items or saved_items):
                 logger.error(
@@ -2152,6 +2439,12 @@ class Deleterr:
 
         logger.info(f"Total items deleted: {total_deleted}")
 
+        total_moved = len(self.run_result.moved_items)
+        if total_moved:
+            logger.info(f"Total items moved: {total_moved}")
+            for item in self.run_result.moved_items:
+                logger.info(f"  Moved: {item.format_title_with_library()} ({logger.format_size(item.size_bytes)})")
+
         if total_preview > 0:
             logger.info(f"Total items previewed: {total_preview}")
 
@@ -2159,6 +2452,10 @@ class Deleterr:
         total_freed = self.run_result.total_freed_bytes
         if total_freed > 0:
             logger.info(f"Total space freed: {logger.format_size(total_freed)}")
+
+        total_moved_bytes = self.run_result.total_moved_bytes
+        if total_moved_bytes:
+            logger.info(f"Total size moved: {logger.format_size(total_moved_bytes)}")
 
         # Per-library statistics (if tracked)
         if self.run_result.library_stats:

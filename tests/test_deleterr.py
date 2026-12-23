@@ -550,3 +550,78 @@ def test_all_configuration_failures_keep_the_failed_webhook_event(deleterr):
     assert payload["type"] == "deleterr_run_failed"
     assert "Movies: Invalid sort field" in payload["error"]
     assert deleterr.notification_sent is True
+
+
+def test_leaving_soon_failure_does_not_duplicate_recorded_moves(deleterr):
+    deleterr.radarr = {"Radarr": MagicMock()}
+    deleterr.config.settings = {"libraries": [{
+        "name": "Movies",
+        "radarr": "Radarr",
+        "action_mode": "move",
+        "move": {"root_folder": "/data/archive/movies"},
+        "leaving_soon": {"duration": "1d"},
+    }]}
+    moved = {"title": "Movie A", "year": 2020, "sizeOnDisk": 1000}
+    deleterr._process_death_row = MagicMock(return_value=(1000, [moved], [], [], [], []))
+    deleterr.media_cleaner.last_moved = [moved]
+    deleterr.media_cleaner.last_archive_deleted = []
+    deleterr._process_library_leaving_soon = MagicMock(side_effect=Timeout("Tagging unavailable"))
+
+    deleterr.process_radarr()
+
+    assert [item.title for item in deleterr.run_result.moved_items] == ["Movie A"]
+    assert deleterr.run_result.moved_items[0].size_bytes == 1000
+
+
+def test_archive_refresh_failure_keeps_completed_archive_deletions(deleterr):
+    deleterr.radarr = {"Radarr": MagicMock()}
+    library = {
+        "name": "Movies",
+        "radarr": "Radarr",
+        "action_mode": "move",
+        "move": {"root_folder": "/data/archive/movies", "last_watched_threshold": 365},
+        "leaving_soon": {"duration": "1d"},
+    }
+    deleterr.config.settings = {"libraries": [library]}
+    archived = {"title": "Movie B", "year": 2019, "sizeOnDisk": 2000}
+    deleterr._process_death_row = MagicMock(side_effect=[
+        (0, [], [], [], [], []),
+        (2000, [archived], [], [], [], []),
+    ])
+    deleterr.media_cleaner.last_moved = []
+    deleterr.media_cleaner.last_archive_deleted = []
+    deleterr._process_library_leaving_soon = MagicMock(side_effect=Timeout("Tagging unavailable"))
+
+    deleterr.process_radarr()
+
+    assert [item.title for item in deleterr.run_result.deleted_items] == ["Movie B"]
+    assert deleterr.run_result.deleted_items[0].size_bytes == 2000
+
+
+def test_recovery_keeps_the_same_title_from_another_instance(deleterr):
+    from app.modules.notifications.models import DeletedItem, RunResult
+
+    deleterr.run_result = RunResult()
+    deleterr.run_result.add_moved(DeletedItem(
+        title="Movie A", year=2020, media_type="movie", size_bytes=1000,
+        library_name="Movies", instance_name="Radarr",
+    ))
+    deleterr.media_cleaner.last_moved = [
+        {"title": "Movie A", "year": 2020, "sizeOnDisk": 1000},
+    ]
+    deleterr.media_cleaner.last_archive_deleted = []
+    library = {
+        "name": "Movies",
+        "radarr": "Other",
+        "action_mode": "move",
+        "move": {"root_folder": "/data/archive/movies"},
+    }
+
+    deleterr._record_partial_library_result(
+        library, Timeout("Tagging unavailable"), "Movies", "Other", "movie"
+    )
+
+    assert [(item.instance_name, item.title) for item in deleterr.run_result.moved_items] == [
+        ("Radarr", "Movie A"),
+        ("Other", "Movie A"),
+    ]

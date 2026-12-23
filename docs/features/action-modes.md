@@ -6,6 +6,7 @@
 |------|---------------|------------------------|
 | `delete` | deleted | removed |
 | `delete_unmonitor` | deleted | kept and unmonitored |
+| `move` | moved to `move.root_folder` | kept, with the new path |
 
 ```yaml
 libraries:
@@ -66,3 +67,48 @@ The entry keeps its tags. That includes a tag from `include.radarr.tags` or `inc
 ### Leaving Soon, --free-up and dry runs
 
 `delete_unmonitor` works the same way in a normal run, with [Leaving Soon](leaving-soon.md) and with `--free-up`. A dry run changes nothing in Radarr or Sonarr and logs each item as `Would have unmonitored and deleted the files of ...`.
+
+## move
+
+Use this when old media should leave the main disk and stay playable from an archive folder.
+
+`move.root_folder` is required and must already exist as a root folder in the Radarr or Sonarr instance. The archive folder also has to be mounted for Plex and added to the same Plex library. Deleterr asks that library to scan after a move. It does not add folders to Plex, so a move into a folder Plex cannot see leaves the title unplayable. Deleterr asks Radarr (`PUT /api/v3/movie/editor`) or Sonarr (`PUT /api/v3/series/editor`) to move the files, waits until the files are under that folder, then asks Plex to scan the library.
+
+Items already in the archive root folder are left alone. Radarr updates a movie's stored path when the move is queued, and the movie file path is built from that stored path, so Deleterr waits for the bulk-move command to complete before treating the movie as archived. When the archive folder is visible to Deleterr, the movie file also has to be present there. Radarr can mark the command completed without moving files if the source folder is gone. A later run waits only for a confirmed move into that archive folder. If that move finishes after the earlier run stopped waiting, the next run reports it and asks Plex to scan. A movie whose move is still running, whose command status cannot be read, or whose move record is still outstanding is not deleted by the archive stage. When the archive folder is visible, a movie whose file is missing there is not deleted either. Disk thresholds and `--free-up` count a move only after it finishes. `--free-up` does not treat a move onto the same disk as freed space, and it re-checks free space after each move. The run summary lists moved titles and the total size moved. A dry run lists moves separately from deletions.
+
+Leaving Soon works the same way as for deletion. Notification text says the titles are moving to archive. If the library also deletes from the archive, those titles wait through the same Leaving Soon period before they are removed.
+
+### Two-tier cleanup
+
+Move after 90 days, then delete from the archive after 365 days. The second stage can live on the same library:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+      last_watched_threshold: 365
+```
+
+Or as a second library entry that only acts on the archive root folder:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    root_folder: "/data/archive/movies"
+    last_watched_threshold: 365
+```
+
+A missing or unknown `move.root_folder` is a startup error. An empty or invalid library `root_folder` is also a startup error. Compressing files into tar or zip archives is out of scope.

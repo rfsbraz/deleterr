@@ -68,7 +68,7 @@ class DRadarr:
 
     def get_movie_file(self, movie_file_id):
         """The Radarr movie file, including mediaInfo. Older Radarr versions return a list."""
-        result = self.instance.get_movie_file(movie_file_id)
+        result = self.instance.movie_file.get(movie_file_id)
         if isinstance(result, list):
             return result[0] if result else None
         return result
@@ -76,8 +76,31 @@ class DRadarr:
     def get_disk_space(self):
         return self.instance.system.get_diskspace()
 
+    def get_root_folder(self):
+        return self.instance.root_folder.get()
+
     def del_movie(self, movie_id, delete_files=False, add_exclusion=False):
         return self.instance.movie.delete(movie_id, delete_files=delete_files, add_exclusion=add_exclusion)
+
+    def move_movie(self, movie_id, root_folder):
+        """Move a movie to another root folder. Radarr's movie editor moves the files."""
+        # pyarr 6 has no movie editor helper, same as unmonitor_movie.
+        return self.instance.http_utils.request(
+            "movie/editor",
+            method="PUT",
+            json_data={
+                "movieIds": [movie_id],
+                "rootFolderPath": root_folder,
+                "moveFiles": True,
+            },
+        )
+
+    def get_movie_by_id(self, movie_id):
+        return self.instance.movie.get(movie_id)
+
+    def get_commands(self):
+        """Recent Radarr commands, including a bulk movie move that is still running."""
+        return self.instance.command.get()
 
     def unmonitor_movie(self, movie_id):
         # pyarr 6 has no movie editor helper, so keep the same bulk-unmonitor call.

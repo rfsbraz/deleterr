@@ -113,6 +113,11 @@ class SlackProvider(BaseNotificationProvider):
             blocks.append({"type": "divider"})
             blocks.extend(self._build_deleted_blocks(result))
 
+        # Moved items section
+        if result.moved_items:
+            blocks.append({"type": "divider"})
+            blocks.extend(self._build_moved_blocks(result))
+
         # Preview section
         if result.preview_items:
             blocks.append({"type": "divider"})
@@ -168,6 +173,13 @@ class SlackProvider(BaseNotificationProvider):
             text = f"Would delete {item_summary}, freeing *{freed_size}*"
         else:
             text = f"Deleted {item_summary}, freed *{freed_size}*"
+        if result.moved_items:
+            moved_size = self.format_size(result.total_moved_bytes)
+            moved_count = len(result.moved_items)
+            if result.is_dry_run:
+                text += f". Would move *{moved_count}* items ({moved_size}) to the archive"
+            else:
+                text += f". Moved *{moved_count}* items ({moved_size}) to the archive"
         if result.error:
             text = self.build_summary(result)
 
@@ -226,6 +238,48 @@ class SlackProvider(BaseNotificationProvider):
 
         return blocks
 
+    def _build_moved_blocks(self, result: RunResult) -> list[dict]:
+        """Build blocks for items moved to the archive."""
+        blocks = []
+        heading = "*Would Move to Archive*" if result.is_dry_run else "*Moved to Archive*"
+        blocks.append({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": heading,
+            },
+        })
+
+        if result.moved_movies:
+            lines = ["*Movies:*"]
+            for item in result.moved_movies[:5]:
+                lines.append(f"• {item.format_title()} - {self.format_size(item.size_bytes)}")
+            if len(result.moved_movies) > 5:
+                lines.append(f"_...and {len(result.moved_movies) - 5} more_")
+            blocks.append({
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "\n".join(lines),
+                },
+            })
+
+        if result.moved_shows:
+            lines = ["*TV Shows:*"]
+            for item in result.moved_shows[:5]:
+                lines.append(f"• {item.format_title()} - {self.format_size(item.size_bytes)}")
+            if len(result.moved_shows) > 5:
+                lines.append(f"_...and {len(result.moved_shows) - 5} more_")
+            blocks.append({
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "\n".join(lines),
+                },
+            })
+
+        return blocks
+
     def _build_preview_blocks(self, result: RunResult) -> list[dict]:
         """Build blocks for preview items."""
         blocks = []
@@ -233,11 +287,15 @@ class SlackProvider(BaseNotificationProvider):
         preview_size = self.format_size(result.total_preview_bytes)
         preview_count = len(result.preview_items)
 
+        heading = self.preview_heading(result)
         deletion_date_str = getattr(result, "deletion_date_str", None)
         if deletion_date_str:
-            header_text = f"*Next Scheduled Deletions* ({preview_count} items, {preview_size}) - Removal date: *{deletion_date_str}*"
+            header_text = (
+                f"*{heading}* ({preview_count} items, {preview_size}) - "
+                f"{self.preview_date_label(result)}: *{deletion_date_str}*"
+            )
         else:
-            header_text = f"*Next Scheduled Deletions* ({preview_count} items, {preview_size})"
+            header_text = f"*{heading}* ({preview_count} items, {preview_size})"
 
         blocks.append({
             "type": "section",

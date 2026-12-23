@@ -107,14 +107,42 @@ class TelegramProvider(BaseNotificationProvider):
 
             lines.append("")
 
+        # Moved items
+        if result.moved_items:
+            heading = "Would Move to Archive" if result.is_dry_run else "Moved to Archive"
+            lines.append(f"*{heading}:*")
+
+            if result.moved_movies:
+                lines.append(f"_Movies \\({len(result.moved_movies)}\\):_")
+                for item in result.moved_movies[:5]:
+                    size = self.format_size(item.size_bytes)
+                    lines.append(f"• {self._escape_markdown(item.format_title())} \\- {self._escape_markdown(size)}")
+                if len(result.moved_movies) > 5:
+                    lines.append(f"_\\.\\.\\.and {len(result.moved_movies) - 5} more_")
+
+            if result.moved_shows:
+                lines.append(f"_TV Shows \\({len(result.moved_shows)}\\):_")
+                for item in result.moved_shows[:5]:
+                    size = self.format_size(item.size_bytes)
+                    lines.append(f"• {self._escape_markdown(item.format_title())} \\- {self._escape_markdown(size)}")
+                if len(result.moved_shows) > 5:
+                    lines.append(f"_\\.\\.\\.and {len(result.moved_shows) - 5} more_")
+
+            lines.append("")
+
         # Preview items
         if result.preview_items:
             preview_size = self.format_size(result.total_preview_bytes)
-            lines.append(f"*Next Scheduled Deletions* \\({len(result.preview_items)} items, {self._escape_markdown(preview_size)}\\):")
+            heading = self.preview_heading(result)
+            lines.append(
+                f"*{self._escape_markdown(heading)}* \\({len(result.preview_items)} items, {self._escape_markdown(preview_size)}\\):"
+            )
 
             deletion_date_str = getattr(result, "deletion_date_str", None)
             if deletion_date_str:
-                lines.append(f"Removal date: *{self._escape_markdown(deletion_date_str)}*")
+                lines.append(
+                    f"{self._escape_markdown(self.preview_date_label(result))}: *{self._escape_markdown(deletion_date_str)}*"
+                )
 
             use_library_name = getattr(result, "is_leaving_soon", False)
             for item in result.preview_items[:5]:

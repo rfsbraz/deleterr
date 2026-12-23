@@ -90,7 +90,9 @@ class RunResult:
     is_dry_run: bool = True
     is_leaving_soon: bool = False
     deleted_items: list[DeletedItem] = field(default_factory=list)
+    moved_items: list[DeletedItem] = field(default_factory=list)
     preview_items: list[DeletedItem] = field(default_factory=list)
+    moving_to_archive: bool = False
     saved_items: list[DeletedItem] = field(default_factory=list)
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
@@ -104,6 +106,10 @@ class RunResult:
         """Add a deleted item to the results."""
         self.deleted_items.append(item)
 
+    def add_moved(self, item: DeletedItem) -> None:
+        """Add an item moved to the archive root folder."""
+        self.moved_items.append(item)
+
     def add_preview(self, item: DeletedItem) -> None:
         """Add a preview item to the results."""
         self.preview_items.append(item)
@@ -112,6 +118,11 @@ class RunResult:
     def total_freed_bytes(self) -> int:
         """Calculate total bytes freed by deletions."""
         return sum(item.size_bytes for item in self.deleted_items)
+
+    @property
+    def total_moved_bytes(self) -> int:
+        """Calculate total bytes moved to the archive."""
+        return sum(item.size_bytes for item in self.moved_items)
 
     @property
     def total_preview_bytes(self) -> int:
@@ -129,6 +140,16 @@ class RunResult:
         return [item for item in self.deleted_items if item.media_type == "show"]
 
     @property
+    def moved_movies(self) -> list[DeletedItem]:
+        """Get moved movies only."""
+        return [item for item in self.moved_items if item.media_type == "movie"]
+
+    @property
+    def moved_shows(self) -> list[DeletedItem]:
+        """Get moved shows only."""
+        return [item for item in self.moved_items if item.media_type == "show"]
+
+    @property
     def preview_movies(self) -> list[DeletedItem]:
         """Get preview movies only."""
         return [item for item in self.preview_items if item.media_type == "movie"]
@@ -140,7 +161,7 @@ class RunResult:
 
     def has_content(self) -> bool:
         """Check if there's any content to report."""
-        return bool(self.deleted_items or self.preview_items or self.saved_items)
+        return bool(self.deleted_items or self.moved_items or self.preview_items or self.saved_items)
 
     @property
     def duration_seconds(self) -> Optional[float]:

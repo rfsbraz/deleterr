@@ -105,20 +105,22 @@ class NotificationManager:
             logger.debug("Skipping notification: dry run notifications disabled")
             return False
 
-        # Check minimum deletions threshold
+        # Check minimum deletions threshold. Moves count as actions for this check
+        # so a move-only run still notifies under the default of 0.
         min_deletions = self._notification_config.get("min_deletions_to_notify", 0)
-        if len(result.deleted_items) < min_deletions:
+        action_count = len(result.deleted_items) + len(result.moved_items)
+        if action_count < min_deletions:
             logger.debug(
-                f"Skipping notification: {len(result.deleted_items)} deletions < {min_deletions} minimum"
+                f"Skipping notification: {action_count} deletions < {min_deletions} minimum"
             )
             return False
 
         # Check if there's any content to report
         include_preview = self._notification_config.get("include_preview", True)
-        has_deletions = bool(result.deleted_items)
+        has_actions = bool(result.deleted_items or result.moved_items)
         has_preview = include_preview and bool(result.preview_items)
 
-        if not has_deletions and not has_preview:
+        if not has_actions and not has_preview:
             logger.debug("Skipping notification: no content to report")
             return False
 
@@ -212,6 +214,7 @@ class NotificationManager:
         seerr_url: Optional[str] = None,
         deletion_date: Optional[datetime] = None,
         saved_items: Optional[list[DeletedItem]] = None,
+        moving_to_archive: bool = False,
     ) -> bool:
         """
         Send leaving soon notifications to all configured leaving_soon providers.
@@ -248,12 +251,16 @@ class NotificationManager:
         if deletion_date:
             context["deletion_date"] = deletion_date
             context["deletion_date_str"] = deletion_date.strftime("%B %d, %Y").replace(" 0", " ")
+        context["moving_to_archive"] = moving_to_archive
 
         # Get template and subject from config
         template_path = self._leaving_soon_config.get("template")
-        subject = self._leaving_soon_config.get(
-            "subject", "Leaving Soon - Content scheduled for removal"
+        default_subject = (
+            "Leaving Soon - Content moving to archive"
+            if moving_to_archive
+            else "Leaving Soon - Content scheduled for removal"
         )
+        subject = self._leaving_soon_config.get("subject", default_subject)
 
         success_count = 0
         for provider in self.leaving_soon_providers:
@@ -277,6 +284,7 @@ class NotificationManager:
                     # For other providers, create a RunResult with preview items
                     # and attach deletion_date for providers that support it
                     result = RunResult(is_dry_run=False, is_leaving_soon=True)
+                    result.moving_to_archive = moving_to_archive
                     result.deletion_date = deletion_date
                     result.deletion_date_str = context.get("deletion_date_str")
                     for item in items:

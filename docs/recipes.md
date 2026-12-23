@@ -254,3 +254,18 @@ libraries:
 ```
 
 Titles join the Leaving Soon collection in Plex and are deleted about 14 days later, up to an hour early. The batch is `max_actions_per_run` unless the library already sets `leaving_soon.batch_size` or `preview_next`, which win. This recipe sends no message: set up Leaving Soon notifications as well if you want viewers told. To drive a Kometa "Leaving in N days" overlay, set `leaving_soon.labels.name` and `leaving_soon.labels.days_left: true`. See [Leaving Soon](features/leaving-soon.md).
+
+### "Move movies nobody has watched in 90 days to the archive, then delete them from the archive after 365 days"
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+      last_watched_threshold: 365
+```
+
+`/data/archive/movies` must already be a root folder in Radarr. Items already in that folder are not moved again. After 365 days without a watch, Deleterr deletes them from the archive. See [Action Modes](features/action-modes.md).

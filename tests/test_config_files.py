@@ -4,10 +4,12 @@ from unittest.mock import patch
 
 from app.config import Config
 from app.deleterr import load_config
-from app.modules import tautulli, trakt, radarr, seerr, tracearr
+from app.modules import tautulli, trakt, radarr, seerr, sonarr, tracearr
 
 
 class TestConfigFiles(unittest.TestCase):
+    @patch.object(sonarr.DSonarr, "get_root_folder", return_value=[{"path": "/data/archive/tv"}])
+    @patch.object(radarr.DRadarr, "get_root_folder", return_value=[{"path": "/data/archive/movies"}])
     @patch("app.config.test_radarr_connection", return_value=True)
     @patch.object(trakt.Trakt, "test_connection")
     @patch.object(seerr.Seerr, "test_connection", return_value=True)
@@ -29,6 +31,8 @@ class TestConfigFiles(unittest.TestCase):
         mock_seerr_test_connection,
         mock_trakt_test_connection,
         mock_test_radarr_connection,
+        mock_radarr_root_folder,
+        mock_sonarr_root_folder,
     ):
         config = load_config(filename)
         config.validate()

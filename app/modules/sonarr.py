@@ -68,6 +68,20 @@ class DSonarr:
     def get_disk_space(self):
         return self.instance.system.get_diskspace()
 
+    def get_root_folder(self):
+        return self.instance.root_folder.get()
+
+    def move_series(self, series_id, root_folder):
+        """Move a series to another root folder. Sonarr's series editor moves the files."""
+        return self.instance.series.bulk_update({
+            "seriesIds": [series_id],
+            "rootFolderPath": root_folder,
+            "moveFiles": True,
+        })
+
+    def get_series_by_id(self, series_id):
+        return self.instance.series.get(series_id)
+
     def get_episode(self, series_id, series=False):
         if series:
             return self.instance.episode.get(series_id=series_id)
@@ -75,7 +89,7 @@ class DSonarr:
 
     def get_episode_files(self, series_id):
         """Episode files for a series, including mediaInfo Radarr-style quality fields."""
-        return self.instance.get_episode_file(series_id, series=True)
+        return self.instance.episode_file.get(series_id=series_id)
 
     def upd_episode_monitor(self, episode_ids, monitored):
         return self.instance.episode.monitor(episode_ids, monitored)

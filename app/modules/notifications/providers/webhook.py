@@ -79,15 +79,22 @@ class WebhookProvider(BaseNotificationProvider):
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "summary": {
                 "deleted_count": len(result.deleted_items),
+                "moved_count": len(result.moved_items),
                 "preview_count": len(result.preview_items),
                 "total_freed_bytes": result.total_freed_bytes,
                 "total_freed_formatted": self.format_size(result.total_freed_bytes),
+                "total_moved_bytes": result.total_moved_bytes,
+                "total_moved_formatted": self.format_size(result.total_moved_bytes),
                 "total_preview_bytes": result.total_preview_bytes,
                 "total_preview_formatted": self.format_size(result.total_preview_bytes),
             },
             "deleted": {
                 "movies": [self._format_item(item) for item in result.deleted_movies],
                 "shows": [self._format_item(item) for item in result.deleted_shows],
+            },
+            "moved": {
+                "movies": [self._format_item(item) for item in result.moved_movies],
+                "shows": [self._format_item(item) for item in result.moved_shows],
             },
             "preview": {
                 "movies": [self._format_item(item) for item in result.preview_movies],
