@@ -280,6 +280,33 @@ class TestMatchPlan:
         with pytest.raises(PlanError, match="type"):
             match_plan(document, settings)
 
+    def test_invalid_arr_id_is_rejected(self, tmp_path):
+        document = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "delete",
+                "would_delete": [{"title": "Old Western", "arr_id": True}],
+                "would_move": [],
+            }],
+        }
+        path = write_plan(tmp_path / "plan.json", document)
+
+        with pytest.raises(PlanError, match="arr_id"):
+            match_plan(load_plan(path), {"libraries": [movie_library()]})
+
+    def test_plan_for_one_library_id_does_not_authorize_a_sibling(self):
+        primary = movie_library(id="primary")
+        secondary = movie_library(id="secondary", radarr="Radarr Other")
+        document = plan_from_movie_run(primary)
+        document["libraries"][0]["id"] = "primary"
+        matched = match_plan(document, {"libraries": [primary, secondary]})
+
+        assert matched.has_library(primary)
+        assert not matched.has_library(secondary)
+
 
 class TestApplyMovies:
     def test_delete_only_planned_titles(self):
@@ -397,6 +424,24 @@ class TestApplyMovies:
         radarr.del_movie.assert_not_called()
         radarr.del_movie_file.assert_not_called()
         radarr.move_movie.assert_not_called()
+
+    def test_unfinished_show_delete_is_a_failure_not_a_stale_skip(self):
+        from pyarr.exceptions import PyarrServerError
+
+        plan = plan_from_show_run()
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 11
+        ]
+
+        def lock_file(config, cleaner, sonarr):
+            sonarr.del_episode_file.side_effect = PyarrServerError("file is locked", {})
+
+        instance, sonarr, _ = apply_shows(plan, setup=lock_file)
+
+        sonarr.del_series.assert_not_called()
+        assert instance.plan.applied == []
+        assert instance.plan.failures
+        assert instance.library_failures
 
     def test_empty_plan_deletes_nothing(self):
         plan = plan_from_movie_run()
@@ -537,6 +582,29 @@ class TestApplyCommand:
         assert cli("--dry-run", "--apply", str(path)) == 0
 
         assert cli.created["dry_run"] is True
+        assert path.exists()
+
+    def test_apply_with_report_json_is_rejected_before_the_plan_is_rewritten(self, cli, capsys):
+        path = write_plan(cli.tmp / "plan.json", self._valid_plan())
+        original = path.read_text(encoding="utf-8")
+
+        assert cli("--dry-run", "--report-json", str(path), "--apply", str(path)) == 2
+
+        assert "--apply" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == original
+        deleterr.Deleterr.assert_not_called()
+
+    def test_unfinished_apply_keeps_the_plan_file(self, cli):
+        path = write_plan(cli.tmp / "plan.json", self._valid_plan())
+
+        def fake_deleterr(cfg, report=None, plan=None):
+            plan.failures.append({"arr_id": 1, "reason": "the delete or move did not finish"})
+            cli.created["plan"] = plan
+            return MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[])
+
+        deleterr.Deleterr.side_effect = fake_deleterr
+
+        assert cli("--apply", str(path)) == 1
         assert path.exists()
 
     def test_empty_apply_path_is_rejected(self, cli, capsys):

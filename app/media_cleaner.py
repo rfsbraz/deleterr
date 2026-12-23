@@ -1182,6 +1182,7 @@ class MediaCleaner:
                 sonarr_instance,
                 sonarr_show,
             ):
+                self._plan_action_failed(library, sonarr_show)
                 return None
 
         return disk_size
@@ -1540,6 +1541,7 @@ class MediaCleaner:
                 radarr_instance,
                 radarr_movie,
             ):
+                self._plan_action_failed(library, radarr_movie)
                 return None
 
         return disk_size
@@ -3593,6 +3595,13 @@ class MediaCleaner:
         if library.get("_archive_stage") or not moves_to_archive(library):
             return "delete"
         return "move"
+
+    def _plan_action_failed(self, library, media_data):
+        """Remember an unfinished planned delete or move so apply can keep the plan."""
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "note_failure"):
+            return
+        plan.note_failure(library, media_data, "the delete or move did not finish")
 
     def _plan_allows(self, library, media_data):
         plan = getattr(self, "plan", None)

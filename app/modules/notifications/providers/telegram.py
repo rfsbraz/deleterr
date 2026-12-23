@@ -162,6 +162,12 @@ class TelegramProvider(BaseNotificationProvider):
             if len(result.saved_items) > 5:
                 lines.append(f"_\\.\\.\\.and {len(result.saved_items) - 5} more_")
 
+        if result.skipped_items:
+            lines.append("")
+            lines.append(f"*Skipped planned items* \\({len(result.skipped_items)}\\):")
+            for line in self.build_skipped_lines(result, max_items=5):
+                lines.append(f"• {self._escape_markdown(line)}")
+
         return "\n".join(lines)
 
     def _build_failure_section(self, result: RunResult) -> list[str]:

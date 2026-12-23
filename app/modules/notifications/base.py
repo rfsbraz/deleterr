@@ -100,6 +100,14 @@ class BaseNotificationProvider(ABC):
             summary += f". Skipped {skipped_count} planned items"
         return summary
 
+    def build_skipped_lines(self, result: RunResult, max_items: int = 10) -> list[str]:
+        """One line per skipped planned title, capped like the other item lists."""
+        lines = [item.format_line() for item in result.skipped_items[:max_items]]
+        remaining = len(result.skipped_items) - max_items
+        if remaining > 0:
+            lines.append(f"... and {remaining} more")
+        return lines
+
     def build_failure_lines(self, result: RunResult) -> list[str]:
         """One "library: error" line per failed library."""
         return [f"{failure.name}: {failure.error}" for failure in result.failed_libraries]

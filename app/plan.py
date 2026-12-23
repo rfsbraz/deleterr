@@ -63,9 +63,10 @@ def _plan_items(entry, key):
     for item in items:
         if not isinstance(item, dict):
             raise PlanError(f"plan library '{entry.get('name')}' has a malformed {key} entry")
-        if item.get("arr_id") is None:
+        arr_id = item.get("arr_id")
+        if isinstance(arr_id, bool) or not isinstance(arr_id, int) or arr_id <= 0:
             raise PlanError(
-                f"plan library '{entry.get('name')}' has a {key} entry without arr_id"
+                f"plan library '{entry.get('name')}' has a {key} entry with an invalid arr_id"
             )
         checked.append(item)
     return checked
@@ -157,6 +158,7 @@ class ApplyPlan:
         self.skip_notes = {}
         self.applied = []
         self.skipped = []
+        self.failures = []
 
     def _rows_for(self, library):
         name = library.get("name", "Unknown")
@@ -166,15 +168,15 @@ class ApplyPlan:
             return rows[0]
         matched = []
         for entry, config_library, would_delete, would_move in rows:
-            config_id = config_library.get("id")
-            if entry.get("id"):
-                if wanted_id == entry.get("id") or config_id == entry.get("id"):
+            row_id = entry.get("id") or config_library.get("id")
+            if row_id:
+                if wanted_id == row_id:
                     matched.append((entry, config_library, would_delete, would_move))
-            elif wanted_id in (None, config_id) or config_id is None:
+            elif wanted_id is None:
                 matched.append((entry, config_library, would_delete, would_move))
         if len(matched) == 1:
             return matched[0]
-        if len(rows) == 1 and not rows[0][0].get("id"):
+        if len(rows) == 1 and not (rows[0][0].get("id") or rows[0][1].get("id")) and wanted_id is None:
             return rows[0]
         return None
 
@@ -208,6 +210,15 @@ class ApplyPlan:
             "year": media.get("year"),
             "arr_id": media.get("id"),
             "action": action,
+        })
+
+    def note_failure(self, library, media, reason):
+        self.failures.append({
+            "library": library.get("name", "Unknown"),
+            "title": media.get("title"),
+            "year": media.get("year"),
+            "arr_id": media.get("id"),
+            "reason": reason,
         })
 
     def record_skipped(self, library, planned, reason):

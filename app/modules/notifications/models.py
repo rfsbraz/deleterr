@@ -93,6 +93,12 @@ class SkippedItem:
     reason: str
     arr_id: Optional[int] = None
 
+    def format_line(self) -> str:
+        """Title, library and skip reason for logs and notifications."""
+        title = f"{self.title} ({self.year})" if self.year else self.title
+        library = f"[{self.library_name}] " if self.library_name else ""
+        return f"{library}{title}: {self.reason}"
+
 
 @dataclass
 class RunResult:

@@ -1173,7 +1173,12 @@ class Deleterr:
             persist=persist_state,
             candidate_keys=(
                 None
-                if unresolved_lookup or incomplete_scan or incomplete_evaluation
+                if (
+                    unresolved_lookup
+                    or incomplete_scan
+                    or incomplete_evaluation
+                    or self.plan is not None
+                )
                 else set(candidate_by_plex_key)
             ),
             extra_tagged_keys=legacy_removed_candidates,
@@ -1767,7 +1772,7 @@ class Deleterr:
                 archive_refresh = (
                     archive, archive_preview, media_type, saved, prior_death_row, foreign
                 )
-            else:
+            elif self.plan is None:
                 # Waiting archive batches skip the collection rewrite, but countdown
                 # labels still have to move each run.
                 self._refresh_waiting_days_left_labels(
@@ -1783,6 +1788,37 @@ class Deleterr:
             )
         self.media_cleaner.last_archive_deleted = list(archive_deleted)
         return moved, list(archive_deleted), space + archive_space, archive_refresh, archive_preview
+
+    def _fail_apply_if_archive_unread(self, library, library_name, archive_preview):
+        """Apply must not finish when the archive Leaving Soon list could not be read."""
+        if self.plan is None:
+            return
+        archive = archive_delete_library(library)
+        if archive is None or not archive.get("leaving_soon"):
+            return
+        unread = getattr(self, "_death_row_read_failed", False) or (
+            archive_preview is None
+            and not getattr(self, "_leaving_soon_waiting_skip", False)
+        )
+        if unread:
+            raise RuntimeError(
+                f"Archive Leaving Soon for library '{library_name}' could not be read, "
+                "so the plan was not applied"
+            )
+
+    def _fail_apply_if_death_row_unread(self, library_name, preview, deleted):
+        """Apply must not treat an unreadable Leaving Soon list as a finished plan."""
+        if self.plan is None:
+            return
+        unread = getattr(self, "_death_row_read_failed", False) or (
+            preview is None
+            and not deleted
+            and not getattr(self, "_leaving_soon_waiting_skip", False)
+        )
+        if unread:
+            raise RuntimeError(
+                f"Leaving Soon for library '{library_name}' could not be read, so the plan was not applied"
+            )
 
     def _refresh_archive_leaving_soon(self, archive_refresh):
         """Rewrite the archive Leaving Soon collection after completed actions are recorded."""
@@ -1888,6 +1924,21 @@ class Deleterr:
                     action, planned_item.get("title"), library.get("name", "Unknown"),
                 )
                 continue
+            failure = next(
+                (
+                    item for item in self.plan.failures
+                    if item.get("library") == library.get("name", "Unknown") and item.get("arr_id") == arr_id
+                ),
+                None,
+            )
+            if failure:
+                message = (
+                    f"planned {action} of '{planned_item.get('title')}' did not finish: "
+                    f"{failure.get('reason')}"
+                )
+                logger.error("Library '%s': %s", library.get("name", "Unknown"), message)
+                self.library_failures.append((library.get("name", "Unknown"), message))
+                continue
             media = current.get(arr_id)
             note = self.plan.skip_notes.get((library.get("name", "Unknown"), arr_id))
             if media is None:
@@ -1956,11 +2007,13 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, radarr, "movie"
                         )
+                        self._fail_apply_if_death_row_unread(library_name, preview, deleted)
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
                         moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, radarr, "movie", space, deleted
                         )
+                        self._fail_apply_if_archive_unread(library, library_name, archive_preview)
                         # The archive stage reuses the death-row flags. Restore the
                         # move stage's values before its Leaving Soon update.
                         self._leaving_soon_waiting_skip = parent_waiting_skip
@@ -1980,7 +2033,8 @@ class Deleterr:
 
                     self._record_library_actions(moved, deleted, library_name, name, "movie")
                     self._record_plan_result(library, moved, deleted, radarr, "movie")
-                    self._refresh_archive_leaving_soon(archive_refresh)
+                    if self.plan is None:
+                        self._refresh_archive_leaving_soon(archive_refresh)
 
                     if self.plan is not None:
                         # Apply executes the reviewed titles only. It does not tag
@@ -2077,11 +2131,13 @@ class Deleterr:
                         space, deleted, preview, saved, prior_death_row, foreign = self._process_death_row(
                             library, sonarr, "show", unfiltered_all_show_data
                         )
+                        self._fail_apply_if_death_row_unread(library_name, preview, deleted)
                         parent_waiting_skip = getattr(self, "_leaving_soon_waiting_skip", False)
                         parent_death_row_read_failed = getattr(self, "_death_row_read_failed", False)
                         moved, deleted, space, archive_refresh, archive_preview = self._after_death_row_archive(
                             library, sonarr, "show", space, deleted, unfiltered_all_show_data
                         )
+                        self._fail_apply_if_archive_unread(library, library_name, archive_preview)
                         # The archive stage reuses the death-row flags. Restore the
                         # move stage's values before its Leaving Soon update.
                         self._leaving_soon_waiting_skip = parent_waiting_skip
@@ -2101,7 +2157,8 @@ class Deleterr:
 
                     self._record_library_actions(moved, deleted, library_name, name, "show")
                     self._record_plan_result(library, moved, deleted, sonarr, "show")
-                    self._refresh_archive_leaving_soon(archive_refresh)
+                    if self.plan is None:
+                        self._refresh_archive_leaving_soon(archive_refresh)
 
                     if self.plan is not None:
                         # Apply executes the reviewed titles only. It does not tag
@@ -2759,6 +2816,26 @@ def main():
     parser = build_parser()
     args, unknown = parser.parse_known_args()
 
+    # Check apply before any other command branch, so a combined flag cannot
+    # overwrite the reviewed plan or start a different run.
+    if args.apply is not None:
+        if not str(args.apply).strip():
+            parser.error("--apply needs a file path")
+        blocked = [
+            name for name, on in (
+                ("--validate", args.validate),
+                ("--inventory", args.inventory),
+                ("--free-up", args.free_up),
+                ("--scheduler", args.scheduler),
+                ("--report-json", args.report_json is not None),
+                ("--jw-providers", args.jw_providers),
+                ("--json", args.json),
+                ("--free-up-path", args.free_up_path is not None),
+            ) if on
+        ]
+        if blocked:
+            parser.error("--apply cannot be combined with " + ", ".join(blocked))
+
     # Read only: never loads a run, so it cannot delete anything.
     if args.validate:
         from app.validate import run_validate
@@ -2802,22 +2879,6 @@ def main():
             sys.exit(1 if run.library_failures else 0)
 
     if args.apply is not None:
-        if not str(args.apply).strip():
-            parser.error("--apply needs a file path")
-        blocked = [
-            name for name, on in (
-                ("--validate", args.validate),
-                ("--inventory", args.inventory),
-                ("--free-up", args.free_up),
-                ("--scheduler", args.scheduler),
-                ("--report-json", args.report_json is not None),
-                ("--jw-providers", args.jw_providers),
-                ("--json", args.json),
-                ("--free-up-path", args.free_up_path is not None),
-            ) if on
-        ]
-        if blocked:
-            parser.error("--apply cannot be combined with " + ", ".join(blocked))
         from app.plan import PlanError, load_plan, match_plan
 
         try:
@@ -2828,7 +2889,10 @@ def main():
 
         config = load_config(args.config)
         # --apply executes the reviewed plan. --dry-run --apply previews it.
+        # One shot: a bad config or an unreachable service exits instead of waiting.
         config.settings["dry_run"] = bool(args.dry_run)
+        config.log_and_exit = _fail_fast
+        config.VALIDATION_MAX_WAIT_SECONDS = 0
         config.validate()
         try:
             plan = match_plan(plan_document, config.settings)
@@ -2844,17 +2908,18 @@ def main():
         logger.info("Applying plan %s", args.apply)
         run = Deleterr(config, plan=plan)
         if run.has_fatal_errors():
-            hang_on_error(
+            _fail_fast(
                 "All libraries failed due to configuration errors. "
                 "Please check your settings.yaml and fix the errors above."
             )
-        if not args.dry_run and not run.library_failures:
+        unfinished = bool(run.library_failures or plan.failures)
+        if not args.dry_run and not unfinished:
             try:
                 plan.consume(args.apply)
                 logger.info("Deleted plan file %s", args.apply)
             except OSError as err:
                 logger.warning("Could not delete plan file %s: %s", args.apply, err)
-        sys.exit(1 if run.library_failures else 0)
+        sys.exit(1 if unfinished else 0)
 
     # An unset shell variable must not turn into "no restriction".
     if args.free_up_path is not None and not args.free_up_path.strip():
