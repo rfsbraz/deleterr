@@ -496,6 +496,7 @@ class MediaCleaner:
         # COLLECTIONS_UNAVAILABLE = fetch failed (fail safe), else
         # {ratingKey: {collection titles}}.
         self._collection_membership = None
+        self._collection_membership_library = None
         self._justwatch_instances = {}  # Cache for JustWatch instances per country
         # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
         # entries still exist, so another rule on the same instance would match them again.
@@ -1571,12 +1572,12 @@ class MediaCleaner:
         if not library_config.get("keep_collections_together") or not plex_items:
             return identity
 
-        membership = self._collection_membership
+        membership = self._collection_membership_for(plex_library)
         if membership is None:
             membership = self.load_collection_membership(
                 plex_library, "keep_collections_together"
             )
-            self._collection_membership = membership
+            self._store_collection_membership(plex_library, membership)
         if membership is COLLECTIONS_UNAVAILABLE or not isinstance(membership, dict):
             logger.warning(
                 "Could not load Plex collections while computing days-left labels; "
@@ -2043,14 +2044,18 @@ class MediaCleaner:
 
         self.watched_collections = set()
         self._collection_membership = None
+        self._collection_membership_library = None
         if apply_last_watch_threshold_to_collections or keep_collections_together:
-            self._collection_membership = self.load_collection_membership(
+            self._store_collection_membership(
                 plex_library,
-                " and ".join(
-                    name for name, on in (
-                        ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
-                        ("keep_collections_together", keep_collections_together),
-                    ) if on
+                self.load_collection_membership(
+                    plex_library,
+                    " and ".join(
+                        name for name, on in (
+                            ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
+                            ("keep_collections_together", keep_collections_together),
+                        ) if on
+                    ),
                 ),
             )
 
@@ -2312,6 +2317,29 @@ class MediaCleaner:
             return self._rejected(media_data, "watch_status", "not watched, and the library only deletes watched titles")
 
         return True
+
+    def _plex_library_identity(self, plex_library):
+        """Stable identity for a Plex library section, used to key collection caches."""
+        key = getattr(plex_library, "key", None)
+        if key is not None:
+            try:
+                hash(key)
+            except TypeError:
+                return ("key", str(key))
+            return ("key", key)
+        return ("id", id(plex_library))
+
+    def _store_collection_membership(self, plex_library, membership):
+        self._collection_membership = membership
+        self._collection_membership_library = self._plex_library_identity(plex_library)
+
+    def _collection_membership_for(self, plex_library):
+        """Return cached membership only when it belongs to this Plex library."""
+        if self._collection_membership is None:
+            return None
+        if self._collection_membership_library != self._plex_library_identity(plex_library):
+            return None
+        return self._collection_membership
 
     def load_collection_membership(self, plex_library, needed_by="apply_last_watch_threshold_to_collections"):
         """Map each item's ratingKey to the titles of its Plex collections.

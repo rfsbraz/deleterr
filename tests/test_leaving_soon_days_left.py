@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.media_cleaner import (
+    COLLECTIONS_UNAVAILABLE,
     MediaCleaner,
     compute_days_left,
     days_left_label_name,
@@ -29,6 +30,30 @@ def _item(key, title, labels=None):
     item.title = title
     item.labels = [_label(tag) for tag in (labels or [])]
     return item
+
+
+def _collection(title, rating_keys):
+    collection = MagicMock()
+    collection.title = title
+    children = []
+    for key in rating_keys:
+        child = MagicMock()
+        child.ratingKey = key
+        children.append(child)
+    collection.items.return_value = children
+    return collection
+
+
+def _plex_library(key, collections=None, fail=False):
+    library = MagicMock()
+    library.key = key
+    library.title = f"Library {key}"
+    library.listFilterChoices.return_value = []
+    if fail:
+        library.collections.side_effect = RuntimeError("collections unavailable")
+    else:
+        library.collections.return_value = list(collections or [])
+    return library
 
 
 @pytest.fixture
@@ -224,13 +249,14 @@ class TestDaysLeftLabels:
     def test_keep_collections_together_uses_latest_due_date(self, cleaner, media_server):
         early = _item(1, "Film A", ["leaving-soon"])
         late = _item(2, "Film B", ["leaving-soon"])
-        cleaner._collection_membership = {
-            "1": {"Saga", "Leaving Soon"},
-            "2": {"Saga", "Leaving Soon"},
-        }
         media_server.find_item.side_effect = [early, late]
-        plex_library = MagicMock()
-        plex_library.listFilterChoices.return_value = []
+        plex_library = _plex_library(
+            "movies",
+            [
+                _collection("Saga", [1, 2]),
+                _collection("Leaving Soon", [1, 2]),
+            ],
+        )
         tagged = {
             "1": (datetime.now() - timedelta(days=5) + timedelta(hours=1)).isoformat(),
             "2": (datetime.now() + timedelta(hours=1)).isoformat(),
@@ -392,3 +418,177 @@ class TestDaysLeftLabels:
         ]
         assert (sibling, "leaving-20d") not in removed
         media_server.add_label.assert_any_call(own, "leaving-7d")
+
+
+def _refresh_library_two(cleaner, media_server, library_one):
+    early = _item(1, "Film A", ["leaving-soon", "leaving-2d"])
+    late = _item(2, "Film B", ["leaving-soon", "leaving-6d"])
+    library_two = _plex_library(
+        "4k",
+        [
+            _collection("Saga", [1, 2]),
+            _collection("Leaving Soon", [1, 2]),
+        ],
+    )
+    tagged = {
+        "1": (datetime.now() - timedelta(days=5)).isoformat(),
+        "2": datetime.now().isoformat(),
+    }
+    cleaner.refresh_days_left_labels(
+        _library(keep=True),
+        library_two,
+        [early, late],
+        tagged_dates=tagged,
+        dry_run=False,
+    )
+    added = {(call.args[0].ratingKey, call.args[1]) for call in media_server.add_label.call_args_list}
+    return added, library_one
+
+
+class TestCollectionMembershipCache:
+    def test_waiting_refresh_uses_second_library_collections(self, cleaner, media_server):
+        library_one = _plex_library("movies", [_collection("Other Saga", [10, 11])])
+        cleaner._store_collection_membership(
+            library_one, cleaner.load_collection_membership(library_one)
+        )
+
+        added, _ = _refresh_library_two(cleaner, media_server, library_one)
+
+        assert (1, "leaving-7d") in added
+        assert (2, "leaving-7d") in added
+        assert (1, "leaving-2d") not in added
+
+    def test_waiting_refresh_does_not_reuse_unavailable_cache_from_other_library(
+        self, cleaner, media_server
+    ):
+        library_one = _plex_library("movies", fail=True)
+        membership = cleaner.load_collection_membership(library_one)
+        assert membership is COLLECTIONS_UNAVAILABLE
+        cleaner._store_collection_membership(library_one, membership)
+
+        added, _ = _refresh_library_two(cleaner, media_server, library_one)
+
+        assert (1, "leaving-7d") in added
+        assert (2, "leaving-7d") in added
+        assert (1, "leaving-2d") not in added
+
+
+def _rule(rule_id, duration="7d", label="leaving-soon"):
+    return {
+        "id": rule_id,
+        "name": "Movies",
+        "radarr": "Radarr",
+        "keep_collections_together": True,
+        "leaving_soon": {
+            "duration": duration,
+            "collection": {"name": "Leaving Soon"},
+            "labels": {"name": label, "days_left": True},
+        },
+    }
+
+
+def _deleterr(libraries, tagged, dry_run=False, media_cleaner=None):
+    from app.deleterr import Deleterr
+
+    instance = object.__new__(Deleterr)
+    instance.config = MagicMock(settings={
+        "dry_run": dry_run,
+        "libraries": libraries,
+        "scheduler": {},
+    })
+    instance.media_server = MagicMock()
+    instance.media_cleaner = media_cleaner or MagicMock()
+    instance.state_manager = MagicMock()
+    instance.state_manager.resolve_tagged_dates.return_value = None
+    instance.state_manager.get_tagged_dates.side_effect = (
+        lambda key: dict(tagged.get(key, {}))
+    )
+    instance.state_manager.begin_memory_session = MagicMock()
+    instance._death_row_read_failed = False
+    instance._leaving_soon_waiting_skip = True
+    instance.items_tagged = 0
+    return instance
+
+
+class TestDaysLeftDeleterrWiring:
+    def test_days_left_label_context_keeps_own_timers_and_protects_siblings(self):
+        rule_a = _rule("rule-a", duration="7d")
+        rule_b = _rule("rule-b", duration="30d", label="other-soon")
+        tagged = {
+            "rule-a": {"1": "2026-12-20T00:00:00"},
+            "rule-b": {"2": "2026-12-10T00:00:00"},
+        }
+        deleterr = _deleterr([rule_a, rule_b], tagged)
+
+        context = deleterr._days_left_label_context(rule_a, "rule-a", False)
+
+        assert context["tagged_dates"] == {"1": "2026-12-20T00:00:00"}
+        assert "2" not in context["tagged_dates"]
+        assert context["protected_keys"] == {"2"}
+
+    def test_refresh_waiting_days_left_labels_skips_sibling_items(self):
+        rule_a = _rule("rule-a")
+        rule_b = _rule("rule-b", duration="30d", label="other-soon")
+        own = _item(1, "Own Movie", ["leaving-soon"])
+        sibling = _item(2, "Sibling Movie", ["other-soon", "leaving-20d"])
+        tagged = {
+            "rule-a": {"1": datetime.now().isoformat()},
+            "rule-b": {"2": (datetime.now() - timedelta(days=10)).isoformat()},
+        }
+        deleterr = _deleterr([rule_a, rule_b], tagged)
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+
+        deleterr._refresh_waiting_days_left_labels(rule_a, [own, sibling], [sibling])
+
+        deleterr.media_cleaner.refresh_days_left_labels.assert_called_once()
+        kwargs = deleterr.media_cleaner.refresh_days_left_labels.call_args
+        assert kwargs.args[2] == [own]
+        assert kwargs.kwargs["protected_keys"] == {"2"}
+        assert kwargs.kwargs["tagged_dates"] == tagged["rule-a"]
+        assert kwargs.kwargs["dry_run"] is False
+
+    def test_waiting_refresh_dry_run_makes_zero_writes(self, media_server):
+        config = MagicMock(settings={
+            "dry_run": True,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        item = _item(1, "Waiting Movie", ["leaving-soon", "leaving-7d"])
+        tagged = {"rule-a": {"1": (datetime.now() - timedelta(days=2)).isoformat()}}
+        deleterr = _deleterr([rule], tagged, dry_run=True, media_cleaner=cleaner)
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+
+        deleterr._refresh_waiting_days_left_labels(rule, [item], [])
+
+        media_server.add_label.assert_not_called()
+        media_server.remove_label.assert_not_called()
+
+    def test_process_library_leaving_soon_passes_protected_keys(self):
+        rule_a = _rule("rule-a")
+        rule_b = _rule("rule-b", duration="30d", label="other-soon")
+        tagged = {
+            "rule-a": {"1": "2026-12-20T00:00:00"},
+            "rule-b": {"2": "2026-12-10T00:00:00"},
+        }
+        deleterr = _deleterr([rule_a, rule_b], tagged)
+        deleterr.notifications = MagicMock()
+        deleterr.notifications.is_leaving_soon_enabled.return_value = False
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+        deleterr.media_cleaner.process_leaving_soon.return_value = []
+        deleterr._get_death_row_items = MagicMock(return_value=[])
+        deleterr._death_row_read_failed = False
+
+        deleterr._process_library_leaving_soon(
+            rule_a, [], "movie", foreign_plex_items=[_item(2, "Sibling Movie")]
+        )
+
+        kwargs = deleterr.media_cleaner.process_leaving_soon.call_args.kwargs
+        assert kwargs["protected_keys"] == {"2"}
+        assert kwargs["tagged_dates"] == tagged["rule-a"]
