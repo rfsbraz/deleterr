@@ -274,7 +274,8 @@ class PlexMediaServer(BaseMediaServer):
     ) -> Optional[Any]:
         """Find a media item by various identifiers.
 
-        Searches by GUID first (most reliable), then falls back to title+year.
+        Searches by GUID first (most reliable), then falls back to the exact
+        title and the closest year. Returns None if several items fit.
 
         Args:
             library: The Plex library section.
@@ -315,15 +316,24 @@ class PlexMediaServer(BaseMediaServer):
         # Fall back to title + year search
         if title:
             try:
-                results = library.search(title=title)
-                for item in results:
-                    # Check year match (allow 2 year tolerance)
-                    if year and item.year:
-                        if abs(item.year - year) <= 2:
-                            return item
-                    elif not year:
-                        # No year specified, return first title match
-                        return item
+                # Plex also returns titles that only contain the searched one
+                titles = {title.casefold(), f"{title} ({year})".casefold()}
+                matches = [
+                    item for item in library.search(title=title)
+                    if item.title.casefold() in titles
+                ]
+                if year:
+                    # Allow 2 year tolerance, but only keep the closest year
+                    offsets = [
+                        (abs(item.year - year), item) for item in matches
+                        if item.year and abs(item.year - year) <= 2
+                    ]
+                    closest = min((offset for offset, _ in offsets), default=None)
+                    matches = [item for offset, item in offsets if offset == closest]
+                if len(matches) == 1:
+                    return matches[0]
+                if matches:
+                    logger.debug(f"Found {len(matches)} Plex items for '{title}' ({year}), using none of them")
             except Exception as e:
                 logger.debug(f"Error searching for '{title}' ({year}): {e}")
 

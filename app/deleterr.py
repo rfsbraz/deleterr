@@ -15,7 +15,7 @@ from app.modules.plex import PlexMediaServer
 
 from app import logger
 from app.config import hang_on_error, load_config
-from app.constants import COLLECTION_GROUP_KEY
+from app.constants import COLLECTION_GROUP_KEY, PLEX_RATING_KEY
 from app.media_cleaner import (
     COLLECTIONS_UNAVAILABLE,
     ConfigurationError,
@@ -1069,6 +1069,10 @@ class Deleterr:
         candidate_by_plex_key = {}
         unresolved_lookup = False
         for media_item in all_deletion_candidates:
+            rating_key = media_item.get(PLEX_RATING_KEY)
+            if rating_key is not None:
+                candidate_by_plex_key[rating_key] = media_item
+                continue
             if media_type == "movie":
                 plex_item = self.media_server.find_item(
                     plex_library,
@@ -1083,6 +1087,7 @@ class Deleterr:
                     tvdb_id=media_item.get("tvdbId"),
                     imdb_id=media_item.get("imdbId"),
                     title=media_item.get("title"),
+                    year=media_item.get("year"),
                 )
             if plex_item:
                 candidate_by_plex_key[plex_item.ratingKey] = media_item

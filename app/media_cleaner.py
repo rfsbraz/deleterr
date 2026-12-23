@@ -16,6 +16,7 @@ from app.constants import (
     COLLECTION_GROUP_KEY,
     MOVE_POLL_SECONDS,
     MOVE_TIMEOUT_SECONDS,
+    PLEX_RATING_KEY,
 )
 from app.inclusions import InclusionIndex
 from app.quality import (
@@ -2206,6 +2207,25 @@ class MediaCleaner:
 
         return items_to_delete
 
+    def _resolve_candidate(self, plex_library, media_data):
+        """Get the current Plex item of a deletion candidate, or None if it can't be read."""
+        rating_key = media_data.get(PLEX_RATING_KEY)
+        if rating_key is None:
+            return self.media_server.find_item(
+                plex_library,
+                tmdb_id=media_data.get("tmdbId"),
+                tvdb_id=media_data.get("tvdbId"),
+                imdb_id=media_data.get("imdbId"),
+                title=media_data.get("title"),
+                year=media_data.get("year"),
+            )
+        try:
+            # Fetch it again: adding a label also writes back the labels the item had when it was read.
+            return plex_library.fetchItem(rating_key)
+        except Exception as e:
+            logger.warning(f"Could not read '{media_data.get('title')}' from Plex for leaving_soon: {e}")
+            return None
+
     def process_leaving_soon(self, library_config, plex_library, items_to_tag, media_type, deletion_date=None, preserve_plex_items=None, tagged_dates=None, protected_keys=None, sync_days_left=True):
         """
         Update leaving soon collection and labels for preview items.
@@ -2246,14 +2266,7 @@ class MediaCleaner:
         plex_items = []
         resolved_plex_items = []
         for item in items_to_tag:
-            plex_item = self.media_server.find_item(
-                plex_library,
-                tmdb_id=item.get("tmdbId"),
-                tvdb_id=item.get("tvdbId"),
-                imdb_id=item.get("imdbId"),
-                title=item.get("title"),
-                year=item.get("year"),
-            )
+            plex_item = self._resolve_candidate(plex_library, item)
             resolved_plex_items.append(plex_item)
             if plex_item:
                 plex_items.append(plex_item)
@@ -2694,14 +2707,7 @@ class MediaCleaner:
 
         plex_items = []
         for item in items_to_tag or []:
-            plex_item = self.media_server.find_item(
-                plex_library,
-                tmdb_id=item.get("tmdbId"),
-                tvdb_id=item.get("tvdbId"),
-                imdb_id=item.get("imdbId"),
-                title=item.get("title"),
-                year=item.get("year"),
-            )
+            plex_item = self._resolve_candidate(plex_library, item)
             if plex_item:
                 plex_items.append(plex_item)
 
@@ -3137,6 +3143,7 @@ class MediaCleaner:
             if not self._plan_allows(library_config, media_data):
                 continue
 
+            media_data[PLEX_RATING_KEY] = plex_media_item.ratingKey
             if keep_collections_together:
                 qualified.append((media_data, plex_media_item))
             else:

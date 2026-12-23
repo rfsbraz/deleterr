@@ -380,6 +380,7 @@ class TestPlexMediaServerFindItem:
         plex, _ = plex_server
         mock_library = MagicMock()
         mock_item = MagicMock()
+        mock_item.title = "Test Movie"
         mock_item.year = 2020
         mock_library.search.return_value = [mock_item]
 
@@ -393,12 +394,58 @@ class TestPlexMediaServerFindItem:
         plex, _ = plex_server
         mock_library = MagicMock()
         mock_item = MagicMock()
+        mock_item.title = "Test Movie"
         mock_item.year = 2018  # 2 years off from 2020
         mock_library.search.return_value = [mock_item]
 
         result = plex.find_item(mock_library, title="Test Movie", year=2020)
 
         assert result == mock_item
+
+    @staticmethod
+    def _title_search(*items):
+        """Library where only the title search returns the given (title, year) items."""
+        found = []
+        for title, year in items:
+            item = MagicMock(year=year)
+            item.title = title
+            found.append(item)
+        library = MagicMock()
+        library.search.side_effect = lambda guid=None, title=None: [] if guid else found
+        return library, found
+
+    @pytest.mark.parametrize("year", [2022, None])
+    def test_find_item_ignores_partial_title_matches(self, plex_server, year):
+        """Plex also returns titles that only contain the searched one (#494)."""
+        plex, _ = plex_server
+        library, items = self._title_search(("The Alpha Story", 2020), ("Alpha", 2022))
+
+        assert plex.find_item(library, tmdb_id=1, title="alpha", year=year) is items[1]
+
+        library, _ = self._title_search(("The Alpha Story", 2020))
+        assert plex.find_item(library, tmdb_id=1, title="Alpha", year=year) is None
+
+    def test_find_item_prefers_the_closest_year(self, plex_server):
+        plex, _ = plex_server
+        library, items = self._title_search(("Alpha", 2020), ("Alpha", 2021), ("Alpha", 2022))
+
+        assert plex.find_item(library, title="Alpha", year=2022) is items[2]
+
+    def test_find_item_accepts_the_year_in_the_plex_title(self, plex_server):
+        plex, _ = plex_server
+        library, items = self._title_search(("Alpha (2022)", 2022))
+
+        assert plex.find_item(library, title="Alpha", year=2022) is items[0]
+
+    @pytest.mark.parametrize("items, year", [
+        ([("Alpha", 2021), ("Alpha", 2023)], 2022),
+        ([("Alpha", 1990), ("Alpha", 2022)], None),
+    ])
+    def test_find_item_returns_none_when_ambiguous(self, plex_server, items, year):
+        plex, _ = plex_server
+        library, _ = self._title_search(*items)
+
+        assert plex.find_item(library, title="Alpha", year=year) is None
 
     def test_find_item_returns_none_when_not_found(self, plex_server):
         """Test that find_item returns None when item not found."""
