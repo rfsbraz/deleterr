@@ -10,6 +10,7 @@ from app.media_cleaner import (
     compute_days_left,
     days_left_label_name,
     is_days_left_label,
+    parse_leaving_soon_duration,
 )
 
 
@@ -69,7 +70,7 @@ def _library(days_left=True, duration="7d", keep=False):
     return library
 
 
-def _run(cleaner, media_server, plex_item, tagged_dates=None, library=None, extra_items=None):
+def _run(cleaner, media_server, plex_item, tagged_dates=None, library=None, extra_items=None, protected_keys=None):
     plex_library = MagicMock()
     plex_library.listFilterChoices.return_value = []
     media_server.find_item.return_value = plex_item
@@ -81,12 +82,13 @@ def _run(cleaner, media_server, plex_item, tagged_dates=None, library=None, extr
         "movie",
         tagged_dates=tagged_dates,
         preserve_plex_items=extra_items,
+        protected_keys=protected_keys,
     )
     return plex_library
 
 
 class TestDaysLeftCalculation:
-    def test_whole_days_are_floored(self):
+    def test_whole_days_use_one_hour_tolerance(self):
         deadline = NOW + timedelta(days=6, hours=12)
         assert compute_days_left(deadline, now=NOW) == 6
 
@@ -94,8 +96,8 @@ class TestDaysLeftCalculation:
         assert compute_days_left(NOW + timedelta(days=7), now=NOW) == 7
         assert compute_days_left(NOW + timedelta(days=1), now=NOW) == 1
 
-    def test_less_than_one_day_and_overdue_clamp_to_zero(self):
-        assert compute_days_left(NOW + timedelta(hours=23), now=NOW) == 0
+    def test_one_hour_tolerance_and_overdue_clamp_to_zero(self):
+        assert compute_days_left(NOW + timedelta(hours=23), now=NOW) == 1
         assert compute_days_left(NOW, now=NOW) == 0
         assert compute_days_left(NOW - timedelta(hours=3), now=NOW) == 0
 
@@ -111,6 +113,19 @@ class TestDaysLeftCalculation:
         assert not is_days_left_label("leaving-7days")
         assert not is_days_left_label("Leaving-7d")
         assert not is_days_left_label("leaving-d")
+        assert not is_days_left_label("leaving-٣d")
+
+    @pytest.mark.parametrize("duration,expected", [("7d", 7), ("1d", 1), ("24h", 1)])
+    def test_duration_at_tag_time_matches_full_countdown(self, duration, expected):
+        deadline = NOW + parse_leaving_soon_duration(duration)
+        assert compute_days_left(deadline, now=NOW) == expected
+
+    @pytest.mark.parametrize("days_elapsed", list(range(8)))
+    @pytest.mark.parametrize("jitter", [timedelta(seconds=-5), timedelta(0), timedelta(seconds=5)])
+    def test_seven_day_countdown_is_stable_across_jitter(self, days_elapsed, jitter):
+        tagged_at = NOW - timedelta(days=days_elapsed) + jitter
+        deadline = tagged_at + timedelta(days=7)
+        assert compute_days_left(deadline, now=NOW) == max(0, 7 - days_elapsed)
 
 
 class TestDaysLeftLabels:
@@ -236,3 +251,144 @@ class TestDaysLeftLabels:
         assert (1, "leaving-7d") in added
         assert (2, "leaving-7d") in added
         assert (1, "leaving-2d") not in added
+
+    def test_newly_tagged_item_starts_at_full_duration(self, cleaner, media_server):
+        item = _item(1001, "Movie 1")
+
+        _run(cleaner, media_server, item, tagged_dates={})
+
+        media_server.add_label.assert_any_call(item, "leaving-7d")
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert "leaving-6d" not in added
+
+    @pytest.mark.parametrize("duration,label", [("1d", "leaving-1d"), ("24h", "leaving-1d")])
+    def test_short_duration_starts_at_one_day(self, cleaner, media_server, duration, label):
+        item = _item(1001, "Movie 1")
+
+        _run(cleaner, media_server, item, tagged_dates={}, library=_library(duration=duration))
+
+        media_server.add_label.assert_any_call(item, label)
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert "leaving-0d" not in added
+
+    @pytest.mark.parametrize("days_elapsed", list(range(8)))
+    @pytest.mark.parametrize("jitter_seconds", [-5, 0, 5])
+    def test_tagged_at_boundaries_write_stable_labels(
+        self, cleaner, media_server, days_elapsed, jitter_seconds
+    ):
+        item = _item(1001, "Movie 1", ["leaving-soon"])
+        tagged_at = datetime.now() - timedelta(days=days_elapsed, seconds=-jitter_seconds)
+        expected = f"leaving-{max(0, 7 - days_elapsed)}d"
+
+        _run(cleaner, media_server, item, tagged_dates={"1001": tagged_at.isoformat()})
+
+        media_server.add_label.assert_any_call(item, expected)
+
+    def test_days_left_absent_writes_no_countdown_even_with_deadline(self, cleaner, media_server):
+        item = _item(1001, "Movie 1")
+        library = {
+            "name": "Movies",
+            "leaving_soon": {
+                "duration": "7d",
+                "labels": {"name": "leaving-soon"},
+            },
+        }
+
+        _run(cleaner, media_server, item, tagged_dates={}, library=library)
+
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert added == ["leaving-soon"]
+        media_server.remove_label.assert_not_called()
+
+    def test_days_left_false_writes_no_countdown_even_with_deadline(self, cleaner, media_server):
+        item = _item(1001, "Movie 1")
+
+        _run(cleaner, media_server, item, tagged_dates={}, library=_library(days_left=False))
+
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert added == ["leaving-soon"]
+        media_server.remove_label.assert_not_called()
+
+    def test_leftover_cleanup_dry_run_makes_zero_writes(self, media_server):
+        config = MagicMock(settings={
+            "dry_run": True,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        gone = _item(9999, "Saved Movie", ["leaving-soon", "leaving-3d"])
+        choice = MagicMock()
+        choice.title = "leaving-3d"
+        plex_library = MagicMock()
+        plex_library.listFilterChoices.return_value = [choice]
+        media_server.get_items_with_label.side_effect = (
+            lambda library, label, raise_errors=False: [gone] if label == "leaving-3d" else []
+        )
+
+        cleaner.preview_days_left_labels(_library(), plex_library, [], tagged_dates={})
+
+        media_server.add_label.assert_not_called()
+        media_server.remove_label.assert_not_called()
+
+    def test_sibling_duration_does_not_overwrite_foreign_countdown(self, cleaner, media_server):
+        own = _item(1, "Own Movie", ["leaving-soon"])
+        sibling = _item(2, "Sibling Movie", ["leaving-soon", "leaving-20d"])
+        tagged = {
+            "1": datetime.now().isoformat(),
+            "2": (datetime.now() - timedelta(days=10)).isoformat(),
+        }
+
+        _run(
+            cleaner,
+            media_server,
+            own,
+            tagged_dates=tagged,
+            extra_items=[sibling],
+            protected_keys={"2"},
+        )
+
+        sibling_calls = [
+            call.args[1]
+            for call in media_server.add_label.call_args_list + media_server.remove_label.call_args_list
+            if call.args[0] is sibling
+        ]
+        assert sibling_calls == []
+        media_server.add_label.assert_any_call(own, "leaving-7d")
+        assert "leaving-0d" not in [
+            call.args[1] for call in media_server.add_label.call_args_list if call.args[0] is sibling
+        ]
+
+    def test_leftover_cleanup_does_not_strip_sibling_countdown_labels(self, cleaner, media_server):
+        own = _item(1, "Own Movie", ["rule-a"])
+        sibling = _item(2, "Sibling Movie", ["rule-b", "leaving-20d"])
+        choice = MagicMock()
+        choice.title = "leaving-20d"
+        plex_library = MagicMock()
+        plex_library.listFilterChoices.return_value = [choice]
+        media_server.find_item.return_value = own
+        media_server.get_items_with_label.side_effect = (
+            lambda library, label, raise_errors=False: [sibling] if label == "leaving-20d" else []
+        )
+
+        cleaner.process_leaving_soon(
+            {
+                "name": "Movies",
+                "leaving_soon": {
+                    "duration": "7d",
+                    "labels": {"name": "rule-a", "days_left": True},
+                },
+            },
+            plex_library,
+            [{"title": "Own Movie", "year": 2020}],
+            "movie",
+            tagged_dates={"1": datetime.now().isoformat()},
+            protected_keys={"2"},
+        )
+
+        removed = [
+            (call.args[0], call.args[1]) for call in media_server.remove_label.call_args_list
+        ]
+        assert (sibling, "leaving-20d") not in removed
+        media_server.add_label.assert_any_call(own, "leaving-7d")
