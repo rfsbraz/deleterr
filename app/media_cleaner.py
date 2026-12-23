@@ -1107,6 +1107,12 @@ class MediaCleaner:
                 if library.get("_no_actions") or (
                     max_actions_per_run and actions_performed >= max_actions_per_run
                 ):
+                    # Apply must keep evaluating planned titles after the cap so
+                    # a later retry still has the unacted rows in the plan file.
+                    if self._plan_defer_if_applying(library, sonarr_show):
+                        if preview_next > 0 and len(preview_candidates) < preview_next:
+                            preview_candidates.append(sonarr_show)
+                        continue
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(sonarr_show)
@@ -1459,9 +1465,10 @@ class MediaCleaner:
                         ),
                     )
                 in_batch = {id(m) for m in batch}
-                preview_candidates = take_batch(
-                    [m for m in candidates if id(m) not in in_batch], preview_next
-                )
+                leftover = [m for m in candidates if id(m) not in in_batch]
+                preview_candidates = take_batch(leftover, preview_next)
+                for movie in leftover:
+                    self._plan_defer_if_applying(library, movie)
                 candidates = batch
 
             for radarr_movie in candidates:
@@ -1469,6 +1476,12 @@ class MediaCleaner:
                     library.get("_no_actions")
                     or (max_actions_per_run and actions_performed >= max_actions_per_run)
                 ):
+                    # Apply must keep evaluating planned titles after the cap so
+                    # a later retry still has the unacted rows in the plan file.
+                    if self._plan_defer_if_applying(library, radarr_movie):
+                        if preview_next > 0 and len(preview_candidates) < preview_next:
+                            preview_candidates.append(radarr_movie)
+                        continue
                     # Continue collecting preview candidates after hitting the limit
                     if preview_next > 0 and len(preview_candidates) < preview_next:
                         preview_candidates.append(radarr_movie)
@@ -3627,6 +3640,17 @@ class MediaCleaner:
         planned = plan.planned_items(library, action)
         if any(item.get("arr_id") == media_data.get("id") for item in planned):
             plan.note_skip(library, media_data, reason)
+
+    def _plan_defer_if_applying(self, library, media_data):
+        """Mark a planned title deferred when apply hits the run limit. True while applying."""
+        plan = getattr(self, "plan", None)
+        if plan is None or not hasattr(plan, "note_deferred"):
+            return False
+        action = self._plan_action(library)
+        planned = plan.planned_items(library, action)
+        if any(item.get("arr_id") == media_data.get("id") for item in planned):
+            plan.note_deferred(library, media_data, "deferred by max_actions_per_run")
+        return True
 
     def _plan_recovered(self, library, space, items):
         """Keep recovered moves only when they are in the plan being applied."""

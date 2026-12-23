@@ -328,6 +328,7 @@ class ApplyPlan:
         self.applied = []
         self.skipped = []
         self.failures = []
+        self.deferred = []
         self.source = None
 
     def _rows_for(self, library):
@@ -383,6 +384,25 @@ class ApplyPlan:
 
     def note_failure(self, library, media, reason):
         self.failures.append({
+            "library": library.get("name", "Unknown"),
+            "library_id": library.get("_parent_id", library.get("id")),
+            "title": media.get("title"),
+            "year": media.get("year"),
+            "arr_id": media.get("id"),
+            "reason": reason,
+        })
+
+    def note_deferred(self, library, media, reason):
+        """Remember a planned title the current run limit left unacted."""
+        library_id = library.get("_parent_id", library.get("id"))
+        if any(
+            item.get("library") == library.get("name", "Unknown")
+            and item.get("library_id") == library_id
+            and item.get("arr_id") == media.get("id")
+            for item in self.deferred
+        ):
+            return
+        self.deferred.append({
             "library": library.get("name", "Unknown"),
             "library_id": library.get("_parent_id", library.get("id")),
             "title": media.get("title"),

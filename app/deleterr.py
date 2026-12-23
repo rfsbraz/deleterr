@@ -1953,8 +1953,32 @@ class Deleterr:
                 logger.error("Library '%s': %s", library.get("name", "Unknown"), message)
                 self.library_failures.append((library.get("name", "Unknown"), message))
                 continue
+            deferred = next(
+                (
+                    item for item in getattr(self.plan, "deferred", [])
+                    if item.get("library") == library.get("name", "Unknown")
+                    and item.get("library_id") == library_id
+                    and item.get("arr_id") == arr_id
+                ),
+                None,
+            )
             media = current.get(arr_id)
             note = self.plan.skip_notes.get(library_note_key(library, arr_id))
+            if deferred is None and media is not None and ids_match(planned_item, media) and not note:
+                # The title still matches the plan and the current rules, so an
+                # unacted row is unfinished work rather than a stale skip.
+                reason = "planned title was not acted on this run"
+                if hasattr(self.plan, "note_deferred"):
+                    self.plan.note_deferred(library, media, reason)
+                deferred = {"reason": reason}
+            if deferred:
+                message = (
+                    f"planned {action} of '{planned_item.get('title')}' was deferred: "
+                    f"{deferred.get('reason')}"
+                )
+                logger.error("Library '%s': %s", library.get("name", "Unknown"), message)
+                self.library_failures.append((library.get("name", "Unknown"), message))
+                continue
             if media is None:
                 reason = f"missing from {service}"
             elif not ids_match(planned_item, media):
@@ -2936,7 +2960,7 @@ def main():
                     "All libraries failed due to configuration errors. "
                     "Please check your settings.yaml and fix the errors above."
                 )
-            unfinished = bool(run.library_failures or plan.failures)
+            unfinished = bool(run.library_failures or plan.failures or plan.deferred)
             if not args.dry_run and not unfinished:
                 try:
                     loaded.consume()

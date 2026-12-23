@@ -544,6 +544,71 @@ class TestApplyMovies:
         assert instance.plan.applied == []
         assert instance.plan.skipped == []
 
+    def test_lower_action_limit_defers_remaining_planned_titles(self):
+        plan = plan_from_movie_run()
+        library = movie_library(max_actions_per_run=1)
+
+        instance, radarr, _ = apply_movies(plan, library=library)
+
+        assert [call.args[0] for call in radarr.del_movie.call_args_list] == [1]
+        assert [item["arr_id"] for item in instance.plan.applied] == [1]
+        assert instance.plan.skipped == []
+        assert [item["arr_id"] for item in instance.plan.deferred] == [2, 3]
+        assert all(
+            item["reason"] == "deferred by max_actions_per_run"
+            for item in instance.plan.deferred
+        )
+        assert instance.library_failures
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in instance.plan.skipped
+        )
+
+    def test_action_limit_with_preview_disabled_still_defers_planned_titles(self):
+        plan = plan_from_movie_run()
+        library = movie_library(max_actions_per_run=1, preview_next=0)
+
+        instance, radarr, _ = apply_movies(plan, library=library)
+
+        assert [call.args[0] for call in radarr.del_movie.call_args_list] == [1]
+        assert [item["arr_id"] for item in instance.plan.deferred] == [2, 3]
+        assert instance.plan.skipped == []
+        assert instance.library_failures
+
+    def test_watched_title_is_skipped_while_the_action_limit_defers_another(self):
+        plan = plan_from_movie_run()
+        library = movie_library(max_actions_per_run=1)
+
+        def now_watched(config, cleaner, radarr):
+            cleaner.watch_provider.get_activity.return_value["plex://movie/2"] = {
+                "last_watched": NOW - timedelta(days=2), "title": "Dusty Comedy", "year": 2001,
+            }
+
+        instance, radarr, _ = apply_movies(plan, library=library, setup=now_watched)
+
+        assert [call.args[0] for call in radarr.del_movie.call_args_list] == [1]
+        skipped = {item["arr_id"]: item["reason"] for item in instance.plan.skipped}
+        assert 2 in skipped
+        assert skipped[2] != "no longer qualifies under the current rules"
+        assert [item["arr_id"] for item in instance.plan.deferred] == [3]
+        assert instance.library_failures
+
+    def test_retry_after_a_deferred_apply_finishes_the_remaining_titles(self):
+        plan = plan_from_movie_run()
+        first, radarr, _ = apply_movies(plan, library=movie_library(max_actions_per_run=1))
+        assert [item["arr_id"] for item in first.plan.deferred] == [2, 3]
+
+        def remaining(config, cleaner, radarr):
+            radarr.get_movies.return_value = [movie for movie in movies() if movie["id"] != 1]
+
+        second, radarr, _ = apply_movies(plan, setup=remaining)
+
+        assert [call.args[0] for call in radarr.del_movie.call_args_list] == [2, 3]
+        assert [item["arr_id"] for item in second.plan.applied] == [2, 3]
+        assert second.plan.deferred == []
+        assert second.plan.skipped[0]["reason"] == "missing from Radarr"
+        assert second.library_failures == []
+
 
 class TestApplyShows:
     def test_delete_only_planned_shows(self):
@@ -607,6 +672,19 @@ class TestApplyShows:
         assert document["libraries"][0]["type"] == "show"
         assert show["arr_id"] in SHOWS
         assert show["tvdb_id"] == show["arr_id"]
+
+    def test_lower_action_limit_defers_remaining_planned_shows(self):
+        plan = plan_from_show_run()
+        library = show_library(max_actions_per_run=1)
+
+        instance, sonarr, _ = apply_shows(plan, library=library)
+
+        assert [call.args[0] for call in sonarr.del_series.call_args_list] == [11]
+        assert [item["arr_id"] for item in instance.plan.applied] == [11]
+        assert instance.plan.skipped == []
+        assert [item["arr_id"] for item in instance.plan.deferred] == [12]
+        assert instance.plan.deferred[0]["reason"] == "deferred by max_actions_per_run"
+        assert instance.library_failures
 
 
 class TestApplyCommand:
@@ -979,6 +1057,27 @@ class TestApplyFailurePaths:
         sonarr.del_series.assert_not_called()
         assert plan_result.failures
         assert plan_result.failures[0]["reason"] == "the delete or move did not finish"
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in plan_result.skipped
+        )
+
+    def test_deferred_action_limit_keeps_the_plan_and_exits_1(self, monkeypatch, tmp_path):
+        plan = plan_from_movie_run()
+        write_plan(tmp_path / "plan.json", plan)
+        config, cleaner, radarr = build_movie(
+            library=movie_library(max_actions_per_run=1), dry_run=False
+        )
+
+        code, plan_path, plan_result = self._run_main(
+            monkeypatch, tmp_path, config, cleaner, radarr, "movie"
+        )
+
+        assert code == 1
+        assert plan_path.exists()
+        assert [call.args[0] for call in radarr.del_movie.call_args_list] == [1]
+        assert [item["arr_id"] for item in plan_result.deferred] == [2, 3]
+        assert plan_result.skipped == []
         assert all(
             item["reason"] != "no longer qualifies under the current rules"
             for item in plan_result.skipped
