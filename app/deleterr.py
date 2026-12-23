@@ -1075,11 +1075,21 @@ class Deleterr:
         # again while it still matches.
         # A failed Plex lookup must not expire a keep: the title may still match.
         # An incomplete collection scan also yields no candidates, which is not
-        # proof that a kept title stopped matching.
+        # proof that a kept title stopped matching. Either collection-dependent
+        # option can empty the candidate list when that scan fails.
+        collection_rules = bool(library.get("keep_collections_together")) or bool(
+            library.get("apply_last_watch_threshold_to_collections")
+        )
         incomplete_scan = (
-            bool(library.get("keep_collections_together"))
+            collection_rules
             and getattr(getattr(self, "media_cleaner", None), "_collection_membership", None)
             is COLLECTIONS_UNAVAILABLE
+        )
+        # A metadata reload failure drops the title from this scan. That is not
+        # proof it stopped matching, so remembered keeps stay until a later run.
+        incomplete_evaluation = (
+            getattr(getattr(self, "media_cleaner", None), "_metadata_reload_failed", False)
+            is True
         )
         legacy_removed_candidates = {
             key for key in legacy_claimable
@@ -1091,7 +1101,11 @@ class Deleterr:
             tagged_dates,
             own_death_row,
             persist=persist_state,
-            candidate_keys=None if unresolved_lookup or incomplete_scan else set(candidate_by_plex_key),
+            candidate_keys=(
+                None
+                if unresolved_lookup or incomplete_scan or incomplete_evaluation
+                else set(candidate_by_plex_key)
+            ),
             extra_tagged_keys=legacy_removed_candidates,
         )
         # A removal detected from the old library-name timer bucket has to move
@@ -1157,8 +1171,9 @@ class Deleterr:
                     del candidate_by_plex_key[plex_key]
 
         # Until every candidate resolves, do not re-tag a title whose keep could
-        # not be matched to a Plex item.
-        if unresolved_lookup and removed_keys:
+        # not be matched to a Plex item. A sibling keep needs the same hold:
+        # the unresolved title is still in the preview until the lookup succeeds.
+        if unresolved_lookup and (removed_keys or sibling_removed):
             resolved_ids = {media.get("id") for media in candidate_by_plex_key.values()}
             resolved_ids.update(media.get("id") for _key, media in blocked_group_members)
             all_deletion_candidates = [

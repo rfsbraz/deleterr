@@ -537,6 +537,63 @@ class TestRespectManualRemovals:
 
         assert deleterr_instance.state_manager.get_manual_removals("Movies") == {"1002"}
 
+    def test_failed_collection_watch_scan_does_not_clear_keeps(self, deleterr_instance):
+        """A failed collection scan for watched-collection protection must not expire keeps."""
+        from app.media_cleaner import COLLECTIONS_UNAVAILABLE
+
+        movie_b = _movie(102, "Movie B", 551)
+        library = _library(respect=True)
+        library["apply_last_watch_threshold_to_collections"] = True
+        deleterr_instance.config.settings["libraries"] = [library]
+        deleterr_instance.state_manager.set_manual_removals("Movies", {"1002"})
+        _wire_movies(deleterr_instance, [], [], {})
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[])
+        deleterr_instance.media_cleaner._collection_membership = COLLECTIONS_UNAVAILABLE
+
+        _run(deleterr_instance, library, [movie_b])
+
+        assert deleterr_instance.state_manager.get_manual_removals("Movies") == {"1002"}
+
+    def test_metadata_reload_failure_does_not_clear_keeps(self, deleterr_instance):
+        """A title skipped because Plex metadata could not be reloaded keeps its removal."""
+        movie_b = _movie(102, "Movie B", 551)
+        library = _library(respect=True)
+        deleterr_instance.config.settings["libraries"] = [library]
+        deleterr_instance.state_manager.set_manual_removals("Movies", {"1002"})
+        _wire_movies(deleterr_instance, [], [], {})
+        deleterr_instance._get_deletion_candidates = MagicMock(return_value=[])
+        deleterr_instance.media_cleaner._metadata_reload_failed = True
+
+        _run(deleterr_instance, library, [movie_b])
+
+        assert deleterr_instance.state_manager.get_manual_removals("Movies") == {"1002"}
+
+    def test_unresolved_sibling_keep_is_not_retagged(self, deleterr_instance):
+        """A sibling keep whose Plex lookup failed must not stay in the preview."""
+        movie_b = _movie(102, "Movie B", 551)
+        library = _library(respect=True)
+        sibling = {
+            "name": "Movies",
+            "radarr": "Radarr4K",
+            "leaving_soon": {
+                "collection": {"name": "Leaving Soon 4K"},
+                "respect_manual_removals": True,
+            },
+            "preview_next": 10,
+        }
+        deleterr_instance.config.settings["libraries"] = [library, sibling]
+        deleterr_instance.state_manager.set_manual_removals("Movies::radarr=Radarr4K", {"1002"})
+        _wire_movies(deleterr_instance, [], [movie_b], {})
+        deleterr_instance.media_server.find_item.side_effect = (
+            lambda lib, tmdb_id=None, imdb_id=None, title=None, year=None: None
+        )
+
+        _space, deleted, preview, *_ = _run(deleterr_instance, library, [movie_b])
+
+        assert deleted == []
+        assert preview == []
+        assert deleterr_instance.state_manager.get_manual_removals("Movies::radarr=Radarr4K") == {"1002"}
+
 
 class TestManualRemovalState:
     def test_old_state_file_without_removals_loads(self, tmp_path):
