@@ -373,6 +373,23 @@ class TestMatchPlan:
         assert matched.allows(movies_hd, {"id": 2, "tmdbId": 2}, "delete")
         assert not matched.allows(movies_hd, {"id": 1, "tmdbId": 1}, "delete")
 
+    @pytest.mark.parametrize("would_move", [{}, False, 0, ""])
+    def test_malformed_would_move_is_rejected(self, would_move):
+        document = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "delete",
+                "would_delete": [{"title": "Old Western", "arr_id": 1}],
+                "would_move": would_move,
+            }],
+        }
+
+        with pytest.raises(PlanError, match="would_move"):
+            match_plan(document, {"libraries": [movie_library()]})
+
     def test_missing_live_external_id_does_not_match(self):
         planned = {"arr_id": 1, "tmdb_id": 1}
 
@@ -1106,6 +1123,113 @@ class TestApplyLeavingSoonSafety:
         state.forget_archive_move.assert_not_called()
         assert cleaner.files_moved == set()
         assert cleaner.last_moved == []
+
+    def test_unreadable_plex_library_fails_apply_even_after_a_recovered_move(self):
+        library = movie_library(
+            action_mode="move",
+            move={"root_folder": "/data/archive/movies"},
+            leaving_soon={"collection": {"name": "Leaving Soon"}},
+        )
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "move",
+                "would_delete": [],
+                "would_move": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+            }],
+        }
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        matched = match_plan(plan, config.settings)
+        media_server = MagicMock()
+        media_server.get_library.side_effect = RuntimeError("plex unavailable")
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer", return_value=media_server), \
+                patch("app.deleterr.StateManager"), \
+                patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            instance = Deleterr(config, plan=matched)
+            instance._death_row_read_failed = False
+            instance._leaving_soon_waiting_skip = False
+            with pytest.raises(RuntimeError, match="could not be read"):
+                instance._fail_apply_if_death_row_unread(
+                    "Films", None, [{"id": 1, "title": "Old Western"}]
+                )
+
+        assert instance.library_failures
+
+    def test_inventory_refresh_failure_keeps_the_plan(self):
+        plan = plan_from_movie_run()
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 1
+        ]
+        calls = {"count": 0}
+
+        def fail_refresh(config, cleaner, radarr):
+            movies_now = movies()
+
+            def get_movies():
+                calls["count"] += 1
+                if calls["count"] > 1:
+                    raise RuntimeError("radarr inventory unavailable")
+                return movies_now
+
+            radarr.get_movies.side_effect = get_movies
+
+        instance, radarr, _ = apply_movies(plan, setup=fail_refresh)
+
+        assert instance.library_failures
+        assert instance.plan.skipped == [] or all(
+            item["reason"] != "missing from Radarr" for item in instance.plan.skipped
+        )
+
+    def test_timed_out_pending_move_is_a_plan_failure(self, monkeypatch):
+        library = movie_library(action_mode="move", move={"root_folder": "/data/archive/movies"})
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "move",
+                "would_delete": [],
+                "would_move": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+            }],
+        }
+        archived = {
+            **movies()[0],
+            "path": "/data/archive/movies/Old Western",
+        }
+
+        def pending_move(config, cleaner, radarr):
+            radarr.get_movies.return_value = [archived, *movies()[1:]]
+            radarr.get_movie_by_id.return_value = archived
+            radarr.get_commands.return_value = [{
+                "id": 1,
+                "name": "BulkMoveMovie",
+                "status": "started",
+                "body": {
+                    "movies": [{"movieId": 1}],
+                    "destinationRootFolder": "/data/archive/movies",
+                },
+            }]
+            state = MagicMock()
+            state.get_archive_moves.return_value = {}
+            cleaner.state_manager = state
+
+        monkeypatch.setattr("app.media_cleaner.MOVE_TIMEOUT_SECONDS", 0)
+        instance, radarr, _ = apply_movies(plan, library=library, setup=pending_move)
+
+        assert instance.plan.failures
+        assert instance.plan.failures[0]["reason"] == "the delete or move did not finish"
+        assert instance.library_failures
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in instance.plan.skipped
+        )
 
     def test_collection_load_failure_records_the_real_skip_reason(self):
         from app.media_cleaner import COLLECTIONS_UNAVAILABLE

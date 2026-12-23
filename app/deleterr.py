@@ -1827,7 +1827,6 @@ class Deleterr:
             return
         unread = getattr(self, "_death_row_read_failed", False) or (
             preview is None
-            and not deleted
             and not getattr(self, "_leaving_soon_waiting_skip", False)
         )
         if unread:
@@ -1906,12 +1905,9 @@ class Deleterr:
         from app.plan import ids_match
         from app.media_cleaner import moves_to_archive
 
-        try:
-            current_items = (
-                media_instance.get_movies() if media_type == "movie" else media_instance.get_series()
-            )
-        except Exception:
-            current_items = []
+        current_items = (
+            media_instance.get_movies() if media_type == "movie" else media_instance.get_series()
+        )
         current = {item.get("id"): item for item in current_items or []}
         acted = {}
         if moves_to_archive(library):

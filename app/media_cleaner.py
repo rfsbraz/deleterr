@@ -1977,6 +1977,8 @@ class MediaCleaner:
                 )
                 size = item.get("statistics", {}).get("sizeOnDisk", 0)
             if not finished:
+                if self._plan_allows(library, item):
+                    self._plan_action_failed(library, item)
                 continue
             self.files_moved.add((media_instance, item["id"]))
             moved.append(item)

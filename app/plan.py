@@ -162,7 +162,10 @@ def _library_action_mode(library):
 
 
 def _plan_items(entry, key):
-    items = entry.get(key) or []
+    if key not in entry or entry.get(key) is None:
+        items = []
+    else:
+        items = entry.get(key)
     if not isinstance(items, list):
         raise PlanError(f"plan library '{entry.get('name')}' has a malformed {key} list")
     checked = []
