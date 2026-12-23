@@ -183,6 +183,7 @@ class TestExclusionsUseFullPlexMetadata:
         library = {"exclude": {"genres": ["Family"]}}
 
         assert media_cleaner.check_exclusions(library, self.media_data, item) is False
+        assert media_cleaner._metadata_reload_failed is True
 
     def test_free_up_candidates_respect_full_genres(self, media_cleaner):
         """get_ordered_candidates (--free-up) runs the same exclusion checks."""

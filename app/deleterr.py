@@ -17,6 +17,7 @@ from app import logger
 from app.config import hang_on_error, load_config
 from app.constants import COLLECTION_GROUP_KEY
 from app.media_cleaner import (
+    COLLECTIONS_UNAVAILABLE,
     ConfigurationError,
     MediaCleaner,
     PartialDeletionError,
@@ -233,6 +234,197 @@ class Deleterr:
             if archive is not None and archive.get("leaving_soon"):
                 libraries.append(archive)
         return libraries
+
+    def _respect_manual_removals(self, library) -> bool:
+        """Whether this rule keeps titles a user removed from Leaving Soon."""
+        leaving_soon = library.get("leaving_soon") or {}
+        return bool(leaving_soon.get("respect_manual_removals"))
+
+    def _load_manual_removals(self, library, state_key, persist=True) -> set[str]:
+        """Remembered manual removals for this rule, adopting previous state keys."""
+        getter = getattr(self.state_manager, "get_manual_removals", None)
+        if not callable(getter):
+            return set()
+        previous = previous_leaving_soon_state_keys(
+            library, self._leaving_soon_libraries()
+        )
+        adopt = getattr(self.state_manager, "adopt_manual_removals", None)
+        if callable(adopt):
+            remembered = adopt(state_key, previous_keys=previous, persist=persist)
+            if isinstance(remembered, set):
+                return {str(key) for key in remembered}
+        remembered = getter(state_key)
+        if isinstance(remembered, set):
+            return {str(key) for key in remembered}
+        return set()
+
+    def _save_manual_removals(self, state_key, rating_keys, persist=True):
+        saver = getattr(self.state_manager, "set_manual_removals", None)
+        if callable(saver):
+            saver(state_key, set(rating_keys), persist=persist)
+
+    def _sibling_manual_removals(self, library, state_key) -> set[str]:
+        """Rating keys a sibling rule is keeping after a manual Leaving Soon removal.
+
+        Only siblings that currently enable the option are consulted. A sibling
+        that gained an explicit id may still have its keep under the previous
+        state key, so those previous keys are resolved the same way timers are.
+        """
+        getter = getattr(self.state_manager, "get_manual_removals", None)
+        if not callable(getter):
+            return set()
+        libraries = self._leaving_soon_libraries()
+        library_name = library.get("name", "Unknown")
+        persist = self._leaving_soon_persist(self.config.settings.get("dry_run", True))
+        owned = set()
+        for peer in libraries:
+            if peer is library:
+                continue
+            if peer.get("name") != library_name or not peer.get("leaving_soon"):
+                continue
+            if not self._respect_manual_removals(peer):
+                continue
+            peer_key = leaving_soon_state_key(peer, libraries)
+            if peer_key == state_key:
+                continue
+            previous = previous_leaving_soon_state_keys(peer, libraries)
+            adopt = getattr(self.state_manager, "adopt_manual_removals", None)
+            if callable(adopt):
+                remembered = adopt(peer_key, previous_keys=previous, persist=persist)
+                if isinstance(remembered, set):
+                    owned.update(str(key) for key in remembered)
+                    continue
+            remembered = getter(peer_key)
+            if isinstance(remembered, set):
+                owned.update(str(key) for key in remembered)
+            for previous_key in previous:
+                previous_keys = getter(previous_key)
+                if isinstance(previous_keys, set):
+                    owned.update(str(key) for key in previous_keys)
+        return owned
+
+    def _claim_library_name_removals(
+        self, library, state_key, claimable_keys, persist=True
+    ) -> set[str]:
+        """Take library-name removal records this rule can still identify.
+
+        Adding a second Leaving Soon rule changes the state key from the library
+        name to a fingerprint. Those old records are claimed only when this rule
+        still matches the title or still has its timer, and no sibling already
+        owns that timer or removal.
+        """
+        library_name = library.get("name", "Unknown")
+        if not library_name or state_key == library_name:
+            return set()
+        getter = getattr(self.state_manager, "get_manual_removals", None)
+        if not callable(getter):
+            return set()
+        shared = getter(library_name)
+        if not isinstance(shared, set) or not shared:
+            return set()
+        shared = {str(key) for key in shared}
+        sibling_blocked = self._sibling_manual_removals(library, state_key)
+        sibling_blocked |= {
+            str(key) for key in self._sibling_owned_rating_keys(library, state_key)
+        }
+        claimable = {str(key) for key in claimable_keys}
+        claimed = {
+            key for key in shared
+            if key in claimable and key not in sibling_blocked
+        }
+        if claimed:
+            transfer = getattr(self.state_manager, "transfer_manual_removals", None)
+            if callable(transfer):
+                transfer(state_key, library_name, claimed, persist=persist)
+            else:
+                self._save_manual_removals(library_name, shared - claimed, persist=persist)
+        return claimed
+
+    def _sync_manual_removals(
+        self,
+        library,
+        state_key,
+        tagged_dates,
+        death_row_items,
+        persist=True,
+        candidate_keys=None,
+        extra_tagged_keys=None,
+    ) -> set[str]:
+        """Record titles that left Leaving Soon while this rule still had their timer.
+
+        Plex only reports current collection and label membership. A rating key
+        that is still in this rule's timers, but is no longer on death row, was
+        removed after the previous run. Timer cleanup would otherwise forget
+        that, so the removal is stored separately.
+
+        When ``candidate_keys`` is given, remembered titles that are no longer
+        deletion candidates are forgotten. Passing ``None`` records removals
+        without expiring them, which is what a duration wait needs.
+        """
+        if not self._respect_manual_removals(library):
+            return set()
+
+        remembered = self._load_manual_removals(library, state_key, persist=persist)
+        claimable = {str(key) for key in tagged_dates}
+        if extra_tagged_keys:
+            claimable |= {str(key) for key in extra_tagged_keys}
+        if candidate_keys is not None:
+            claimable |= {str(key) for key in candidate_keys}
+        remembered |= self._claim_library_name_removals(
+            library, state_key, claimable, persist=persist
+        )
+        death_row_keys = {str(item.ratingKey) for item in death_row_items}
+        restored = remembered & death_row_keys
+        if restored:
+            remembered -= restored
+
+        tagged_keys = {str(key) for key in tagged_dates}
+        if extra_tagged_keys:
+            tagged_keys |= {str(key) for key in extra_tagged_keys}
+        detected = tagged_keys - death_row_keys
+        remembered |= detected
+
+        if candidate_keys is not None:
+            candidate_keys = {str(key) for key in candidate_keys}
+            remembered = {
+                key for key in remembered
+                if key in candidate_keys or key in death_row_keys
+            }
+
+        self._save_manual_removals(state_key, remembered, persist=persist)
+        return remembered
+
+    def _log_manual_removal_skips(self, plex_library, removed_keys):
+        """Log remembered removals when the candidate scan was skipped."""
+        fetch = getattr(plex_library, "fetchItem", None)
+        if not removed_keys or not callable(fetch):
+            return
+        for key in sorted(removed_keys):
+            try:
+                item = fetch(int(key))
+            except Exception:
+                continue
+            title = getattr(item, "title", None)
+            if isinstance(title, str) and title:
+                logger.info("Skipped %s - manually removed from leaving_soon", title)
+
+    def _skip_manually_removed_candidates(self, candidates, candidate_by_plex_key, removed_keys):
+        """Drop remembered removals from the candidate list and log each skip."""
+        if not removed_keys:
+            return candidates
+        skipped_ids = set()
+        for plex_key, media_item in list(candidate_by_plex_key.items()):
+            if str(plex_key) not in removed_keys:
+                continue
+            logger.info(
+                "Skipped %s - manually removed from leaving_soon",
+                media_item.get("title", "Unknown"),
+            )
+            skipped_ids.add(media_item.get("id"))
+            del candidate_by_plex_key[plex_key]
+        if not skipped_ids:
+            return candidates
+        return [item for item in candidates if item.get("id") not in skipped_ids]
 
     def _leaving_soon_state_key(self, library):
         """State bucket key for this library rule's leaving-soon timers."""
@@ -758,8 +950,9 @@ class Deleterr:
         # items as their own. Also adopt timers from previous keys (v1 library name,
         # fingerprint after a sibling is removed, or before an explicit id was set).
         # Dry runs simulate adoption in memory so the preview matches a real run.
+        persist_state = self._leaving_soon_persist(is_dry_run)
         tagged_dates = self._resolve_leaving_soon_tagged_dates(
-            library, state_key, persist=self._leaving_soon_persist(is_dry_run)
+            library, state_key, persist=persist_state
         )
         own_timer_keys = set(tagged_dates.keys())
         sibling_owned_keys = self._sibling_owned_rating_keys(library, state_key)
@@ -840,6 +1033,17 @@ class Deleterr:
                 len(own_death_row),
                 library_name,
             )
+            # A waiting batch skips collection rewrite and timer cleanup, but a
+            # title removed during the wait still has to be remembered now.
+            # Otherwise the later cleanup would drop the only evidence.
+            removed_keys = self._sync_manual_removals(
+                library,
+                state_key,
+                tagged_dates,
+                own_death_row,
+                persist=persist_state,
+            )
+            self._log_manual_removal_skips(plex_library, removed_keys)
             self._leaving_soon_waiting_skip = True
             return with_recovered(0, [], None, [], all_death_row_plex_items, foreign_from_collection)
 
@@ -854,6 +1058,7 @@ class Deleterr:
         # This is needed both to find items to delete AND to identify which death row
         # items belong to this library entry vs other entries sharing the same collection.
         candidate_by_plex_key = {}
+        unresolved_lookup = False
         for media_item in all_deletion_candidates:
             if media_type == "movie":
                 plex_item = self.media_server.find_item(
@@ -872,6 +1077,10 @@ class Deleterr:
                 )
             if plex_item:
                 candidate_by_plex_key[plex_item.ratingKey] = media_item
+            else:
+                # find_item returns None after a search failure as well as a miss.
+                # That is not proof the title stopped matching the deletion rules.
+                unresolved_lookup = True
 
         # Unowned death-row items that match this rule's candidates become ours
         # (including items without external IDs resolved by title/year). Claim any
@@ -920,6 +1129,118 @@ class Deleterr:
             else:
                 death_row_plex_items.extend(newly_claimed)
             death_row_keys = {item.ratingKey for item in death_row_plex_items}
+
+        # Manual removals are titles this rule had timed that are no longer on
+        # death row. Do this after claims so a newly claimed title is not treated
+        # as removed, and before deletion so a remembered title cannot be tagged
+        # again while it still matches.
+        # A failed Plex lookup must not expire a keep: the title may still match.
+        # An incomplete collection scan also yields no candidates, which is not
+        # proof that a kept title stopped matching. Either collection-dependent
+        # option can empty the candidate list when that scan fails.
+        collection_rules = bool(library.get("keep_collections_together")) or bool(
+            library.get("apply_last_watch_threshold_to_collections")
+        )
+        incomplete_scan = (
+            collection_rules
+            and getattr(getattr(self, "media_cleaner", None), "_collection_membership", None)
+            is COLLECTIONS_UNAVAILABLE
+        )
+        # A metadata reload failure drops the title from this scan. That is not
+        # proof it stopped matching, so remembered keeps stay until a later run.
+        incomplete_evaluation = (
+            getattr(getattr(self, "media_cleaner", None), "_metadata_reload_failed", False)
+            is True
+        )
+        legacy_removed_candidates = {
+            key for key in legacy_claimable
+            if key in {str(plex_key) for plex_key in candidate_by_plex_key}
+        }
+        removed_keys = self._sync_manual_removals(
+            library,
+            state_key,
+            tagged_dates,
+            own_death_row,
+            persist=persist_state,
+            candidate_keys=(
+                None
+                if unresolved_lookup or incomplete_scan or incomplete_evaluation
+                else set(candidate_by_plex_key)
+            ),
+            extra_tagged_keys=legacy_removed_candidates,
+        )
+        # A removal detected from the old library-name timer bucket has to move
+        # into this rule before cleanup, or the stale timer recreates the keep.
+        legacy_removed = {
+            key for key in legacy_removed_candidates
+            if key in removed_keys
+        }
+        if legacy_removed:
+            adopted = self.state_manager.adopt_legacy_entries(
+                state_key,
+                legacy_name,
+                own_rating_keys=legacy_removed,
+                persist=persist_state,
+            )
+            if isinstance(adopted, dict):
+                for key, ts in adopted.items():
+                    tagged_dates.setdefault(key, ts)
+
+        # A lookup failure can hide the kept title. Keep consulting the old
+        # library-name records so an unresolved title is not tagged again.
+        if unresolved_lookup and self._respect_manual_removals(library):
+            getter = getattr(self.state_manager, "get_manual_removals", None)
+            library_name_key = library.get("name", "Unknown")
+            if callable(getter) and state_key != library_name_key:
+                shared = getter(library_name_key)
+                if isinstance(shared, set):
+                    removed_keys |= {str(key) for key in shared}
+
+        sibling_removed = self._sibling_manual_removals(library, state_key)
+        kept_groups = set()
+        if library.get("keep_collections_together"):
+            protected_keys = set(removed_keys) | sibling_removed
+            if protected_keys:
+                for plex_key, media_item in candidate_by_plex_key.items():
+                    if str(plex_key) in protected_keys and media_item.get(COLLECTION_GROUP_KEY):
+                        kept_groups.add(media_item.get(COLLECTION_GROUP_KEY))
+            # A failed lookup can hide the kept movie. Hold any group that still
+            # has an unresolved candidate while a keep is outstanding.
+            if unresolved_lookup and protected_keys:
+                resolved_ids = {id(media) for media in candidate_by_plex_key.values()}
+                for media_item in all_deletion_candidates:
+                    if id(media_item) not in resolved_ids and media_item.get(COLLECTION_GROUP_KEY):
+                        kept_groups.add(media_item.get(COLLECTION_GROUP_KEY))
+
+        all_deletion_candidates = self._skip_manually_removed_candidates(
+            all_deletion_candidates, candidate_by_plex_key, removed_keys
+        )
+
+        # A kept collection member blocks deletion and re-tagging of the rest.
+        blocked_group_members = []
+        if kept_groups:
+            for plex_key, media_item in list(candidate_by_plex_key.items()):
+                if media_item.get(COLLECTION_GROUP_KEY) in kept_groups:
+                    blocked_group_members.append((plex_key, media_item))
+                    del candidate_by_plex_key[plex_key]
+
+        sibling_removed_ids = set()
+        if sibling_removed:
+            for plex_key in list(candidate_by_plex_key):
+                if str(plex_key) in sibling_removed:
+                    sibling_removed_ids.add(candidate_by_plex_key[plex_key].get("id"))
+                    del candidate_by_plex_key[plex_key]
+
+        # Until every candidate resolves, do not re-tag a title whose keep could
+        # not be matched to a Plex item. A sibling keep needs the same hold:
+        # the unresolved title is still in the preview until the lookup succeeds.
+        if unresolved_lookup and (removed_keys or sibling_removed):
+            resolved_ids = {media.get("id") for media in candidate_by_plex_key.values()}
+            resolved_ids.update(media.get("id") for _key, media in blocked_group_members)
+            all_deletion_candidates = [
+                media for media in all_deletion_candidates
+                if media.get("id") in resolved_ids
+            ]
 
         # Items to delete = intersection of death row AND current candidates
         items_to_delete = []
@@ -1153,6 +1474,7 @@ class Deleterr:
                 if m.get(COLLECTION_GROUP_KEY) in held_groups and id(m) not in listed
                 and m.get("id") not in deleted_ids
                 and m.get("id") not in sibling_media_ids
+                and m.get(COLLECTION_GROUP_KEY) not in kept_groups
             ]
 
         # Sibling-tagged items still share the Plex collection/labels and must be preserved
@@ -1197,11 +1519,15 @@ class Deleterr:
             # this rule's death row.
             foreign_media_ids.update(sibling_media_ids)
             waiting_ids = {m.get("id") for m in waiting_media_items}
+            blocked_ids = {media.get("id") for _key, media in blocked_group_members}
+            blocked_ids.update(sibling_removed_ids)
             new_candidates = [
                 m for m in all_deletion_candidates
                 if m.get("id") not in deleted_ids
                 and m.get("id") not in waiting_ids
                 and m.get("id") not in foreign_media_ids
+                and m.get("id") not in blocked_ids
+                and m.get(COLLECTION_GROUP_KEY) not in kept_groups
             ]
             if library.get("keep_collections_together"):
                 # Retained members count against the batch. An oversized new collection

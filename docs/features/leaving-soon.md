@@ -342,11 +342,33 @@ To keep an item after it has been tagged:
 
 The next run does not delete that item.
 
-This is not a permanent exclusion. If the item still matches your deletion rules, Deleterr can add it back when it next looks for new candidates. If you have not set `duration`, that can happen in the same run. If you have set `duration`, it happens after the current batch is cleared.
+By default this is not a lasting keep. If the item still matches your deletion rules, Deleterr can add it back when it next looks for new candidates. If you have not set `duration`, that can happen in the same run. If you have set `duration`, it happens after the current batch is cleared.
 
 If you clear every Leaving Soon marker while a duration batch is still waiting, Deleterr treats the batch as cleared and can tag a new batch on that run. When both a collection and a label are configured, emptying only the collection is not enough. The items stay in the batch until the label is removed too.
 
-To keep the item permanently, add an [exclusion](exclusions.md). The most direct option is a Plex label listed under `exclude.plex_labels`.
+To make that Plex removal stick without editing YAML, set `respect_manual_removals: true` on the library's `leaving_soon` block:
+
+```yaml
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: "delete"
+    leaving_soon:
+      duration: "7d"
+      collection:
+        name: "Leaving Soon"
+      respect_manual_removals: true
+```
+
+Plex only reports who is in the collection or label right now. It does not say whether a title was removed or never added. Deleterr compares the titles it tagged, stored in `/config/.deleterr_state.json`, with the current Leaving Soon membership. A title that still has this rule's timer, and is no longer in the collection or label, counts as a manual removal. The timer is cleared after that run, so Deleterr also stores the removal and keeps skipping the title while it still matches the deletion rules. The log line is `Skipped <title> - manually removed from leaving_soon`.
+
+The keep lasts while the title still matches those rules. Once it no longer matches, Deleterr forgets the removal. If the title matches again later, it can be tagged, and you can remove it from Leaving Soon again. Putting the title back into the Leaving Soon collection or label clears the keep and lets the normal death-row cycle continue.
+
+If `keep_collections_together` is on, keeping one movie also holds the rest of that Plex collection. Those movies are not deleted and are not tagged again while the keep lasts. If Plex cannot be searched for a title, or a collection scan or metadata reload fails, Deleterr leaves the keep in place and waits for a later run instead of treating that failure as a reason to tag the title again.
+
+Configs that omit `respect_manual_removals`, or set it to `false`, keep the previous behavior.
+
+To keep the item even after it stops matching, add an [exclusion](exclusions.md). The most direct option is a Plex label listed under `exclude.plex_labels`.
 
 An item marked by an [`include`](force-delete.md) label or tag skips the watch rules, so watching it does not save it. Remove its `include` label or tag before the next run to keep it.
 
@@ -404,6 +426,7 @@ libraries:
 3. Verify `action_mode` is set to `"delete"`, `"delete_unmonitor"` or `"move"`
 4. Look for exclusion rules that might be protecting the content
 5. Check whether someone removed the item from the Leaving Soon collection or removed its Leaving Soon label
+6. If `respect_manual_removals` is true, look for `Skipped <title> - manually removed from leaving_soon`. The title stays skipped while it still matches the deletion rules
 
 ### Library Skipped: No Watch History
 
