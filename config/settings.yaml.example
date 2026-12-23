@@ -104,9 +104,10 @@ libraries:
   - name: "Movies"  # The name of your Plex library
     radarr: "Radarr"  # The Radarr instance to use for this library
     action_mode: "delete"  # "delete" removes the movie and its files from Radarr. "delete_unmonitor" unmonitors it and deletes only its files, the entry stays in Radarr. "move" sends it to move.root_folder and leaves it playable in Plex
-    # move:  # Required when action_mode is "move". root_folder must already exist in Radarr/Sonarr
+    # move:  # Required when action_mode is "move". root_folder must already exist in Radarr, be mounted for Plex, and be added to this Plex library
     #   root_folder: "/data/archive/movies"
     #   last_watched_threshold: 365  # Optional second stage: delete items already in the archive after this many days
+    # To give the archive different exclude/include, leaving_soon, max_actions_per_run or disk_size_threshold rules, add a second library with action_mode: delete and root_folder: "/data/archive/movies"
     add_list_exclusion_on_delete: True # Prevents Radarr from importing the deleted movie automatically again from a list. Only with action_mode "delete"
     last_watched_threshold: 30  # Time threshold in days. Media not watched in this period will be subject to actions
     watch_status: watched # Watched status of the media
@@ -183,6 +184,10 @@ libraries:
   - name: "TV Shows"
     # id: "tv-shows-standard"  # Set a unique id when multiple leaving_soon rules share this Plex library and would otherwise collide (same instance/series_type)
     action_mode: delete
+    # move:  # Required when action_mode is "move". root_folder must already exist in Sonarr, be mounted for Plex, and be added to this Plex library
+    #   root_folder: "/data/archive/tv"
+    #   last_watched_threshold: 365  # Optional second stage: delete items already in the archive after this many days
+    # To give the archive different exclude/include, leaving_soon, max_actions_per_run or disk_size_threshold rules, add a second library with action_mode: delete and root_folder: "/data/archive/tv"
     last_watched_threshold: 365
     added_at_threshold: 180
     apply_last_watch_threshold_to_collections: false

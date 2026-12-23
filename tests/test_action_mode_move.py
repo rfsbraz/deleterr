@@ -1,10 +1,13 @@
 """action_mode 'move' sends media to an archive root folder through Radarr and Sonarr (#350)."""
 
+from datetime import datetime, timedelta
+from io import StringIO
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from app.config import Config
+from app.config import Config, load_yaml
+from app.validate import check_rules, check_schema
 from app.media_cleaner import (
     MediaCleaner,
     PartialDeletionError,
@@ -1811,3 +1814,320 @@ class TestConfigAndReport:
         slept.assert_not_called()
         radarr.get_movie_by_id.assert_not_called()
         radarr.get_commands.assert_called_once()
+
+
+SHOW_EPISODES = [
+    {"id": 1, "episodeFileId": 11},
+    {"id": 2, "episodeFileId": 11},
+    {"id": 3, "episodeFileId": 0},
+]
+
+TWO_STAGE_TV_YAML = """
+plex:
+  url: "http://localhost:32400"
+  token: "TOKEN"
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "KEY"
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"
+      last_watched_threshold: 365
+"""
+
+TWO_LIBRARY_TV_YAML = """
+plex:
+  url: "http://localhost:32400"
+  token: "TOKEN"
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "KEY"
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: delete
+    root_folder: "/data/archive/tv"
+    last_watched_threshold: 365
+"""
+
+TWO_LIBRARY_MOVIES_YAML = """
+plex:
+  url: "http://localhost:32400"
+  token: "TOKEN"
+radarr:
+  - name: "Radarr"
+    url: "http://localhost:7878"
+    api_key: "KEY"
+libraries:
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: move
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/movies"
+  - name: "Movies"
+    radarr: "Radarr"
+    action_mode: delete
+    root_folder: "/data/archive/movies"
+    last_watched_threshold: 365
+"""
+
+DELETE_TV_YAML = """
+plex:
+  url: "http://localhost:32400"
+  token: "TOKEN"
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "KEY"
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: delete
+    last_watched_threshold: 180
+"""
+
+
+def _days_ago(days):
+    return datetime.now() - timedelta(days=days)
+
+
+def _show(**extra):
+    return {
+        **SHOW,
+        "seriesType": "standard",
+        "alternateTitles": [],
+        **extra,
+    }
+
+
+def _movie(**extra):
+    return {
+        **MOVIE,
+        "alternateTitles": [],
+        **extra,
+    }
+
+
+def _plex_item(media, kind):
+    item = MagicMock()
+    item.title = media["title"]
+    item.year = media["year"]
+    item.guid = f"plex://{kind}/{media['id']}"
+    item.guids = []
+    item.ratingKey = media["id"]
+    item.locations = [media.get("path")]
+    return item
+
+
+def _activity_for(items, watched_days):
+    activity = {}
+    for media, days in zip(items, watched_days):
+        kind = "show" if "tvdbId" in media else "movie"
+        plex_item = _plex_item(media, kind)
+        activity[plex_item.guid] = {
+            "title": media["title"],
+            "year": media["year"],
+            "last_watched": _days_ago(days),
+        }
+    return activity
+
+
+def _stub_library_run(cleaner, activity):
+    plex_library = MagicMock()
+    plex_library.all.return_value = []
+    plex_library.totalSize = max(len(activity), 1)
+    plex_library.key = 1
+    cleaner.get_plex_library.return_value = plex_library
+    cleaner.get_trakt_items = MagicMock(return_value={})
+    cleaner.get_mdblist_items = MagicMock(return_value={})
+    cleaner.get_imdb_items = MagicMock(return_value={})
+    cleaner.get_plex_watchlist_items = MagicMock(return_value={})
+    cleaner.get_show_activity = MagicMock(return_value=activity)
+    cleaner.get_movie_activity = MagicMock(return_value=activity)
+    cleaner.guard_empty_watch_activity = MagicMock()
+    return plex_library
+
+
+def _match_plex_items(media_items, kind):
+    items = {media["id"]: _plex_item(media, kind) for media in media_items}
+
+    def find(_pair, _index, media):
+        return items[media["id"]]
+
+    return find
+
+
+class TestTwoStageCleanup:
+    def test_sonarr_single_library_moves_then_deletes_from_the_archive(self, cleaner):
+        live = _show()
+        library = _show_library(
+            last_watched_threshold=90,
+            move={"root_folder": "/data/archive/tv", "last_watched_threshold": 365},
+        )
+        activity = _activity_for([live], [100])
+        plex_library = _stub_library_run(cleaner, activity)
+        sonarr = MagicMock()
+        sonarr.get_series.return_value = [live]
+        sonarr.get_series_by_id.return_value = {**live, "path": "/data/archive/tv/Show A"}
+
+        with patch.object(cleaner, "_find_plex_item", side_effect=_match_plex_items([live], "show")):
+            space, acted, _preview = cleaner.process_library(library, sonarr, [live])
+
+        assert space == 5000
+        assert [item["title"] for item in acted] == ["Show A"]
+        assert [item["title"] for item in cleaner.last_moved] == ["Show A"]
+        assert cleaner.last_archive_deleted == []
+        sonarr.move_series.assert_called_once_with(201, "/data/archive/tv")
+        sonarr.del_series.assert_not_called()
+        plex_library.update.assert_called_once()
+
+        archived_old = _show(path="/data/archive/tv/Show A")
+        archived_fresh = _show(
+            id=202, title="Show B", tvdbId=81190, path="/data/archive/tv/Show B",
+        )
+        catalog = [archived_old, archived_fresh]
+        activity = _activity_for(catalog, [400, 100])
+        plex_library = _stub_library_run(cleaner, activity)
+        sonarr = MagicMock()
+        sonarr.get_series.return_value = catalog
+        sonarr.get_episode.return_value = [dict(episode) for episode in SHOW_EPISODES]
+        cleaner.files_moved.clear()
+
+        with patch.object(cleaner, "_find_plex_item", side_effect=_match_plex_items(catalog, "show")):
+            space, acted, _preview = cleaner.process_library(library, sonarr, catalog)
+
+        assert [item["title"] for item in cleaner.last_moved] == []
+        assert [item["title"] for item in cleaner.last_archive_deleted] == ["Show A"]
+        assert [item["title"] for item in acted] == ["Show A"]
+        sonarr.move_series.assert_not_called()
+        sonarr.del_series.assert_called_once_with(201, delete_files=True, add_exclusion=False)
+        plex_library.update.assert_not_called()
+
+    def test_sonarr_two_library_root_folder_never_deletes_live_shows(self, cleaner):
+        live = _show()
+        archived_ready = _show(
+            id=202, title="Show B", tvdbId=81190, path="/data/archive/tv/Show B",
+        )
+        archived_recent = _show(
+            id=203, title="Show C", tvdbId=81191, path="/data/archive/tv/Show C",
+        )
+        catalog = [live, archived_ready, archived_recent]
+        move_library = _show_library(last_watched_threshold=90)
+        delete_library = {
+            "name": "TV Shows",
+            "sonarr": "Sonarr",
+            "action_mode": "delete",
+            "root_folder": "/data/archive/tv",
+            "last_watched_threshold": 365,
+        }
+        activity = _activity_for(catalog, [100, 400, 100])
+        plex_library = _stub_library_run(cleaner, activity)
+        sonarr = MagicMock()
+        sonarr.get_series.return_value = catalog
+        sonarr.get_series_by_id.return_value = {**live, "path": "/data/archive/tv/Show A"}
+        sonarr.get_episode.return_value = [dict(episode) for episode in SHOW_EPISODES]
+
+        with patch.object(cleaner, "_find_plex_item", side_effect=_match_plex_items(catalog, "show")):
+            _space, moved, _preview = cleaner.process_library(move_library, sonarr, catalog)
+            cleaner.files_moved.clear()
+            _space, deleted, _preview = cleaner.process_library(delete_library, sonarr, catalog)
+
+        assert [item["title"] for item in moved] == ["Show A"]
+        sonarr.move_series.assert_called_once_with(201, "/data/archive/tv")
+        plex_library.update.assert_called()
+        assert [item["title"] for item in deleted] == ["Show B"]
+        sonarr.del_series.assert_called_once_with(202, delete_files=True, add_exclusion=False)
+        deleted_ids = [call.args[0] for call in sonarr.del_series.call_args_list]
+        assert 201 not in deleted_ids
+        assert 203 not in deleted_ids
+
+    def test_radarr_two_library_root_folder_never_deletes_live_movies(self, cleaner):
+        live = _movie()
+        archived_ready = _movie(
+            id=102, title="Movie B", tmdbId=551, path="/data/archive/movies/Movie B",
+            movieFile={"path": "/data/archive/movies/Movie B/Movie B.mkv"},
+        )
+        archived_recent = _movie(
+            id=103, title="Movie C", tmdbId=552, path="/data/archive/movies/Movie C",
+            movieFile={"path": "/data/archive/movies/Movie C/Movie C.mkv"},
+        )
+        catalog = [live, archived_ready, archived_recent]
+        move_library = _movie_library(last_watched_threshold=90)
+        delete_library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "action_mode": "delete",
+            "root_folder": "/data/archive/movies",
+            "last_watched_threshold": 365,
+        }
+        activity = _activity_for(catalog, [100, 400, 100])
+        plex_library = _stub_library_run(cleaner, activity)
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movies.return_value = catalog
+        radarr.get_movie_by_id.return_value = {
+            **live,
+            "path": "/data/archive/movies/Movie A",
+            "movieFile": {"path": "/data/archive/movies/Movie A/Movie A.mkv"},
+        }
+
+        with patch.object(cleaner, "_find_plex_item", side_effect=_match_plex_items(catalog, "movie")):
+            _space, moved, _preview = cleaner.process_library_movies(move_library, radarr)
+            cleaner.files_moved.clear()
+            radarr.get_movies.return_value = [
+                {
+                    **live,
+                    "path": "/data/archive/movies/Movie A",
+                    "movieFile": {"path": "/data/archive/movies/Movie A/Movie A.mkv"},
+                },
+                archived_ready,
+                archived_recent,
+            ]
+            _space, deleted, _preview = cleaner.process_library_movies(delete_library, radarr)
+
+        assert [item["title"] for item in moved] == ["Movie A"]
+        radarr.move_movie.assert_called_once_with(101, "/data/archive/movies")
+        plex_library.update.assert_called()
+        assert [item["title"] for item in deleted] == ["Movie B"]
+        radarr.del_movie.assert_called_once_with(102, delete_files=True, add_exclusion=False)
+        deleted_ids = [call.args[0] for call in radarr.del_movie.call_args_list]
+        assert 101 not in deleted_ids
+        assert 103 not in deleted_ids
+
+    def test_two_stage_tv_shows_yaml_parses_and_delete_configs_still_delete(self, cleaner):
+        two_stage = load_yaml(StringIO(TWO_STAGE_TV_YAML)).settings
+        two_library = load_yaml(StringIO(TWO_LIBRARY_TV_YAML)).settings
+        movies = load_yaml(StringIO(TWO_LIBRARY_MOVIES_YAML)).settings
+        delete_settings = load_yaml(StringIO(DELETE_TV_YAML)).settings
+
+        for settings in (two_stage, two_library, movies, delete_settings):
+            assert check_schema(settings) == []
+            assert check_rules(settings) == []
+
+        library = two_stage["libraries"][0]
+        assert library["action_mode"] == "move"
+        assert library["move"]["root_folder"] == "/data/archive/tv"
+        assert library["move"]["last_watched_threshold"] == 365
+        archive = archive_delete_library(library)
+        assert archive["action_mode"] == "delete"
+        assert archive["root_folder"] == "/data/archive/tv"
+        assert archive["last_watched_threshold"] == 365
+
+        sonarr = MagicMock()
+        sonarr.get_episode.return_value = [dict(episode) for episode in SHOW_EPISODES]
+        cleaner.process_show(delete_settings["libraries"][0], sonarr, dict(SHOW), 1, 10)
+        sonarr.del_series.assert_called_once_with(201, delete_files=True, add_exclusion=False)
+        sonarr.move_series.assert_not_called()
+

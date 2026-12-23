@@ -1,0 +1,24 @@
+# Two-stage TV cleanup: move unwatched shows to the archive, then delete from the archive
+plex:
+  url: "http://localhost:32400"
+  token: "YOUR_PLEX_TOKEN"
+
+sonarr:
+  - name: "Sonarr"
+    url: "http://localhost:8989"
+    api_key: "YOUR_SONARR_API_KEY"
+
+tautulli:
+  url: "http://localhost:8181"
+  api_key: "YOUR_TAUTULLI_API_KEY"
+
+dry_run: true
+
+libraries:
+  - name: "TV Shows"
+    sonarr: "Sonarr"
+    action_mode: "move"
+    last_watched_threshold: 90
+    move:
+      root_folder: "/data/archive/tv"
+      last_watched_threshold: 365
