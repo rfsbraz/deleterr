@@ -7,40 +7,146 @@ every planned item. Nothing outside the plan is deleted or moved.
 """
 
 import json
+import os
+import stat
 from pathlib import Path
 
 from app.report import PLAN_VERSION
 
 _ID_FIELDS = (("tmdb_id", "tmdbId"), ("tvdb_id", "tvdbId"), ("imdb_id", "imdbId"))
+# A dry-run report is a list of titles, not a media file. Cap the read so a
+# replaced or hostile path cannot pull an unbounded file into memory.
+MAX_PLAN_BYTES = 8 * 1024 * 1024
 
 
 class PlanError(Exception):
     """The plan cannot be applied. The caller must delete nothing."""
 
 
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _plan_version_ok(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value == PLAN_VERSION
+
+
+class LoadedPlan:
+    """A plan document plus the inode that was read, so consume cannot unlink a replacement."""
+
+    def __init__(self, path, document, dir_fd, name, dev, ino):
+        self.path = path
+        self.document = document
+        self._dir_fd = dir_fd
+        self._name = name
+        self._dev = dev
+        self._ino = ino
+
+    def close(self):
+        if self._dir_fd is not None:
+            os.close(self._dir_fd)
+            self._dir_fd = None
+
+    def consume(self):
+        """Unlink the plan only when the directory entry is still the file that was read."""
+        if self._dir_fd is None:
+            raise PlanError(f"--apply {self.path} is no longer open")
+        try:
+            named = os.stat(self._name, dir_fd=self._dir_fd, follow_symlinks=False)
+        except FileNotFoundError as err:
+            raise PlanError(
+                f"--apply {self.path} was removed before it could be deleted"
+            ) from err
+        except OSError as err:
+            raise PlanError(
+                f"--apply {self.path} cannot be checked before deletion: {err.strerror}"
+            ) from err
+        if (
+            not stat.S_ISREG(named.st_mode)
+            or named.st_dev != self._dev
+            or named.st_ino != self._ino
+        ):
+            raise PlanError(
+                f"--apply {self.path} was replaced after it was read; the replacement was left in place"
+            )
+        os.unlink(self._name, dir_fd=self._dir_fd)
+
+
 def load_plan(path):
-    """Read a plan file. Raises PlanError when it is missing, unreadable or not JSON."""
+    """Read a plan file without following a symlink. Raises PlanError on any unsafe or invalid file."""
     target = Path(path)
+    parent = target.parent if str(target.parent) else Path(".")
+    name = target.name
+    if not name or name in (".", ".."):
+        raise PlanError(f"--apply {path} is not a plan file")
+
+    dir_fd = None
+    fd = None
     try:
-        text = target.read_text(encoding="utf-8")
-    except FileNotFoundError as err:
-        raise PlanError(f"--apply {path} does not exist") from err
-    except OSError as err:
-        raise PlanError(f"--apply {path} cannot be read: {err.strerror}") from err
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as err:
-        raise PlanError(f"--apply {path} is not valid JSON") from err
-    if not isinstance(data, dict):
-        raise PlanError(f"--apply {path} is not a plan object")
-    version = data.get("plan_version")
-    if version != PLAN_VERSION:
-        raise PlanError(
-            f"--apply {path} has unsupported or missing plan_version {version!r}, expected {PLAN_VERSION}"
-        )
-    if not isinstance(data.get("libraries"), list):
-        raise PlanError(f"--apply {path} is missing a libraries list")
-    return data
+        try:
+            resolved_parent = parent.resolve()
+            dir_fd = os.open(resolved_parent, os.O_DIRECTORY | os.O_CLOEXEC)
+        except FileNotFoundError as err:
+            raise PlanError(f"--apply {path} does not exist") from err
+        except OSError as err:
+            raise PlanError(f"--apply {path} cannot be read: {err.strerror}") from err
+
+        flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(name, flags, dir_fd=dir_fd)
+        except FileNotFoundError as err:
+            raise PlanError(f"--apply {path} does not exist") from err
+        except OSError as err:
+            raise PlanError(f"--apply {path} cannot be read: {err.strerror}") from err
+
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PlanError(f"--apply {path} is not a regular file")
+        if info.st_size > MAX_PLAN_BYTES:
+            raise PlanError(f"--apply {path} is larger than {MAX_PLAN_BYTES} bytes")
+
+        chunks = []
+        remaining = MAX_PLAN_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        if len(raw) > MAX_PLAN_BYTES:
+            raise PlanError(f"--apply {path} is larger than {MAX_PLAN_BYTES} bytes")
+
+        named = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if named.st_dev != info.st_dev or named.st_ino != info.st_ino or not stat.S_ISREG(named.st_mode):
+            raise PlanError(f"--apply {path} changed while it was being read")
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise PlanError(f"--apply {path} is not valid JSON") from err
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as err:
+            raise PlanError(f"--apply {path} is not valid JSON") from err
+        if not isinstance(data, dict):
+            raise PlanError(f"--apply {path} is not a plan object")
+        version = data.get("plan_version")
+        if not _plan_version_ok(version):
+            raise PlanError(
+                f"--apply {path} has unsupported or missing plan_version {version!r}, expected {PLAN_VERSION}"
+            )
+        if not isinstance(data.get("libraries"), list):
+            raise PlanError(f"--apply {path} is missing a libraries list")
+
+        loaded = LoadedPlan(str(path), data, dir_fd, name, info.st_dev, info.st_ino)
+        dir_fd = None
+        return loaded
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if dir_fd is not None:
+            os.close(dir_fd)
 
 
 def _library_type(library):
@@ -63,8 +169,7 @@ def _plan_items(entry, key):
     for item in items:
         if not isinstance(item, dict):
             raise PlanError(f"plan library '{entry.get('name')}' has a malformed {key} entry")
-        arr_id = item.get("arr_id")
-        if isinstance(arr_id, bool) or not isinstance(arr_id, int) or arr_id <= 0:
+        if not _positive_int(item.get("arr_id")):
             raise PlanError(
                 f"plan library '{entry.get('name')}' has a {key} entry with an invalid arr_id"
             )
@@ -133,13 +238,15 @@ def match_plan(plan, settings):
 
 
 def ids_match(planned, media):
-    """True when arr_id matches and any shared external id agrees."""
-    if planned.get("arr_id") != media.get("id"):
+    """True when arr_id matches and every planned external id is present and equal."""
+    if not _positive_int(planned.get("arr_id")) or planned.get("arr_id") != media.get("id"):
         return False
     for plan_key, media_key in _ID_FIELDS:
         planned_id = planned.get(plan_key)
+        if planned_id is None:
+            continue
         media_id = media.get(media_key)
-        if planned_id is not None and media_id is not None and str(planned_id) != str(media_id):
+        if media_id is None or str(planned_id) != str(media_id):
             return False
     return True
 
@@ -159,6 +266,7 @@ class ApplyPlan:
         self.applied = []
         self.skipped = []
         self.failures = []
+        self.source = None
 
     def _rows_for(self, library):
         name = library.get("name", "Unknown")
@@ -168,15 +276,14 @@ class ApplyPlan:
             return rows[0]
         matched = []
         for entry, config_library, would_delete, would_move in rows:
-            row_id = entry.get("id") or config_library.get("id")
-            if row_id:
-                if wanted_id == row_id:
+            if entry.get("id"):
+                if wanted_id == entry.get("id"):
                     matched.append((entry, config_library, would_delete, would_move))
-            elif wanted_id is None:
+            elif wanted_id is None or wanted_id == config_library.get("id"):
                 matched.append((entry, config_library, would_delete, would_move))
         if len(matched) == 1:
             return matched[0]
-        if len(rows) == 1 and not (rows[0][0].get("id") or rows[0][1].get("id")) and wanted_id is None:
+        if len(rows) == 1 and not rows[0][0].get("id") and wanted_id is None:
             return rows[0]
         return None
 
@@ -230,6 +337,8 @@ class ApplyPlan:
             "reason": reason,
         })
 
-    def consume(self, path):
-        """Remove the plan file after a successful real apply. A symlink is unlinked, not followed."""
-        Path(path).unlink()
+    def consume(self, path=None):
+        """Remove the plan file that was read. A replacement is left in place."""
+        if self.source is None:
+            raise PlanError("plan file identity was not retained")
+        self.source.consume()

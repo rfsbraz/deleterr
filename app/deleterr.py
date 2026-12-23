@@ -1368,6 +1368,9 @@ class Deleterr:
                                 library, media_instance, media_item
                             )
                         if not moved_ok:
+                            self._note_plan_action_failure(
+                                library, media_item, "the delete or move did not finish"
+                            )
                             if group:
                                 failed_groups.add(group)
                             retry_items.append(media_item)
@@ -1392,6 +1395,9 @@ class Deleterr:
                             # Skipped (for example an episode file is in use).
                             # Stay on death row and retry next run, same as a
                             # raised error. A grouped title holds the rest back.
+                            self._note_plan_action_failure(
+                                library, media_item, "the delete or move did not finish"
+                            )
                             if group:
                                 failed_groups.add(group)
                             retry_items.append(media_item)
@@ -1406,6 +1412,9 @@ class Deleterr:
                     )
                     if group:
                         failed_groups.add(group)
+                    self._note_plan_action_failure(
+                        library, media_item, "the delete or move did not finish"
+                    )
                     retry_items.append(media_item)
                     continue
 
@@ -1805,6 +1814,12 @@ class Deleterr:
                 f"Archive Leaving Soon for library '{library_name}' could not be read, "
                 "so the plan was not applied"
             )
+
+    def _note_plan_action_failure(self, library, media_item, reason):
+        """Record a planned delete or move that did not finish, so apply keeps the plan."""
+        if self.plan is None or not hasattr(self.plan, "note_failure"):
+            return
+        self.plan.note_failure(library, media_item, reason)
 
     def _fail_apply_if_death_row_unread(self, library_name, preview, deleted):
         """Apply must not treat an unreadable Leaving Soon list as a finished plan."""
@@ -2881,45 +2896,62 @@ def main():
     if args.apply is not None:
         from app.plan import PlanError, load_plan, match_plan
 
+        loaded = None
         try:
-            plan_document = load_plan(args.apply)
-        except PlanError as err:
-            logger.error(str(err))
-            sys.exit(1)
-
-        config = load_config(args.config)
-        # --apply executes the reviewed plan. --dry-run --apply previews it.
-        # One shot: a bad config or an unreachable service exits instead of waiting.
-        config.settings["dry_run"] = bool(args.dry_run)
-        config.log_and_exit = _fail_fast
-        config.VALIDATION_MAX_WAIT_SECONDS = 0
-        config.validate()
-        try:
-            plan = match_plan(plan_document, config.settings)
-        except PlanError as err:
-            logger.error(str(err))
-            sys.exit(1)
-
-        if not acquire_instance_lock():
-            logger.warning("Another deleterr instance is already running!")
-            logger.warning("Exiting to prevent duplicate runs.")
-            sys.exit(1)
-
-        logger.info("Applying plan %s", args.apply)
-        run = Deleterr(config, plan=plan)
-        if run.has_fatal_errors():
-            _fail_fast(
-                "All libraries failed due to configuration errors. "
-                "Please check your settings.yaml and fix the errors above."
-            )
-        unfinished = bool(run.library_failures or plan.failures)
-        if not args.dry_run and not unfinished:
             try:
-                plan.consume(args.apply)
-                logger.info("Deleted plan file %s", args.apply)
-            except OSError as err:
-                logger.warning("Could not delete plan file %s: %s", args.apply, err)
-        sys.exit(1 if unfinished else 0)
+                loaded = load_plan(args.apply)
+            except PlanError as err:
+                logger.error(str(err))
+                sys.exit(1)
+
+            from app.validate import static_issues
+
+            if problems := static_issues(args.config):
+                for problem in problems:
+                    logger.error(f"{problem.path}: {problem.message}")
+                sys.exit(1)
+
+            config = load_config(args.config)
+            # --apply executes the reviewed plan. --dry-run --apply previews it.
+            # One shot: a bad config or an unreachable service exits instead of waiting.
+            config.settings["dry_run"] = bool(args.dry_run)
+            config.log_and_exit = _fail_fast
+            config.VALIDATION_MAX_WAIT_SECONDS = 0
+            config.validate()
+            try:
+                plan = match_plan(loaded.document, config.settings)
+            except PlanError as err:
+                logger.error(str(err))
+                sys.exit(1)
+            plan.source = loaded
+
+            if not acquire_instance_lock():
+                logger.warning("Another deleterr instance is already running!")
+                logger.warning("Exiting to prevent duplicate runs.")
+                sys.exit(1)
+
+            logger.info("Applying plan %s", args.apply)
+            run = Deleterr(config, plan=plan)
+            if run.has_fatal_errors():
+                _fail_fast(
+                    "All libraries failed due to configuration errors. "
+                    "Please check your settings.yaml and fix the errors above."
+                )
+            unfinished = bool(run.library_failures or plan.failures)
+            if not args.dry_run and not unfinished:
+                try:
+                    loaded.consume()
+                    logger.info("Deleted plan file %s", args.apply)
+                except PlanError as err:
+                    logger.error(str(err))
+                    sys.exit(1)
+                except OSError as err:
+                    logger.error("Could not delete plan file %s: %s", args.apply, err)
+                    sys.exit(1)
+            sys.exit(1 if unfinished else 0)
+        finally:
+            if loaded is not None:
+                loaded.close()
 
     # An unset shell variable must not turn into "no restriction".
     if args.free_up_path is not None and not args.free_up_path.strip():

@@ -1,6 +1,7 @@
 """deleterr --apply executes a dry-run plan (#349). Services are faked, titles are made up."""
 
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,7 @@ import pytest
 from app import deleterr
 from app.deleterr import Deleterr
 from app.media_cleaner import MediaCleaner
-from app.plan import PlanError, load_plan, match_plan
+from app.plan import MAX_PLAN_BYTES, PlanError, ids_match, load_plan, match_plan
 from app.report import DryRunReport
 
 NOW = datetime.now()
@@ -234,6 +235,12 @@ class TestPlanFile:
         with pytest.raises(PlanError, match="plan_version"):
             load_plan(path)
 
+    def test_boolean_plan_version_is_rejected(self, tmp_path):
+        path = write_plan(tmp_path / "plan.json", {"plan_version": True, "libraries": []})
+
+        with pytest.raises(PlanError, match="plan_version"):
+            load_plan(path)
+
     def test_wrong_plan_version_is_rejected(self, tmp_path):
         path = write_plan(tmp_path / "plan.json", {"plan_version": 99, "libraries": []})
 
@@ -295,17 +302,83 @@ class TestMatchPlan:
         path = write_plan(tmp_path / "plan.json", document)
 
         with pytest.raises(PlanError, match="arr_id"):
-            match_plan(load_plan(path), {"libraries": [movie_library()]})
+            match_plan(load_plan(path).document, {"libraries": [movie_library()]})
+
+    @pytest.mark.parametrize("arr_id", [True, 0, -1])
+    def test_non_positive_arr_id_is_rejected(self, tmp_path, arr_id):
+        document = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "delete",
+                "would_delete": [{"title": "Old Western", "arr_id": arr_id}],
+                "would_move": [],
+            }],
+        }
+        path = write_plan(tmp_path / "plan.json", document)
+
+        with pytest.raises(PlanError, match="arr_id"):
+            match_plan(load_plan(path).document, {"libraries": [movie_library()]})
 
     def test_plan_for_one_library_id_does_not_authorize_a_sibling(self):
-        primary = movie_library(id="primary")
-        secondary = movie_library(id="secondary", radarr="Radarr Other")
-        document = plan_from_movie_run(primary)
-        document["libraries"][0]["id"] = "primary"
-        matched = match_plan(document, {"libraries": [primary, secondary]})
+        movies_4k = movie_library(name="Movies", id="movies-4k")
+        movies_hd = movie_library(name="Movies", id="movies-hd", radarr="Radarr HD")
+        document = plan_from_movie_run(movies_4k)
+        document["libraries"][0]["id"] = "movies-4k"
+        document["libraries"][0]["name"] = "Movies"
+        matched = match_plan(document, {"libraries": [movies_4k, movies_hd]})
+        movie = {"id": 1, "tmdbId": 1, "imdbId": "tt0000001"}
 
-        assert matched.has_library(primary)
-        assert not matched.has_library(secondary)
+        assert matched.has_library(movies_4k)
+        assert matched.allows(movies_4k, movie, "delete")
+        assert not matched.has_library(movies_hd)
+        assert not matched.allows(movies_hd, movie, "delete")
+
+    def test_both_duplicate_library_ids_match_only_their_own_row(self):
+        movies_4k = movie_library(name="Movies", id="movies-4k")
+        movies_hd = movie_library(name="Movies", id="movies-hd", radarr="Radarr HD")
+        document = {
+            "plan_version": 1,
+            "libraries": [
+                {
+                    "name": "Movies",
+                    "id": "movies-4k",
+                    "type": "movie",
+                    "instance": "Radarr Test",
+                    "action_mode": "delete",
+                    "would_delete": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+                    "would_move": [],
+                },
+                {
+                    "name": "Movies",
+                    "id": "movies-hd",
+                    "type": "movie",
+                    "instance": "Radarr HD",
+                    "action_mode": "delete",
+                    "would_delete": [{"title": "Dusty Comedy", "arr_id": 2, "tmdb_id": 2}],
+                    "would_move": [],
+                },
+            ],
+        }
+        matched = match_plan(document, {"libraries": [movies_4k, movies_hd]})
+
+        assert matched.has_library(movies_4k)
+        assert matched.has_library(movies_hd)
+        assert [item["arr_id"] for item in matched.planned_items(movies_4k, "delete")] == [1]
+        assert [item["arr_id"] for item in matched.planned_items(movies_hd, "delete")] == [2]
+        assert matched.allows(movies_4k, {"id": 1, "tmdbId": 1}, "delete")
+        assert not matched.allows(movies_4k, {"id": 2, "tmdbId": 2}, "delete")
+        assert matched.allows(movies_hd, {"id": 2, "tmdbId": 2}, "delete")
+        assert not matched.allows(movies_hd, {"id": 1, "tmdbId": 1}, "delete")
+
+    def test_missing_live_external_id_does_not_match(self):
+        planned = {"arr_id": 1, "tmdb_id": 1}
+
+        assert ids_match(planned, {"id": 1, "tmdbId": 1})
+        assert not ids_match(planned, {"id": 1})
+        assert not ids_match({"arr_id": True}, {"id": 1})
 
 
 class TestApplyMovies:
@@ -535,6 +608,14 @@ class TestApplyCommand:
             created["dry_run"] = cfg.settings.get("dry_run")
             return MagicMock(has_fatal_errors=MagicMock(return_value=False), library_failures=[])
 
+        config_path = tmp_path / "settings.yaml"
+        config_path.write_text(
+            "plex:\n  url: http://plex.invalid\n  token: t\n"
+            "radarr:\n  - name: Radarr Test\n    url: http://radarr.invalid\n    api_key: k\n"
+            "libraries:\n  - name: Films\n    radarr: Radarr Test\n    action_mode: delete\n"
+            "    last_watched_threshold: 180\n    added_at_threshold: 30\n",
+            encoding="utf-8",
+        )
         monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
         monkeypatch.setattr(deleterr, "Deleterr", MagicMock(side_effect=fake_deleterr))
         monkeypatch.setattr(deleterr, "acquire_instance_lock", MagicMock(return_value=True))
@@ -542,7 +623,7 @@ class TestApplyCommand:
         monkeypatch.setattr(deleterr.logger, "error", MagicMock())
 
         def invoke(*argv):
-            monkeypatch.setattr(sys, "argv", ["deleterr", *argv])
+            monkeypatch.setattr(sys, "argv", ["deleterr", "--config", str(config_path), *argv])
             try:
                 deleterr.main()
                 return 0
@@ -550,6 +631,7 @@ class TestApplyCommand:
                 return exit_info.code
 
         invoke.created, invoke.config, invoke.tmp = created, config, tmp_path
+        invoke.config_path = config_path
         return invoke
 
     def _valid_plan(self):
@@ -593,6 +675,26 @@ class TestApplyCommand:
         assert "--apply" in capsys.readouterr().err
         assert path.read_text(encoding="utf-8") == original
         deleterr.Deleterr.assert_not_called()
+
+    @pytest.mark.parametrize("flag", ["--validate", "--inventory"])
+    def test_apply_with_read_only_commands_is_rejected(self, cli, flag, capsys):
+        path = write_plan(cli.tmp / "plan.json", self._valid_plan())
+        original = path.read_text(encoding="utf-8")
+
+        assert cli(flag, "--apply", str(path)) == 2
+
+        assert "--apply" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == original
+        deleterr.Deleterr.assert_not_called()
+
+    def test_static_config_problems_fail_apply_without_running(self, cli):
+        path = write_plan(cli.tmp / "plan.json", self._valid_plan())
+        cli.config_path.write_text("libraries: [\n", encoding="utf-8")
+
+        assert cli("--apply", str(path)) == 1
+
+        deleterr.Deleterr.assert_not_called()
+        assert path.exists()
 
     def test_unfinished_apply_keeps_the_plan_file(self, cli):
         path = write_plan(cli.tmp / "plan.json", self._valid_plan())
@@ -652,3 +754,371 @@ class TestApplyCommand:
         assert cli("--apply", str(path)) == 0
 
         assert not path.exists()
+
+
+class TestPlanFileSafety:
+    def _plan(self, tmp_path):
+        return write_plan(tmp_path / "plan.json", {
+            "plan_version": 1,
+            "libraries": [],
+        })
+
+    def test_symlink_plan_is_rejected(self, tmp_path):
+        real = self._plan(tmp_path)
+        link = tmp_path / "plan-link.json"
+        link.symlink_to(real)
+
+        with pytest.raises(PlanError, match="cannot be read"):
+            load_plan(link)
+
+        assert real.exists()
+
+    def test_fifo_plan_is_rejected(self, tmp_path):
+        fifo = tmp_path / "plan.json"
+        os.mkfifo(fifo)
+
+        with pytest.raises(PlanError, match="regular file"):
+            load_plan(fifo)
+
+    def test_oversized_plan_is_rejected(self, tmp_path):
+        path = tmp_path / "plan.json"
+        path.write_bytes(b"{" + b" " * (MAX_PLAN_BYTES + 1))
+
+        with pytest.raises(PlanError, match="larger"):
+            load_plan(path)
+
+    def test_replaced_plan_is_not_unlinked(self, tmp_path):
+        path = self._plan(tmp_path)
+        loaded = load_plan(path)
+        replacement = tmp_path / "replacement.json"
+        replacement.write_text('{"plan_version": 1, "libraries": [], "replaced": true}', encoding="utf-8")
+        os.replace(replacement, path)
+
+        with pytest.raises(PlanError, match="replaced"):
+            loaded.consume()
+
+        loaded.close()
+        assert path.read_text(encoding="utf-8").endswith('"replaced": true}')
+
+
+class TestApplyFailurePaths:
+    def _run_main(self, monkeypatch, tmp_path, config, cleaner, service, kind):
+        config_path = tmp_path / "settings.yaml"
+        if kind == "movie":
+            config_path.write_text(
+                "plex:\n  url: http://plex.invalid\n  token: t\n"
+                "radarr:\n  - name: Radarr Test\n    url: http://radarr.invalid\n    api_key: k\n"
+                "libraries:\n  - name: Films\n    radarr: Radarr Test\n    action_mode: delete\n"
+                "    last_watched_threshold: 180\n    added_at_threshold: 30\n",
+                encoding="utf-8",
+            )
+            radarr_patch = patch("app.deleterr.DRadarr", return_value=service)
+            sonarr_patch = patch("app.deleterr.DSonarr")
+        else:
+            config_path.write_text(
+                "plex:\n  url: http://plex.invalid\n  token: t\n"
+                "sonarr:\n  - name: Sonarr Test\n    url: http://sonarr.invalid\n    api_key: k\n"
+                "libraries:\n  - name: Series\n    sonarr: Sonarr Test\n    action_mode: delete\n"
+                "    last_watched_threshold: 180\n    added_at_threshold: 30\n",
+                encoding="utf-8",
+            )
+            radarr_patch = patch("app.deleterr.DRadarr")
+            sonarr_patch = patch("app.deleterr.DSonarr", return_value=service)
+
+        plan_path = tmp_path / "plan.json"
+        monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+        monkeypatch.setattr(deleterr, "acquire_instance_lock", MagicMock(return_value=True))
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr(sys, "argv", ["deleterr", "--config", str(config_path), "--apply", str(plan_path)])
+        created = {}
+        real_deleterr = deleterr.Deleterr
+
+        def capture(cfg, report=None, plan=None):
+            instance = real_deleterr(cfg, report=report, plan=plan)
+            created["plan"] = instance.plan
+            return instance
+
+        monkeypatch.setattr(deleterr, "Deleterr", capture)
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer"), patch("app.deleterr.StateManager"), \
+                patch("app.deleterr.NotificationManager"), radarr_patch, sonarr_patch:
+            try:
+                deleterr.main()
+                code = 0
+            except SystemExit as exit_info:
+                code = exit_info.code
+        return code, plan_path, created.get("plan")
+
+    def test_leaving_soon_delete_exception_keeps_the_plan(self, monkeypatch, tmp_path):
+        library = movie_library(leaving_soon={"collection": {"name": "Leaving Soon"}})
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "delete",
+                "would_delete": [{
+                    "title": "Old Western", "year": 2001, "arr_id": 1,
+                    "tmdb_id": 1, "imdb_id": "tt0000001",
+                }],
+                "would_move": [],
+            }],
+        }
+        write_plan(tmp_path / "plan.json", plan)
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        radarr.del_movie.side_effect = RuntimeError("radarr refused the delete")
+        on_row = plex_item(1, "Old Western", "movie")
+        plex_library = cleaner.get_plex_library.return_value
+        media_server = MagicMock()
+        collection = MagicMock()
+        collection.items.return_value = [on_row]
+        media_server.get_library.return_value = plex_library
+        media_server.get_collection.return_value = collection
+        media_server.find_item.side_effect = lambda *args, **kwargs: (
+            on_row if kwargs.get("tmdb_id") == 1 else None
+        )
+        media_server.get_guids.return_value = {"tmdb_id": 1, "imdb_id": "tt0000001", "tvdb_id": None}
+
+        config_path = tmp_path / "settings.yaml"
+        config_path.write_text(
+            "plex:\n  url: http://plex.invalid\n  token: t\n"
+            "radarr:\n  - name: Radarr Test\n    url: http://radarr.invalid\n    api_key: k\n"
+            "libraries:\n  - name: Films\n    radarr: Radarr Test\n    action_mode: delete\n"
+            "    last_watched_threshold: 180\n    added_at_threshold: 30\n"
+            "    leaving_soon:\n      collection:\n        name: Leaving Soon\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(deleterr, "load_config", MagicMock(return_value=config))
+        monkeypatch.setattr(deleterr, "acquire_instance_lock", MagicMock(return_value=True))
+        monkeypatch.setattr(deleterr.logger, "init_logger", MagicMock())
+        monkeypatch.setattr(
+            sys, "argv",
+            ["deleterr", "--config", str(config_path), "--apply", str(tmp_path / "plan.json")],
+        )
+        created = {}
+        real_deleterr = deleterr.Deleterr
+
+        def capture(cfg, report=None, plan=None):
+            instance = real_deleterr(cfg, report=report, plan=plan)
+            created["plan"] = instance.plan
+            return instance
+
+        monkeypatch.setattr(deleterr, "Deleterr", capture)
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer", return_value=media_server), \
+                patch("app.deleterr.StateManager"), \
+                patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            try:
+                deleterr.main()
+                code = 0
+            except SystemExit as exit_info:
+                code = exit_info.code
+
+        assert code == 1
+        assert (tmp_path / "plan.json").exists()
+        assert created["plan"].failures
+        assert created["plan"].failures[0]["reason"] == "the delete or move did not finish"
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in created["plan"].skipped
+        )
+
+    def test_locked_sonarr_file_keeps_the_plan_and_exits_1(self, monkeypatch, tmp_path):
+        from pyarr.exceptions import PyarrServerError
+
+        plan = plan_from_show_run()
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 11
+        ]
+        write_plan(tmp_path / "plan.json", plan)
+        config, cleaner, sonarr = build_show(dry_run=False)
+        sonarr.del_episode_file.side_effect = PyarrServerError("file is locked", {})
+
+        code, plan_path, plan_result = self._run_main(
+            monkeypatch, tmp_path, config, cleaner, sonarr, "show"
+        )
+
+        assert code == 1
+        assert plan_path.exists()
+        sonarr.del_series.assert_not_called()
+        assert plan_result.failures
+        assert plan_result.failures[0]["reason"] == "the delete or move did not finish"
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in plan_result.skipped
+        )
+
+    def test_failed_archive_move_keeps_the_plan_and_exits_1(self, monkeypatch, tmp_path):
+        library = movie_library(action_mode="move", move={"root_folder": "/data/archive/movies"})
+        plan = plan_from_movie_run(library)
+        plan["libraries"][0]["would_move"] = [
+            item for item in plan["libraries"][0]["would_move"] if item["arr_id"] == 1
+        ]
+        write_plan(tmp_path / "plan.json", plan)
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        radarr.get_movie_by_id.return_value = {
+            "id": 1, "title": "Old Western", "path": "/movies/Old Western",
+        }
+        radarr.get_commands.return_value = [{
+            "id": 1,
+            "name": "BulkMoveMovie",
+            "status": "failed",
+            "body": {"movies": [{"movieId": 1}]},
+        }]
+        state = MagicMock()
+        state.get_archive_moves.return_value = {}
+        cleaner.state_manager = state
+
+        code, plan_path, plan_result = self._run_main(
+            monkeypatch, tmp_path, config, cleaner, radarr, "movie"
+        )
+
+        assert code == 1
+        assert plan_path.exists()
+        assert plan_result.failures
+        assert plan_result.failures[0]["reason"] == "the delete or move did not finish"
+        assert all(
+            item["reason"] != "no longer qualifies under the current rules"
+            for item in plan_result.skipped
+        )
+
+
+class TestApplyLeavingSoonSafety:
+    def test_unplanned_manual_removals_stay_in_state(self, tmp_path):
+        from app.state import StateManager
+
+        library = movie_library(
+            leaving_soon={
+                "collection": {"name": "Leaving Soon"},
+                "respect_manual_removals": True,
+            }
+        )
+        plan = plan_from_movie_run(library)
+        plan["libraries"][0]["would_delete"] = [
+            item for item in plan["libraries"][0]["would_delete"] if item["arr_id"] == 1
+        ]
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        state_file = tmp_path / ".deleterr_state.json"
+        state = StateManager(state_file=str(state_file))
+        state.set_manual_removals("Films", {"2"})
+        kept = plex_item(1, "Old Western", "movie")
+        removed = plex_item(2, "Dusty Comedy", "movie")
+        media_server = MagicMock()
+        collection = MagicMock()
+        collection.items.return_value = [kept]
+        media_server.get_library.return_value = MagicMock(key=1, totalSize=3)
+        media_server.get_collection.return_value = collection
+        media_server.find_item.side_effect = lambda *args, **kwargs: {
+            1: kept, 2: removed, 3: plex_item(3, "Another Old", "movie"),
+        }.get(kwargs.get("tmdb_id"))
+        media_server.get_guids.side_effect = lambda item: {
+            "tmdb_id": item.ratingKey, "imdb_id": f"tt{item.ratingKey:07d}", "tvdb_id": None,
+        }
+
+        matched = match_plan(plan, config.settings)
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer", return_value=media_server), \
+                patch("app.deleterr.StateManager", return_value=state), \
+                patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"):
+            Deleterr(config, plan=matched)
+
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        removals = saved.get("manual_removals") or saved
+        assert "2" in json.dumps(removals)
+
+    def test_apply_does_not_refresh_archive_leaving_soon(self):
+        library = movie_library(
+            action_mode="move",
+            move={
+                "root_folder": "/data/archive/movies",
+                "last_watched_threshold": 30,
+            },
+            leaving_soon={"collection": {"name": "Leaving Soon"}},
+        )
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "move",
+                "would_delete": [],
+                "would_move": [],
+            }],
+        }
+        config, cleaner, radarr = build_movie(library=library, dry_run=True)
+        matched = match_plan(plan, config.settings)
+        seen = {"leaving_soon": 0, "labels": 0}
+        original_leaving = Deleterr._process_library_leaving_soon
+        original_labels = Deleterr._refresh_waiting_days_left_labels
+
+        def count_leaving(self, *args, **kwargs):
+            seen["leaving_soon"] += 1
+            return original_leaving(self, *args, **kwargs)
+
+        def count_labels(self, *args, **kwargs):
+            seen["labels"] += 1
+            return original_labels(self, *args, **kwargs)
+
+        with patch("app.deleterr.MediaCleaner", return_value=cleaner), \
+                patch("app.deleterr.PlexMediaServer"), patch("app.deleterr.StateManager"), \
+                patch("app.deleterr.NotificationManager"), \
+                patch("app.deleterr.DRadarr", return_value=radarr), patch("app.deleterr.DSonarr"), \
+                patch.object(Deleterr, "_process_library_leaving_soon", count_leaving), \
+                patch.object(Deleterr, "_refresh_waiting_days_left_labels", count_labels):
+            Deleterr(config, plan=matched)
+
+        assert seen == {"leaving_soon": 0, "labels": 0}
+
+    def test_unplanned_recovered_move_is_not_recorded(self):
+        library = movie_library(action_mode="move", move={"root_folder": "/data/archive/movies"})
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        plan = {
+            "plan_version": 1,
+            "libraries": [{
+                "name": "Films",
+                "type": "movie",
+                "instance": "Radarr Test",
+                "action_mode": "move",
+                "would_delete": [],
+                "would_move": [{"title": "Old Western", "arr_id": 1, "tmdb_id": 1}],
+            }],
+        }
+        cleaner.plan = match_plan(plan, config.settings)
+        state = MagicMock()
+        state.get_archive_moves.return_value = {
+            "Radarr Test:movie:2": {
+                "root_folder": "/data/archive/movies",
+                "media_type": "movie",
+                "library": "Films",
+            }
+        }
+        cleaner.state_manager = state
+        radarr.get_movies.return_value = movies()
+
+        space, moved = cleaner.recover_outstanding_archive_moves(library, radarr, "movie")
+
+        assert moved == []
+        assert space == 0
+        state.forget_archive_move.assert_not_called()
+        assert cleaner.files_moved == set()
+        assert cleaner.last_moved == []
+
+    def test_collection_load_failure_records_the_real_skip_reason(self):
+        from app.media_cleaner import COLLECTIONS_UNAVAILABLE
+
+        library = movie_library(keep_collections_together=True)
+        config, cleaner, radarr = build_movie(library=library, dry_run=False)
+        plan = plan_from_movie_run(library)
+        cleaner.plan = match_plan(plan, config.settings)
+        cleaner.report = None
+        cleaner._collection_membership = COLLECTIONS_UNAVAILABLE
+        cleaner._report_library = "Films"
+        movie = movies()[0]
+
+        list(cleaner._keep_collections_together(library, [(movie, plex_item(1, "Old Western", "movie"))]))
+
+        assert cleaner.plan.skip_notes[("Films", 1)].startswith("keep_collections_together")
