@@ -854,6 +854,119 @@ class TestLeavingSoonAndFreeUp:
         radarr.get_movie_by_id.assert_not_called()
         assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
 
+    def test_recovery_does_not_claim_another_series_type_move(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        anime = _show_library(series_type="anime")
+        cleaner.state_manager.remember_archive_move(
+            "Sonarr:show:201",
+            {
+                "root_folder": "/data/archive/tv",
+                "media_type": "show",
+                "library": "TV Shows",
+                "rule": "TV Shows::sonarr=Sonarr::series_type=anime",
+            },
+        )
+        pending = {**ARCHIVED_SHOW, "seriesType": "anime"}
+        sonarr = MagicMock()
+        sonarr.get_series_by_id.return_value = pending
+
+        space, moved = cleaner._reconcile_pending_moves(
+            _show_library(series_type="standard"), sonarr, [pending], "show"
+        )
+
+        assert space == 0
+        assert moved == []
+        assert "Sonarr:show:201" in cleaner.state_manager.get_archive_moves()
+
+        space, moved = cleaner._reconcile_pending_moves(
+            anime, sonarr, [pending], "show"
+        )
+
+        assert space == 5000
+        assert [item["title"] for item in moved] == ["Show A"]
+
+    def test_legacy_show_move_stays_with_its_series_type(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Sonarr:show:201",
+            {
+                "root_folder": "/data/archive/tv",
+                "media_type": "show",
+                "library": "TV Shows",
+            },
+        )
+        pending = {**ARCHIVED_SHOW, "seriesType": "anime"}
+        sonarr = MagicMock()
+        sonarr.get_series_by_id.return_value = pending
+
+        space, moved = cleaner._reconcile_pending_moves(
+            _show_library(series_type="standard"), sonarr, [pending], "show"
+        )
+
+        assert space == 0
+        assert moved == []
+        assert "Sonarr:show:201" in cleaner.state_manager.get_archive_moves()
+
+    def test_completed_radarr_move_needs_the_destination_file(self, cleaner, tmp_path):
+        archive = tmp_path / "archive"
+        movie_dir = archive / "Movie A"
+        movie_dir.mkdir(parents=True)
+        movie = {
+            **ARCHIVED_MOVIE,
+            "path": str(movie_dir),
+            "movieFile": {"path": str(movie_dir / "Movie A.mkv")},
+        }
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movie_by_id.return_value = movie
+        library = _movie_library(move={"root_folder": str(archive)})
+
+        freed = cleaner.process_movie(library, radarr, dict(MOVIE), 1, 10)
+
+        assert freed is None
+        assert (radarr, 101) not in cleaner.files_moved
+
+        (movie_dir / "Movie A.mkv").write_bytes(b"movie")
+        freed = cleaner.process_movie(library, radarr, dict(MOVIE), 1, 10)
+
+        assert freed == 1000
+        assert (radarr, 101) in cleaner.files_moved
+
+    def test_recovery_keeps_a_move_when_the_destination_file_is_missing(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        archive = tmp_path / "archive"
+        movie_dir = archive / "Movie A"
+        movie_dir.mkdir(parents=True)
+        movie = {
+            **ARCHIVED_MOVIE,
+            "path": str(movie_dir),
+            "movieFile": {"path": str(movie_dir / "Movie A.mkv")},
+        }
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {
+                "root_folder": str(archive),
+                "media_type": "movie",
+                "library": "Movies",
+                "rule": "Movies::radarr=Radarr",
+            },
+        )
+        radarr = _completed_radarr_move(MagicMock())
+        radarr.get_movie_by_id.return_value = movie
+
+        space, moved = cleaner._reconcile_pending_moves(
+            _movie_library(move={"root_folder": str(archive)}), radarr, [movie], "movie"
+        )
+
+        assert space == 0
+        assert moved == []
+        assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
+
     def test_archive_candidate_checks_reuse_one_outstanding_move_snapshot(self, cleaner, tmp_path):
         from app.state import StateManager
 

@@ -1,3 +1,4 @@
+import os
 import re
 import time
 import unicodedata
@@ -158,6 +159,54 @@ def radarr_move_targets_root(command, media_data, root_folder):
     if destination:
         return path_is_under(destination, root_folder)
     return item_in_root_folder(media_data or {}, root_folder)
+
+
+def archive_move_rule_id(library):
+    """Stable identity for the rule that started an archive move.
+
+    Two rules can share a Plex library name, an instance, and an archive root
+    while differing by ``series_type`` or an explicit ``id``. The library name
+    alone cannot tell those rules apart.
+    """
+    explicit = library.get("id")
+    if explicit is not None and str(explicit).strip():
+        base = str(explicit).strip()
+    else:
+        from app.state import _rule_fingerprint
+
+        base = _rule_fingerprint(library)
+    if library.get("_archive_stage") and not base.endswith("-archive"):
+        return f"{base}-archive"
+    return base
+
+
+def destination_movie_file_missing(media_data, root_folder):
+    """True when the archive root is visible here and the movie file is not there.
+
+    Radarr updates the stored movie path, and the movie-file path derived from
+    it, when a move is queued. A completed command can also finish without
+    moving anything if the source folder is gone. When this process can see the
+    archive root, the destination file has to exist before the move counts.
+    When the archive root is not visible, the command result is all this
+    process can check.
+    """
+    if not root_folder or not isinstance(media_data, dict):
+        return False
+    if not os.path.isdir(root_folder):
+        return False
+    movie_file = media_data.get("movieFile") or {}
+    file_path = movie_file.get("path") if isinstance(movie_file, dict) else None
+    if file_path and os.path.isfile(file_path):
+        return False
+    folder = media_data.get("path")
+    if folder and os.path.isdir(folder):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            names = []
+        if any(os.path.isfile(os.path.join(folder, name)) for name in names):
+            return False
+    return True
 
 
 def archive_leaving_soon_id(library):
@@ -1617,16 +1666,32 @@ class MediaCleaner:
         except ValueError:
             return None
 
-    def _archive_move_belongs_elsewhere(self, library, item_id, media_type, root_folder, outstanding):
-        """True when the persisted move was started by another library or archive root."""
+    def _archive_move_owned_by(self, library, payload, item=None):
+        """True when this rule started the persisted move, including legacy records."""
+        if not isinstance(payload, dict):
+            return False
+        recorded_rule = payload.get("rule")
+        if recorded_rule:
+            return recorded_rule == archive_move_rule_id(library)
+        # Records written before rule identity was stored only have the Plex name.
+        recorded_library = payload.get("library")
+        if recorded_library and recorded_library != library.get("name"):
+            return False
+        if item is not None and library.get("sonarr") and item.get("seriesType"):
+            expected = library.get("series_type") or "standard"
+            if item.get("seriesType") != expected:
+                return False
+        return True
+
+    def _archive_move_belongs_elsewhere(self, library, item_id, media_type, root_folder, outstanding, item=None):
+        """True when the persisted move was started by another rule or archive root."""
         payload = outstanding.get(self._archive_move_key(library, item_id, media_type))
         if not isinstance(payload, dict):
             return False
         stored_root = payload.get("root_folder")
         if stored_root and normalize_path(stored_root) != normalize_path(root_folder):
             return True
-        recorded_library = payload.get("library")
-        return bool(recorded_library and recorded_library != library.get("name"))
+        return not self._archive_move_owned_by(library, payload, item)
 
     def _state(self):
         if self.state_manager is None:
@@ -1644,6 +1709,7 @@ class MediaCleaner:
                 "root_folder": move_root_folder(library),
                 "media_type": media_type,
                 "library": library.get("name"),
+                "rule": archive_move_rule_id(library),
             },
         )
 
@@ -1660,8 +1726,11 @@ class MediaCleaner:
             if parsed is None or parsed[0] != str(instance_name):
                 continue
             item_id = parsed[2]
-            recorded_library = payload.get("library")
-            if recorded_library and recorded_library != library.get("name"):
+            moved_item = next(
+                (item for item in moved_items or [] if item.get("id") == item_id),
+                None,
+            )
+            if not self._archive_move_owned_by(library, payload, moved_item):
                 continue
             if item_id in scanned_ids and (media_instance, item_id) in self.files_moved:
                 state.forget_archive_move(key)
@@ -1837,7 +1906,14 @@ class MediaCleaner:
                     return True
             elif path_ready and command_state == "completed":
                 # Radarr updates the movie path, and the file path derived from it,
-                # when the move is queued. Only a completed command confirms the files moved.
+                # when the move is queued. A completed command can also finish
+                # without moving files if the source folder is gone.
+                if destination_movie_file_missing(current, root_folder):
+                    logger.error(
+                        f"'{title}' is recorded under '{root_folder}', but the movie file is not there. "
+                        "Will retry on next run."
+                    )
+                    return False
                 return True
 
             if time.time() >= deadline:
@@ -1870,7 +1946,7 @@ class MediaCleaner:
             if (media_instance, item.get("id")) in self.files_moved:
                 continue
             if self._archive_move_belongs_elsewhere(
-                library, item.get("id"), media_type, root_folder, outstanding
+                library, item.get("id"), media_type, root_folder, outstanding, item
             ):
                 continue
             if not self._move_still_running(media_instance, item, root_folder, media_type):
@@ -1927,8 +2003,7 @@ class MediaCleaner:
             stored_root = payload.get("root_folder")
             if stored_root and normalize_path(stored_root) != normalize_path(root_folder):
                 continue
-            recorded_library = payload.get("library")
-            if recorded_library and recorded_library != library.get("name"):
+            if not self._archive_move_owned_by(library, payload, item):
                 continue
             current = self._current_move_item(media_instance, item, media_type)
             if current is None:
@@ -1985,7 +2060,9 @@ class MediaCleaner:
         # The path is updated when the move is queued, so a missing command is
         # not proof the files arrived. A running, unreadable, failed, or cleared
         # command stays unresolved until Radarr reports the move completed.
-        return state == "completed"
+        if state != "completed":
+            return False
+        return not destination_movie_file_missing(item, root_folder)
 
     def _move_still_running(self, media_instance, item, root_folder, media_type):
         """True if this item has a confirmed move into ``root_folder`` that is still running.
