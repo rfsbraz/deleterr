@@ -252,6 +252,13 @@ class LeavingSoonLabelConfig(BaseModel):
         default="leaving-soon",
         description="Label/tag to add to items scheduled for deletion",
     )
+    days_left: bool = Field(
+        default=False,
+        description="Also write a per-item leaving-<N>d label with whole days remaining "
+                    "until deletion, for Kometa overlays. Off by default. Requires labels.name "
+                    "(the default leaving-soon label counts). Updated each run and removed when "
+                    "the item leaves Leaving Soon",
+    )
 
 
 class LeavingSoonConfig(BaseModel):

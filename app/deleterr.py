@@ -229,6 +229,51 @@ class Deleterr:
             library, self.config.settings.get("libraries", [])
         )
 
+    def _tagged_dates_for_days_left_labels(self, library, state_key, is_dry_run):
+        """Own timers plus sibling timers so preserved foreign items keep their countdown."""
+        persist = self._leaving_soon_persist(is_dry_run)
+        tagged = dict(
+            self._resolve_leaving_soon_tagged_dates(library, state_key, persist=persist)
+        )
+        libraries = self.config.settings.get("libraries", [])
+        library_name = library.get("name")
+        for peer in libraries:
+            if peer is library:
+                continue
+            if peer.get("name") != library_name or not peer.get("leaving_soon"):
+                continue
+            peer_key = leaving_soon_state_key(peer, libraries)
+            if peer_key == state_key:
+                continue
+            for key, value in self._resolve_leaving_soon_tagged_dates(
+                peer, peer_key, persist=persist
+            ).items():
+                tagged.setdefault(key, value)
+        return tagged
+
+    def _preview_days_left_labels(self, library, preview, tagged_dates, foreign_plex_items):
+        labels_config = ((library.get("leaving_soon") or {}).get("labels") or {})
+        if not labels_config.get("days_left"):
+            return
+        try:
+            plex_library = self.media_server.get_library(library.get("name"))
+        except Exception as e:
+            logger.warning(
+                "[DRY-RUN] Could not read Plex library '%s' to preview days-left labels: %s",
+                library.get("name", "Unknown"),
+                e,
+            )
+            return
+        preview_fn = getattr(self.media_cleaner, "preview_days_left_labels", None)
+        if callable(preview_fn):
+            preview_fn(
+                library,
+                plex_library,
+                preview or [],
+                tagged_dates=tagged_dates,
+                preserve_plex_items=foreign_plex_items,
+            )
+
     def _leaving_soon_persist(self, is_dry_run):
         """Whether state writes should land. Dry-run memory sessions persist in
         RAM so sibling rules see each other's adopted timers without writing disk."""
@@ -1364,6 +1409,13 @@ class Deleterr:
             tagged_at=earliest_tagged_at,
         )
 
+        labels_config = leaving_soon_config.get("labels") or {}
+        tagged_dates_for_labels = {}
+        if labels_config.get("days_left"):
+            tagged_dates_for_labels = self._tagged_dates_for_days_left_labels(
+                library, state_key, is_dry_run
+            )
+
         # In dry_run mode, log what would be tagged but don't actually tag
         if is_dry_run:
             if preview:
@@ -1385,6 +1437,9 @@ class Deleterr:
                     "leaving_soon collection/labels would be cleared",
                     library.get("name", "Unknown"),
                 )
+            self._preview_days_left_labels(
+                library, preview, tagged_dates_for_labels, foreign_plex_items
+            )
             return
 
         if not preview:
@@ -1406,6 +1461,7 @@ class Deleterr:
         resolved_plex_items = self.media_cleaner.process_leaving_soon(
             library, plex_library, preview, media_type, deletion_date=deletion_date,
             preserve_plex_items=foreign_plex_items,
+            tagged_dates=tagged_dates_for_labels,
         )
 
         # Re-read what actually made it onto the death row in Plex. The collection /

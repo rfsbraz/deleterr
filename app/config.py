@@ -1043,6 +1043,13 @@ class Config:
                     f"'{library.get('name')}': {e}"
                 )
 
+        labels = leaving_soon.get("labels")
+        if isinstance(labels, dict) and labels.get("days_left") and not labels.get("name", "leaving-soon"):
+            self.log_and_exit(
+                f"leaving_soon.labels.days_left in library '{library.get('name')}' "
+                "requires leaving_soon.labels.name"
+            )
+
         return True
 
     def validate_leaving_soon_state_keys(self):

@@ -653,6 +653,12 @@
           "description": "Label/tag to add to items scheduled for deletion",
           "title": "Name",
           "type": "string"
+        },
+        "days_left": {
+          "default": false,
+          "description": "Also write a per-item leaving-<N>d label with whole days remaining until deletion, for Kometa overlays. Off by default. Requires labels.name (the default leaving-soon label counts). Updated each run and removed when the item leaves Leaving Soon",
+          "title": "Days Left",
+          "type": "boolean"
         }
       },
       "title": "LeavingSoonLabelConfig",

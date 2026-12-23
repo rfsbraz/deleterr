@@ -43,11 +43,17 @@ class TestLeavingSoonLabelConfig:
         """Test default values for label config."""
         config = LeavingSoonLabelConfig()
         assert config.name == "leaving-soon"
+        assert config.days_left is False
 
     def test_custom_name(self):
         """Test custom name for label config."""
         config = LeavingSoonLabelConfig(name="expiring")
         assert config.name == "expiring"
+
+    def test_days_left_can_be_enabled(self):
+        """days_left is optional and defaults off so existing configs stay unchanged."""
+        config = LeavingSoonLabelConfig(name="leaving-soon", days_left=True)
+        assert config.days_left is True
 
 
 class TestLeavingSoonConfig:
