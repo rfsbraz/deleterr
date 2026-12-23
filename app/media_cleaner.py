@@ -1614,6 +1614,17 @@ class MediaCleaner:
         except ValueError:
             return None
 
+    def _archive_move_belongs_elsewhere(self, library, item_id, media_type, root_folder, outstanding):
+        """True when the persisted move was started by another library or archive root."""
+        payload = outstanding.get(self._archive_move_key(library, item_id, media_type))
+        if not isinstance(payload, dict):
+            return False
+        stored_root = payload.get("root_folder")
+        if stored_root and normalize_path(stored_root) != normalize_path(root_folder):
+            return True
+        recorded_library = payload.get("library")
+        return bool(recorded_library and recorded_library != library.get("name"))
+
     def _state(self):
         if self.state_manager is None:
             from app.state import StateManager
@@ -1851,8 +1862,13 @@ class MediaCleaner:
         saved_space = 0
         if not isinstance(items, list):
             return 0, []
+        outstanding = self._state().get_archive_moves()
         for item in items:
             if (media_instance, item.get("id")) in self.files_moved:
+                continue
+            if self._archive_move_belongs_elsewhere(
+                library, item.get("id"), media_type, root_folder, outstanding
+            ):
                 continue
             if not self._move_still_running(media_instance, item, root_folder, media_type):
                 continue
@@ -2897,6 +2913,10 @@ class MediaCleaner:
             self._radarr_commands(
                 radarr_instance, library_config.get("name", "Movies"), refresh=True
             )
+        outstanding_moves = {}
+        if radarr_instance is not None and library_root_folder(library_config) is not None:
+            # One state read covers every archive candidate in this rule.
+            outstanding_moves = self._state().get_archive_moves()
         for media_data, plex_media_item in candidates:
             if (radarr_instance or sonarr_instance, media_data.get("id")) in self.files_deleted:
                 logger.debug(f"{media_data['title']} ({media_data['year']}) was already handled by another rule, skipping")
@@ -2943,7 +2963,7 @@ class MediaCleaner:
                 move_key = self._archive_move_key(
                     library_config, media_data.get("id"), "movie"
                 )
-                unconfirmed_move = move_key in self._state().get_archive_moves()
+                unconfirmed_move = move_key in outstanding_moves
             if only_root is not None and (
                 not only_root
                 or not item_in_root_folder(media_data, only_root)

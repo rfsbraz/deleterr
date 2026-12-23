@@ -815,6 +815,83 @@ class TestLeavingSoonAndFreeUp:
         assert moved == []
         assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
 
+    def test_running_move_recovery_does_not_claim_another_library_move(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        cleaner.state_manager.remember_archive_move(
+            "Radarr:movie:101",
+            {
+                "root_folder": "/data/archive/movies",
+                "media_type": "movie",
+                "library": "Kids",
+            },
+        )
+        pending = {
+            **MOVIE,
+            "path": "/data/archive/movies/Movie A",
+            "movieFile": {"path": "/data/movies/Movie A/Movie A.mkv"},
+        }
+        radarr = MagicMock()
+        radarr.get_commands.return_value = [{
+            "id": 3,
+            "name": "BulkMoveMovie",
+            "status": "started",
+            "body": {
+                "movies": [{"movieId": 101}],
+                "destinationRootFolder": "/data/archive/movies",
+            },
+        }]
+
+        with patch("app.media_cleaner.time.sleep") as slept:
+            space, moved = cleaner._reconcile_pending_moves(
+                _movie_library(), radarr, [pending], "movie"
+            )
+
+        assert space == 0
+        assert moved == []
+        slept.assert_not_called()
+        radarr.get_movie_by_id.assert_not_called()
+        assert "Radarr:movie:101" in cleaner.state_manager.get_archive_moves()
+
+    def test_archive_candidate_checks_reuse_one_outstanding_move_snapshot(self, cleaner, tmp_path):
+        from app.state import StateManager
+
+        cleaner.state_manager = StateManager(str(tmp_path / ".deleterr_state.json"))
+        movies = [
+            {**ARCHIVED_MOVIE, "id": 101, "title": "Movie A"},
+            {**ARCHIVED_MOVIE, "id": 102, "title": "Movie B", "path": "/data/archive/movies/Movie B"},
+            {**ARCHIVED_MOVIE, "id": 103, "title": "Movie C", "path": "/data/archive/movies/Movie C"},
+        ]
+        library = {
+            "name": "Movies",
+            "radarr": "Radarr",
+            "action_mode": "delete",
+            "root_folder": "/data/archive/movies",
+        }
+        plex_library = MagicMock()
+        plex_library.all.return_value = []
+        radarr = MagicMock()
+        radarr.get_commands.return_value = []
+        reads = {"count": 0}
+        original = cleaner.state_manager.get_archive_moves
+
+        def counted():
+            reads["count"] += 1
+            return original()
+
+        cleaner.state_manager.get_archive_moves = counted
+
+        with patch.object(cleaner, "_find_plex_item", return_value=MagicMock()), \
+             patch("app.media_cleaner.find_watched_data", return_value=None), \
+             patch("app.media_cleaner.sort_media", return_value=movies):
+            candidates = list(cleaner.process_library_rules(
+                library, plex_library, movies, {}, {}, radarr_instance=radarr
+            ))
+
+        assert [item["id"] for item in candidates] == [101, 102, 103]
+        assert reads["count"] == 1
+
     def test_recovered_move_uses_the_action_budget(self, cleaner, tmp_path):
         from app.state import StateManager
 
