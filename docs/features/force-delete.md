@@ -52,7 +52,7 @@ A marked title goes through [Leaving Soon](leaving-soon.md) like any other candi
 
 To save a marked title, remove its label or tag before that run. The run then checks the title without the mark, so the watch and age rules decide. Watching a marked title does not save it, because the mark skips `last_watched_threshold`.
 
-`include.plex_labels` cannot list a label that Leaving Soon puts on titles in the same Plex library, from this rule or from any other rule for that library. That label is `leaving_soon.labels.name`, `leaving-soon` by default. Startup stops with an error. Otherwise every title that rule tags would be marked, and an immediate-deletion rule would delete them during the other rule's warning period.
+`include.plex_labels` cannot list a label that Leaving Soon puts on titles in the same Plex library, from this rule or from any other rule for that library. That label is `leaving_soon.labels.name`, `leaving-soon` by default. When `leaving_soon.labels.days_left` is on for that Plex library, `include.plex_labels` also cannot list a `leaving-<N>d` countdown label. Startup stops with an error. Otherwise every title that rule tags would be marked, and an immediate-deletion rule would delete them during the other rule's warning period.
 
 ## Dry runs and reports
 

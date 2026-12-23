@@ -252,6 +252,27 @@ class LeavingSoonLabelConfig(BaseModel):
         default="leaving-soon",
         description="Label/tag to add to items scheduled for deletion",
     )
+    days_left: bool = Field(
+        default=False,
+        description="Also write a per-item leaving-<N>d label with whole days remaining "
+                    "until deletion, for Kometa overlays. Off by default. Requires labels.name "
+                    "(the default leaving-soon label counts). labels.name cannot itself be a "
+                    "leaving-<N>d countdown label. Updated each run and removed when "
+                    "the item leaves Leaving Soon",
+    )
+
+    @model_validator(mode="after")
+    def reject_reserved_countdown_name(self):
+        """Countdown refresh replaces leaving-<N>d labels, so the base label cannot use that form."""
+        if self.days_left and self.name:
+            from app.media_cleaner import is_days_left_label
+
+            if is_days_left_label(str(self.name).lower()):
+                raise ValueError(
+                    "leaving_soon.labels.name cannot be a leaving-<N>d countdown label "
+                    "when leaving_soon.labels.days_left is enabled"
+                )
+        return self
 
 
 class LeavingSoonConfig(BaseModel):

@@ -144,6 +144,43 @@ def compute_deletion_date(duration_str=None, schedule=None, tagged_at=None):
     return None
 
 
+# Per-item countdown labels written when leaving_soon.labels.days_left is on.
+# Exact match only, so a user label such as leaving-soon or leaving-7days is never touched.
+DAYS_LEFT_LABEL_PATTERN = re.compile(r"^leaving-[0-9]+d$")
+
+
+def days_left_label_name(days):
+    """Return the leaving-<N>d label for a whole-day countdown, clamped at 0."""
+    return f"leaving-{max(0, int(days))}d"
+
+
+def is_days_left_label(tag):
+    """True when tag is exactly leaving-<N>d."""
+    return bool(tag) and DAYS_LEFT_LABEL_PATTERN.fullmatch(str(tag)) is not None
+
+
+def compute_days_left(deadline, now=None):
+    """Whole days remaining until deadline, using Leaving Soon's 1-hour tolerance.
+
+    Returns None when no deadline is available. The same one-hour slack used
+    for due-date checks keeps a newly tagged 7d item at leaving-7d and keeps
+    day-boundary jitter from flipping the label. Deletion day and overdue
+    items report 0 so the label is leaving-0d.
+    """
+    if deadline is None:
+        return None
+    now = now or datetime.now()
+    remaining = deadline - now + timedelta(hours=1)
+    return max(0, int(remaining.total_seconds() // 86400))
+
+
+def item_leaving_soon_deadline(duration_str=None, schedule=None, tagged_at=None):
+    """Deadline used for a days-left label, matching notifications and collection dates."""
+    return compute_deletion_date(
+        duration_str=duration_str, schedule=schedule, tagged_at=tagged_at
+    )
+
+
 def normalize_title(title: str) -> str:
     """
     Normalize a title for matching purposes.
@@ -459,6 +496,7 @@ class MediaCleaner:
         # COLLECTIONS_UNAVAILABLE = fetch failed (fail safe), else
         # {ratingKey: {collection titles}}.
         self._collection_membership = None
+        self._collection_membership_library = None
         self._justwatch_instances = {}  # Cache for JustWatch instances per country
         # (instance, id) of items whose files delete_unmonitor deleted in this run. Their
         # entries still exist, so another rule on the same instance would match them again.
@@ -1264,7 +1302,7 @@ class MediaCleaner:
 
         return items_to_delete
 
-    def process_leaving_soon(self, library_config, plex_library, items_to_tag, media_type, deletion_date=None, preserve_plex_items=None):
+    def process_leaving_soon(self, library_config, plex_library, items_to_tag, media_type, deletion_date=None, preserve_plex_items=None, tagged_dates=None, protected_keys=None, sync_days_left=True):
         """
         Update leaving soon collection and labels for preview items.
 
@@ -1279,6 +1317,12 @@ class MediaCleaner:
             preserve_plex_items: List of Plex items from other library entries sharing the
                                  same Plex library name. These are kept in the collection/labels
                                  but not treated as newly tagged items.
+            tagged_dates: Optional {rating_key: iso timestamp} map used for days-left labels.
+            protected_keys: Rating keys owned by a sibling rule. Countdown writes and
+                            leftover cleanup must leave these items untouched.
+            sync_days_left: When False, write only the base Leaving Soon label. Callers
+                            that confirm death-row membership afterwards should sync
+                            countdown labels themselves.
 
         Returns:
             List of resolved Plex items (same order as items_to_tag, None for unresolved)
@@ -1344,7 +1388,9 @@ class MediaCleaner:
         labels_config = leaving_soon_config.get("labels")
         if labels_config is not None:
             self._update_leaving_soon_labels(
-                plex_library, all_collection_items, labels_config
+                plex_library, all_collection_items, labels_config,
+                library_config=library_config, tagged_dates=tagged_dates,
+                protected_keys=protected_keys, sync_days_left=sync_days_left,
             )
 
         return resolved_plex_items
@@ -1405,7 +1451,15 @@ class MediaCleaner:
                 "Users will not see updated leaving_soon notifications in Plex."
             )
 
-    def _update_leaving_soon_labels(self, plex_library, plex_items, labels_config):
+    def _days_left_enabled(self, labels_config):
+        """days_left labels run only when a Leaving Soon label name is configured."""
+        if not isinstance(labels_config, dict):
+            return False
+        if not labels_config.get("name", "leaving-soon"):
+            return False
+        return bool(labels_config.get("days_left"))
+
+    def _update_leaving_soon_labels(self, plex_library, plex_items, labels_config, library_config=None, tagged_dates=None, protected_keys=None, sync_days_left=True):
         """
         Update leaving soon labels on media items.
 
@@ -1416,8 +1470,13 @@ class MediaCleaner:
             plex_library: Plex library section
             plex_items: List of Plex media items to label
             labels_config: Labels configuration dict
+            library_config: Full library configuration, used for days-left labels
+            tagged_dates: Optional {rating_key: iso timestamp} map for days-left labels
+            protected_keys: Sibling-owned rating keys whose countdown labels stay untouched
         """
         label_name = labels_config.get("name", "leaving-soon")
+        dry_run = bool(self.config.settings.get("dry_run", True))
+        days_left_on = self._days_left_enabled(labels_config)
 
         # Build set of item keys for quick lookup
         current_item_keys = {item.ratingKey for item in plex_items}
@@ -1427,8 +1486,10 @@ class MediaCleaner:
             plex_library, label_name
         )
         removed_count = 0
+        departed_items = []
         for item in existing_labeled:
             if item.ratingKey not in current_item_keys:
+                departed_items.append(item)
                 self.media_server.remove_label(item, label_name)
                 logger.debug(f"Removed label '{label_name}' from '{item.title}'")
                 removed_count += 1
@@ -1448,6 +1509,333 @@ class MediaCleaner:
                 logger.info(f"Cleared '{label_name}' label from {removed_count} items")
             else:
                 logger.debug(f"No items had '{label_name}' label to clear")
+
+        if days_left_on and sync_days_left:
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Skipping Plex days-left label writes for library '%s'",
+                    (library_config or {}).get("name", "Unknown"),
+                )
+            self._sync_days_left_labels(
+                plex_library,
+                plex_items,
+                departed_items,
+                library_config or {},
+                tagged_dates or {},
+                dry_run=dry_run,
+                protected_keys=protected_keys,
+            )
+
+    def _item_label_tags(self, item):
+        tags = []
+        for label in getattr(item, "labels", None) or []:
+            tag = getattr(label, "tag", label)
+            if tag:
+                tags.append(str(tag))
+        return tags
+
+    def _days_left_labels_on_item(self, item):
+        return [tag for tag in self._item_label_tags(item) if is_days_left_label(tag)]
+
+    def _parse_tagged_at(self, tagged_dates, rating_key):
+        raw = (tagged_dates or {}).get(str(rating_key))
+        if raw is None:
+            raw = (tagged_dates or {}).get(rating_key)
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(raw)
+        except (ValueError, TypeError):
+            logger.warning(
+                "Invalid tagged date '%s' for rating key %s while computing days-left labels",
+                raw,
+                rating_key,
+            )
+            return None
+
+    def _deadline_for_days_left(self, item, duration_str, schedule, tagged_dates, now=None):
+        tagged_at = self._parse_tagged_at(tagged_dates, getattr(item, "ratingKey", None))
+        # Newly tagged items are not in state yet; their clock starts at the shared now.
+        if duration_str and tagged_at is None:
+            tagged_at = now or datetime.now()
+        return item_leaving_soon_deadline(
+            duration_str=duration_str, schedule=schedule, tagged_at=tagged_at
+        )
+
+    def _collection_groups_for_days_left(self, plex_library, plex_items, library_config):
+        """Map ratingKey -> set of Leaving Soon ratingKeys that share a Plex collection.
+
+        Used when keep_collections_together is on so staggered timers share the
+        latest due date. The Leaving Soon collection itself is ignored.
+        """
+        identity = {
+            str(item.ratingKey): {str(item.ratingKey)}
+            for item in plex_items
+        }
+        if not library_config.get("keep_collections_together") or not plex_items:
+            return identity
+
+        membership = self._collection_membership_for(plex_library)
+        if membership is None:
+            membership = self.load_collection_membership(
+                plex_library, "keep_collections_together"
+            )
+            self._store_collection_membership(plex_library, membership)
+        if membership is COLLECTIONS_UNAVAILABLE or not isinstance(membership, dict):
+            logger.warning(
+                "Could not load Plex collections while computing days-left labels; "
+                "using each item's own deadline"
+            )
+            return identity
+
+        leaving_soon_name = (
+            ((library_config.get("leaving_soon") or {}).get("collection") or {}).get(
+                "name", "Leaving Soon"
+            )
+        )
+        keys = [str(item.ratingKey) for item in plex_items]
+        parent = {key: key for key in keys}
+
+        def find(key):
+            while parent[key] != key:
+                parent[key] = parent[parent[key]]
+                key = parent[key]
+            return key
+
+        def union(left, right):
+            root_left, root_right = find(left), find(right)
+            if root_left != root_right:
+                parent[root_right] = root_left
+
+        by_collection = {}
+        key_set = set(keys)
+        for key in keys:
+            for title in membership.get(key, ()) or ():
+                if title == leaving_soon_name:
+                    continue
+                by_collection.setdefault(title, []).append(key)
+        for members in by_collection.values():
+            members = [key for key in members if key in key_set]
+            for other in members[1:]:
+                union(members[0], other)
+
+        groups = {}
+        for key in keys:
+            groups.setdefault(find(key), set()).add(key)
+        return {key: groups[find(key)] for key in keys}
+
+    def _desired_days_left_labels(self, plex_library, plex_items, library_config, tagged_dates):
+        leaving_soon = library_config.get("leaving_soon") or {}
+        duration_str = leaving_soon.get("duration")
+        schedule = (self.config.settings.get("scheduler") or {}).get("schedule")
+        now = datetime.now()
+        deadlines = {}
+        missing = []
+        for item in plex_items:
+            deadline = self._deadline_for_days_left(
+                item, duration_str, schedule, tagged_dates, now=now
+            )
+            if deadline is None:
+                missing.append(item)
+            else:
+                deadlines[str(item.ratingKey)] = deadline
+
+        if missing:
+            titles = ", ".join(
+                getattr(item, "title", str(getattr(item, "ratingKey", "?")))
+                for item in missing
+            )
+            logger.warning(
+                "Skipping leaving-<N>d labels for %d item(s) because no Leaving Soon "
+                "deadline could be computed (set leaving_soon.duration or scheduler.schedule): %s",
+                len(missing),
+                titles,
+            )
+
+        groups = self._collection_groups_for_days_left(
+            plex_library, plex_items, library_config
+        )
+        desired = {}
+        for item in plex_items:
+            key = str(item.ratingKey)
+            group_deadlines = [
+                deadlines[member] for member in groups.get(key, {key}) if member in deadlines
+            ]
+            if not group_deadlines:
+                continue
+            days = compute_days_left(max(group_deadlines), now=now)
+            if days is None:
+                continue
+            desired[key] = days_left_label_name(days)
+        return desired
+
+    def _base_leaving_soon_label(self, library_config):
+        labels_config = ((library_config or {}).get("leaving_soon") or {}).get("labels") or {}
+        if not isinstance(labels_config, dict):
+            return None
+        return labels_config.get("name", "leaving-soon")
+
+    def _apply_days_left_label(self, item, desired, dry_run, base_label=None):
+        current = self._days_left_labels_on_item(item)
+        stale = [tag for tag in current if tag != desired]
+        if base_label:
+            stale = [
+                tag for tag in stale
+                if str(tag).lower() != str(base_label).lower()
+            ]
+        for tag in stale:
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Would remove label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+            else:
+                self.media_server.remove_label(item, tag)
+                logger.debug(
+                    "Removed stale days-left label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+        if desired and desired not in current:
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Would add label '%s' to '%s'",
+                    desired,
+                    getattr(item, "title", "Unknown"),
+                )
+            else:
+                self.media_server.add_label(item, desired)
+                logger.debug(
+                    "Added days-left label '%s' to '%s'",
+                    desired,
+                    getattr(item, "title", "Unknown"),
+                )
+
+    def _clear_days_left_labels(self, item, dry_run, base_label=None):
+        for tag in self._days_left_labels_on_item(item):
+            if base_label and str(tag).lower() == str(base_label).lower():
+                continue
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Would remove label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+            else:
+                self.media_server.remove_label(item, tag)
+                logger.debug(
+                    "Removed days-left label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+
+    def _items_with_days_left_labels(self, plex_library):
+        """Find library items that currently carry a leaving-<N>d label."""
+        found = {}
+        try:
+            choices = plex_library.listFilterChoices("label")
+        except Exception as e:
+            logger.debug("Could not list Plex labels while cleaning days-left labels: %s", e)
+            return []
+        try:
+            iterator = list(choices)
+        except Exception as e:
+            logger.debug("Could not read Plex label choices while cleaning days-left labels: %s", e)
+            return []
+        for choice in iterator:
+            title = str(getattr(choice, "title", choice) or "")
+            if not is_days_left_label(title):
+                continue
+            for item in self.media_server.get_items_with_label(plex_library, title):
+                found[getattr(item, "ratingKey", id(item))] = item
+        return list(found.values())
+
+    def _sync_days_left_labels(self, plex_library, plex_items, departed_items, library_config, tagged_dates, dry_run=False, protected_keys=None):
+        """Keep exactly one leaving-<N>d label on each Leaving Soon item."""
+        protected = {str(key) for key in (protected_keys or ())}
+        owned_items = [
+            item for item in plex_items
+            if str(getattr(item, "ratingKey", "")) not in protected
+        ]
+        desired = self._desired_days_left_labels(
+            plex_library, owned_items, library_config, tagged_dates
+        )
+        current_keys = {item.ratingKey for item in plex_items}
+        base_label = self._base_leaving_soon_label(library_config)
+
+        for item in owned_items:
+            key = str(item.ratingKey)
+            label = desired.get(key)
+            if label is None:
+                # No deadline: leave any existing countdown labels alone rather than guessing.
+                continue
+            self._apply_days_left_label(item, label, dry_run, base_label=base_label)
+
+        seen = set()
+        leftovers = list(departed_items) + self._items_with_days_left_labels(plex_library)
+        for item in leftovers:
+            key = getattr(item, "ratingKey", None)
+            if key in current_keys or key in seen or str(key) in protected:
+                continue
+            seen.add(key)
+            self._clear_days_left_labels(item, dry_run, base_label=base_label)
+
+    def preview_days_left_labels(self, library_config, plex_library, items_to_tag, tagged_dates=None, preserve_plex_items=None, protected_keys=None):
+        """Log days-left label changes for a dry run without writing to Plex."""
+        leaving_soon_config = library_config.get("leaving_soon") or {}
+        labels_config = leaving_soon_config.get("labels")
+        if not self._days_left_enabled(labels_config) or not self.media_server:
+            return
+
+        plex_items = []
+        for item in items_to_tag or []:
+            plex_item = self.media_server.find_item(
+                plex_library,
+                tmdb_id=item.get("tmdbId"),
+                tvdb_id=item.get("tvdbId"),
+                imdb_id=item.get("imdbId"),
+                title=item.get("title"),
+                year=item.get("year"),
+            )
+            if plex_item:
+                plex_items.append(plex_item)
+
+        if preserve_plex_items:
+            existing_keys = {item.ratingKey for item in plex_items}
+            for item in preserve_plex_items:
+                if item.ratingKey not in existing_keys:
+                    plex_items.append(item)
+
+        label_name = labels_config.get("name", "leaving-soon")
+        existing_labeled = self.media_server.get_items_with_label(plex_library, label_name)
+        current_keys = {item.ratingKey for item in plex_items}
+        departed = [item for item in existing_labeled if item.ratingKey not in current_keys]
+        self._sync_days_left_labels(
+            plex_library,
+            plex_items,
+            departed,
+            library_config,
+            tagged_dates or {},
+            dry_run=True,
+            protected_keys=protected_keys,
+        )
+
+    def refresh_days_left_labels(self, library_config, plex_library, plex_items, tagged_dates=None, dry_run=False, protected_keys=None):
+        """Refresh countdown labels on a waiting Leaving Soon batch without rewriting collections."""
+        leaving_soon_config = library_config.get("leaving_soon") or {}
+        labels_config = leaving_soon_config.get("labels")
+        if not self._days_left_enabled(labels_config) or not self.media_server:
+            return
+        self._sync_days_left_labels(
+            plex_library,
+            list(plex_items or []),
+            [],
+            library_config,
+            tagged_dates or {},
+            dry_run=dry_run,
+            protected_keys=protected_keys,
+        )
 
     def get_library_config(self, config, show):
         return next(
@@ -1673,14 +2061,18 @@ class MediaCleaner:
 
         self.watched_collections = set()
         self._collection_membership = None
+        self._collection_membership_library = None
         if apply_last_watch_threshold_to_collections or keep_collections_together:
-            self._collection_membership = self.load_collection_membership(
+            self._store_collection_membership(
                 plex_library,
-                " and ".join(
-                    name for name, on in (
-                        ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
-                        ("keep_collections_together", keep_collections_together),
-                    ) if on
+                self.load_collection_membership(
+                    plex_library,
+                    " and ".join(
+                        name for name, on in (
+                            ("apply_last_watch_threshold_to_collections", apply_last_watch_threshold_to_collections),
+                            ("keep_collections_together", keep_collections_together),
+                        ) if on
+                    ),
                 ),
             )
 
@@ -1942,6 +2334,29 @@ class MediaCleaner:
             return self._rejected(media_data, "watch_status", "not watched, and the library only deletes watched titles")
 
         return True
+
+    def _plex_library_identity(self, plex_library):
+        """Stable identity for a Plex library section, used to key collection caches."""
+        key = getattr(plex_library, "key", None)
+        if key is not None:
+            try:
+                hash(key)
+            except TypeError:
+                return ("key", str(key))
+            return ("key", key)
+        return ("id", id(plex_library))
+
+    def _store_collection_membership(self, plex_library, membership):
+        self._collection_membership = membership
+        self._collection_membership_library = self._plex_library_identity(plex_library)
+
+    def _collection_membership_for(self, plex_library):
+        """Return cached membership only when it belongs to this Plex library."""
+        if self._collection_membership is None:
+            return None
+        if self._collection_membership_library != self._plex_library_identity(plex_library):
+            return None
+        return self._collection_membership
 
     def load_collection_membership(self, plex_library, needed_by="apply_last_watch_threshold_to_collections"):
         """Map each item's ratingKey to the titles of its Plex collections.
