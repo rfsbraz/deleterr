@@ -210,7 +210,7 @@ class TestRespectManualRemovals:
         deleterr_instance.media_server.get_items_with_label.return_value = [kept]
         deleterr_instance._get_deletion_candidates = MagicMock(return_value=[show_a, show_b])
         deleterr_instance.media_server.find_item.side_effect = (
-            lambda lib, tvdb_id=None, imdb_id=None, title=None: kept if tvdb_id == 10 else removed
+            lambda lib, tvdb_id=None, imdb_id=None, title=None, year=None: kept if tvdb_id == 10 else removed
         )
         sonarr = MagicMock()
         with patch("app.media_cleaner.library_meets_disk_space_threshold", return_value=True):
