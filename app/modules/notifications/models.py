@@ -84,6 +84,17 @@ class LibraryFailure:
 
 
 @dataclass
+class SkippedItem:
+    """A planned title that --apply left alone after re-checking the current rules."""
+
+    title: str
+    year: Optional[int]
+    library_name: str
+    reason: str
+    arr_id: Optional[int] = None
+
+
+@dataclass
 class RunResult:
     """Aggregates results from a Deleterr run."""
 
@@ -94,6 +105,7 @@ class RunResult:
     preview_items: list[DeletedItem] = field(default_factory=list)
     moving_to_archive: bool = False
     saved_items: list[DeletedItem] = field(default_factory=list)
+    skipped_items: list[SkippedItem] = field(default_factory=list)
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
     library_stats: list[LibraryStats] = field(default_factory=list)
@@ -113,6 +125,10 @@ class RunResult:
     def add_preview(self, item: DeletedItem) -> None:
         """Add a preview item to the results."""
         self.preview_items.append(item)
+
+    def add_skipped(self, item: SkippedItem) -> None:
+        """Add a planned item that apply skipped."""
+        self.skipped_items.append(item)
 
     @property
     def total_freed_bytes(self) -> int:
@@ -161,7 +177,10 @@ class RunResult:
 
     def has_content(self) -> bool:
         """Check if there's any content to report."""
-        return bool(self.deleted_items or self.moved_items or self.preview_items or self.saved_items)
+        return bool(
+            self.deleted_items or self.moved_items or self.preview_items
+            or self.saved_items or self.skipped_items
+        )
 
     @property
     def duration_seconds(self) -> Optional[float]:

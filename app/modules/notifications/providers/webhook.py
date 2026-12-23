@@ -81,6 +81,7 @@ class WebhookProvider(BaseNotificationProvider):
                 "deleted_count": len(result.deleted_items),
                 "moved_count": len(result.moved_items),
                 "preview_count": len(result.preview_items),
+                "skipped_count": len(result.skipped_items),
                 "total_freed_bytes": result.total_freed_bytes,
                 "total_freed_formatted": self.format_size(result.total_freed_bytes),
                 "total_moved_bytes": result.total_moved_bytes,
@@ -100,6 +101,16 @@ class WebhookProvider(BaseNotificationProvider):
                 "movies": [self._format_item(item) for item in result.preview_movies],
                 "shows": [self._format_item(item) for item in result.preview_shows],
             },
+            "skipped": [
+                {
+                    "title": item.title,
+                    "year": item.year,
+                    "library": item.library_name,
+                    "arr_id": item.arr_id,
+                    "reason": item.reason,
+                }
+                for item in result.skipped_items
+            ],
         }
         return payload
 

@@ -135,7 +135,7 @@ def test_new_flags_are_off_by_default_and_old_ones_keep_their_defaults():
 
     assert (args.config, args.jw_providers, args.scheduler, args.run_once) == ("/config/settings.yaml", False, False, False)
     assert (args.free_up, args.free_up_path, args.dry_run) == (None, None, False)
-    assert (args.validate, args.inventory, args.json, args.report_json) == (False, False, False, None)
+    assert (args.validate, args.inventory, args.json, args.report_json, args.apply) == (False, False, False, None, None)
 
 
 def test_skill_report_command_writes_to_stdout_only():

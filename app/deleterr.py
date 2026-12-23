@@ -34,7 +34,7 @@ from app.modules.imdb import ImdbError
 from app.modules.mdblist import MdblistError
 from app.modules.plex_watchlist import PlexWatchlistError
 from app.modules.trakt import TraktError
-from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure
+from app.modules.notifications import NotificationManager, RunResult, DeletedItem, LibraryFailure, SkippedItem
 from app.modules.tautulli import TautulliApiError
 from app.state import (
     StateManager,
@@ -102,10 +102,12 @@ def release_instance_lock():
 
 class Deleterr:
     report = None  # a DryRunReport when a dry run report was asked for
+    plan = None  # an ApplyPlan when --apply is running
 
-    def __init__(self, config, report=None):
+    def __init__(self, config, report=None, plan=None):
         self.config = config
         self.report = report
+        self.plan = plan
 
         # Initialize media server for leaving_soon feature
         ssl_verify = config.settings.get("ssl_verify", False)
@@ -117,6 +119,7 @@ class Deleterr:
 
         self.media_cleaner = MediaCleaner(config, media_server=self.media_server)
         self.media_cleaner.report = report
+        self.media_cleaner.plan = plan
         self.state_manager = StateManager()
         self.notifications = NotificationManager(config)
         self.run_result = RunResult(
@@ -873,6 +876,9 @@ class Deleterr:
             recovered_space, recovered_items = self.media_cleaner.recover_outstanding_archive_moves(
                 library, media_instance, media_type, all_data
             )
+            recovered_space, recovered_items = self.media_cleaner._plan_recovered(
+                library, recovered_space, recovered_items
+            )
 
         def with_recovered(space, deleted, preview, saved, prior, foreign):
             if not recovered_items:
@@ -1257,6 +1263,18 @@ class Deleterr:
             items_to_delete = whole_groups_only(selected, all_deletion_candidates)
             kept_ids = {id(m) for m in items_to_delete}
             held_media = [m for m in selected if id(m) not in kept_ids]
+
+        if self.plan is not None:
+            delete_ids = {item.get("id") for item in items_to_delete}
+            candidate_ids = {item.get("id") for item in all_deletion_candidates}
+            action = "move" if moves_to_archive(library) else "delete"
+            for planned in self.plan.planned_items(library, action):
+                arr_id = planned.get("arr_id")
+                if arr_id in delete_ids:
+                    continue
+                if arr_id in candidate_ids:
+                    media = next(item for item in all_deletion_candidates if item.get("id") == arr_id)
+                    self.plan.note_skip(library, media, "no longer on leaving soon")
 
         saved_space = 0
         deleted_items = []
@@ -1830,6 +1848,69 @@ class Deleterr:
     def _report_library_actions(self, library, media_type, instance, moved, deleted, preview):
         self.report.add_library(library, media_type, instance, deleted, preview, moved=moved)
 
+    def _record_plan_result(self, library, moved, deleted, media_instance, media_type):
+        """Log which planned titles were applied and which were skipped, with the reason."""
+        if self.plan is None:
+            return
+        from app.plan import ids_match
+        from app.media_cleaner import moves_to_archive
+
+        try:
+            current_items = (
+                media_instance.get_movies() if media_type == "movie" else media_instance.get_series()
+            )
+        except Exception:
+            current_items = []
+        current = {item.get("id"): item for item in current_items or []}
+        acted = {}
+        if moves_to_archive(library):
+            for item in moved:
+                acted[item.get("id")] = "move"
+            for item in deleted:
+                acted[item.get("id")] = "delete"
+            planned = (
+                [("move", item) for item in self.plan.planned_items(library, "move")]
+                + [("delete", item) for item in self.plan.planned_items(library, "delete")]
+            )
+        else:
+            for item in deleted:
+                acted[item.get("id")] = "delete"
+            planned = [("delete", item) for item in self.plan.planned_items(library, "delete")]
+
+        service = "Radarr" if media_type == "movie" else "Sonarr"
+        for action, planned_item in planned:
+            arr_id = planned_item.get("arr_id")
+            if acted.get(arr_id) == action:
+                media = current.get(arr_id) or {"id": arr_id, "title": planned_item.get("title"), "year": planned_item.get("year")}
+                self.plan.record_applied(library, media, action)
+                logger.info(
+                    "Applied %s of '%s' from library '%s'",
+                    action, planned_item.get("title"), library.get("name", "Unknown"),
+                )
+                continue
+            media = current.get(arr_id)
+            note = self.plan.skip_notes.get((library.get("name", "Unknown"), arr_id))
+            if media is None:
+                reason = f"missing from {service}"
+            elif not ids_match(planned_item, media):
+                reason = "identifiers do not match the current item"
+            elif note:
+                reason = note
+            else:
+                reason = "no longer qualifies under the current rules"
+            self.plan.record_skipped(library, planned_item, reason)
+            self.run_result.add_skipped(SkippedItem(
+                title=planned_item.get("title") or "Unknown",
+                year=planned_item.get("year"),
+                library_name=library.get("name", "Unknown"),
+                reason=reason,
+                arr_id=arr_id,
+            ))
+            logger.info(
+                "Skipped planned %s of '%s' in library '%s': %s",
+                action, planned_item.get("title"), library.get("name", "Unknown"), reason,
+            )
+
     def _preview_for_report(self, preview, archive_preview):
         """Include archive-stage previews in the dry-run report.
 
@@ -1857,6 +1938,9 @@ class Deleterr:
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
+                if self.plan is not None and not self.plan.has_library(library):
+                    logger.info(f"Skipping library '{library_name}': not in the plan")
+                    continue
                 logger.info(f"[{idx}/{total_libraries}] Processing library '{library_name}'")
                 library_start = time.time()
 
@@ -1895,9 +1979,18 @@ class Deleterr:
                     moved_space += self._items_size(moved, "movie")
 
                     self._record_library_actions(moved, deleted, library_name, name, "movie")
+                    self._record_plan_result(library, moved, deleted, radarr, "movie")
                     self._refresh_archive_leaving_soon(archive_refresh)
 
-                    if leaving_soon_config and preview is not None:
+                    if self.plan is not None:
+                        # Apply executes the reviewed titles only. It does not tag
+                        # new Leaving Soon items or rewrite collections for titles
+                        # that were not in the plan.
+                        if leaving_soon_config:
+                            logger.info(
+                                f"Apply leaves Leaving Soon tagging unchanged for library '{library_name}'"
+                            )
+                    elif leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
                         # preview=None means all items are waiting - collection/state already correct
@@ -1966,6 +2059,9 @@ class Deleterr:
             all_preview = []
             for idx, library in enumerate(libraries_for_instance, 1):
                 library_name = library.get("name", "Unknown")
+                if self.plan is not None and not self.plan.has_library(library):
+                    logger.info(f"Skipping library '{library_name}': not in the plan")
+                    continue
                 logger.info(f"[{idx}/{total_libraries}] Processing library '{library_name}'")
                 library_start = time.time()
 
@@ -2004,9 +2100,18 @@ class Deleterr:
                     moved_space += self._items_size(moved, "show")
 
                     self._record_library_actions(moved, deleted, library_name, name, "show")
+                    self._record_plan_result(library, moved, deleted, sonarr, "show")
                     self._refresh_archive_leaving_soon(archive_refresh)
 
-                    if leaving_soon_config and preview is not None:
+                    if self.plan is not None:
+                        # Apply executes the reviewed titles only. It does not tag
+                        # new Leaving Soon items or rewrite collections for titles
+                        # that were not in the plan.
+                        if leaving_soon_config:
+                            logger.info(
+                                f"Apply leaves Leaving Soon tagging unchanged for library '{library_name}'"
+                            )
+                    elif leaving_soon_config and preview is not None:
                         # Process leaving_soon feature - tag preview items for next run
                         # Don't add to all_preview as these items are being tagged, not deleted
                         # preview=None means all items are waiting - collection/state already correct
@@ -2445,6 +2550,12 @@ class Deleterr:
             for item in self.run_result.moved_items:
                 logger.info(f"  Moved: {item.format_title_with_library()} ({logger.format_size(item.size_bytes)})")
 
+        total_skipped = len(self.run_result.skipped_items)
+        if total_skipped:
+            logger.info(f"Total planned items skipped: {total_skipped}")
+            for item in self.run_result.skipped_items:
+                logger.info(f"  Skipped: [{item.library_name}] {item.title} ({item.reason})")
+
         if total_preview > 0:
             logger.info(f"Total items previewed: {total_preview}")
 
@@ -2601,6 +2712,17 @@ def build_parser(add_help=True):
             "deleted, which rule caught each title and what an exclusion kept. Use '-' for stdout."
         ),
     )
+    parser.add_argument(
+        "--apply",
+        dest="apply",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Execute a plan written by --dry-run --report-json. Only titles in the plan are deleted or moved, "
+            "and each one is checked again against the current config. Combine with --dry-run to preview. "
+            "A successful real apply deletes the plan file."
+        ),
+    )
     return parser
 
 
@@ -2678,6 +2800,61 @@ def main():
             report.failures(run.library_failures)
             report.write(report_target)
             sys.exit(1 if run.library_failures else 0)
+
+    if args.apply is not None:
+        if not str(args.apply).strip():
+            parser.error("--apply needs a file path")
+        blocked = [
+            name for name, on in (
+                ("--validate", args.validate),
+                ("--inventory", args.inventory),
+                ("--free-up", args.free_up),
+                ("--scheduler", args.scheduler),
+                ("--report-json", args.report_json is not None),
+                ("--jw-providers", args.jw_providers),
+                ("--json", args.json),
+                ("--free-up-path", args.free_up_path is not None),
+            ) if on
+        ]
+        if blocked:
+            parser.error("--apply cannot be combined with " + ", ".join(blocked))
+        from app.plan import PlanError, load_plan, match_plan
+
+        try:
+            plan_document = load_plan(args.apply)
+        except PlanError as err:
+            logger.error(str(err))
+            sys.exit(1)
+
+        config = load_config(args.config)
+        # --apply executes the reviewed plan. --dry-run --apply previews it.
+        config.settings["dry_run"] = bool(args.dry_run)
+        config.validate()
+        try:
+            plan = match_plan(plan_document, config.settings)
+        except PlanError as err:
+            logger.error(str(err))
+            sys.exit(1)
+
+        if not acquire_instance_lock():
+            logger.warning("Another deleterr instance is already running!")
+            logger.warning("Exiting to prevent duplicate runs.")
+            sys.exit(1)
+
+        logger.info("Applying plan %s", args.apply)
+        run = Deleterr(config, plan=plan)
+        if run.has_fatal_errors():
+            hang_on_error(
+                "All libraries failed due to configuration errors. "
+                "Please check your settings.yaml and fix the errors above."
+            )
+        if not args.dry_run and not run.library_failures:
+            try:
+                plan.consume(args.apply)
+                logger.info("Deleted plan file %s", args.apply)
+            except OSError as err:
+                logger.warning("Could not delete plan file %s: %s", args.apply, err)
+        sys.exit(1 if run.library_failures else 0)
 
     # An unset shell variable must not turn into "no restriction".
     if args.free_up_path is not None and not args.free_up_path.strip():

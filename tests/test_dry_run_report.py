@@ -160,9 +160,11 @@ class TestReportContent:
         films = library_report(report)
         assert films["instance"] == "Radarr Test"
         assert films["type"] == "movie"
+        assert films["action_mode"] == "delete"
         assert titles(films["would_delete"]) == ["Old Western"]
         assert titles(films["next_up"]) == ["Dusty Comedy", "Another Old"]
         assert films["would_delete"][0]["size_bytes"] == 1000
+        assert films["would_delete"][0]["arr_id"] == 1
 
     def test_each_title_says_which_conditions_caught_it(self):
         report = DryRunReport()
@@ -387,6 +389,7 @@ class TestReportContent:
 
         document = json.loads(json.dumps(report.to_dict()))
 
+        assert document["plan_version"] == 1
         assert document["dry_run"] is True
         assert document["failed_libraries"] == []
 
