@@ -43,3 +43,7 @@ SETTINGS_PER_INSTANCE = {
 # Plex collection members (keep_collections_together). The value is the
 # collection label shown in logs and notifications.
 COLLECTION_GROUP_KEY = "_collection_group"
+
+# Key set on a candidate dict with the rating key of the Plex item the rules
+# were checked against. Leaving Soon tags and deletes by this item.
+PLEX_RATING_KEY = "_plex_rating_key"
