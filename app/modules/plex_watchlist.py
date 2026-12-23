@@ -3,8 +3,9 @@
 
 The owner's watchlist is read from Plex Discover. Friends' watchlists are read
 through the Plex community GraphQL API, the same approach Watchlistarr and
-Pulsarr use. Plex does not give the owner token a reliable way to read every
-account that can see the server:
+Pulsarr use. Only friends the configured server is shared with count. Plex does
+not give the owner token a reliable way to read every account that can see the
+server:
 
 - Managed / restricted Plex Home users have no Discover watchlist.
 - Shared users who are not Plex friends cannot be queried.
@@ -14,6 +15,7 @@ A fetch error is raised as ``PlexWatchlistError`` so callers skip the library
 instead of treating the watchlist as empty.
 """
 
+import re
 from xml.etree import ElementTree
 
 import requests
@@ -27,6 +29,7 @@ PAGE_SIZE = 100
 REQUEST_TIMEOUT = 30
 MAX_PAGES = 10_000
 METADATA_BATCH_SIZE = 50
+AVATAR_UUID = re.compile(r"/users/([^/]+)/avatar")
 
 FRIENDS_QUERY = """
 query GetAllFriends {
@@ -67,8 +70,9 @@ def empty_watchlist_index():
 class PlexWatchlist:
     """Fetch watchlists the configured Plex token can read."""
 
-    def __init__(self, token):
+    def __init__(self, token, server_id):
         self.token = token
+        self.server_id = server_id
         self._index = None
         self._unread_users_logged = False
 
@@ -83,6 +87,10 @@ class PlexWatchlist:
     def _load_index(self):
         if not self.token:
             raise PlexWatchlistError("Plex token is missing, so watchlists cannot be read")
+        if not self.server_id:
+            raise PlexWatchlistError(
+                "Plex server ID is missing, so friends with access cannot be identified"
+            )
 
         owner = self._fetch_owner()
         index = {"movie": empty_watchlist_index(), "show": empty_watchlist_index()}
@@ -97,7 +105,15 @@ class PlexWatchlist:
             f"Loaded {len(owner_items)} titles from the Plex watchlist of {owner_label}"
         )
 
-        friends = self._fetch_friends()
+        server_users = self._fetch_server_users()
+        server_user_keys = set().union(*(_user_keys(user) for user in server_users))
+        all_friends = self._fetch_friends()
+        friends = [
+            friend for friend in all_friends if _user_keys(friend) & server_user_keys
+        ]
+        logger.info(
+            f"{len(friends)} of {len(all_friends)} Plex friends have access to this server"
+        )
         for friend in friends:
             user_id = friend["id"]
             if user_id in seen_users:
@@ -110,7 +126,7 @@ class PlexWatchlist:
                 f"Loaded {len(friend_items)} titles from the Plex watchlist of {label}"
             )
 
-        self._log_unreadable_users(owner, seen_users)
+        self._log_unreadable_users(owner, seen_users, friends, server_users)
         movie_count = _index_size(index["movie"])
         show_count = _index_size(index["show"])
         logger.info(
@@ -329,7 +345,7 @@ class PlexWatchlist:
             raise PlexWatchlistError("Plex community API response had no data")
         return data
 
-    def _log_unreadable_users(self, owner, seen_users):
+    def _log_unreadable_users(self, owner, seen_users, friends, server_users):
         if self._unread_users_logged:
             return
         self._unread_users_logged = True
@@ -343,22 +359,22 @@ class PlexWatchlist:
                     unread.append(f"{name} (managed home user, no watchlist)")
                 elif uuid and uuid not in seen_users:
                     unread.append(f"{name} (home user is not a Plex friend)")
-            owner_id = str(owner.get("id") or "")
-            for user in self._list_shared_users():
-                uuid = user.get("uuid")
-                user_id = str(user.get("id") or "")
-                name = user.get("title") or user.get("username") or uuid or "shared user"
-                if user_id and user_id == owner_id:
-                    continue
-                if uuid and uuid in seen_users:
-                    continue
-                unread.append(f"{name} (shared user is not a Plex friend)")
         except PlexWatchlistError as e:
             logger.warning(
                 f"Could not list every Plex user while checking watchlists: {e}. "
                 "Readable owner and friend watchlists are still used."
             )
-            return
+        owner_id = str(owner.get("id") or "")
+        friend_keys = set().union(*(_user_keys(friend) for friend in friends))
+        for user in server_users:
+            user_id = str(user.get("id") or "")
+            if user_id and user_id == owner_id:
+                continue
+            # Home users are covered by the home user list above.
+            if str(user.get("home")) == "1" or _user_keys(user) & friend_keys:
+                continue
+            name = user.get("title") or user.get("username") or "shared user"
+            unread.append(f"{name} (shared user is not a Plex friend)")
         if unread:
             logger.warning(
                 "Plex watchlist exclusion cannot read every server user. "
@@ -371,9 +387,17 @@ class PlexWatchlist:
         response = self._request("GET", f"{PLEX_TV_BASE}/api/v2/home/users")
         return _parse_user_list(response, "users")
 
-    def _list_shared_users(self):
+    def _fetch_server_users(self):
+        """Return the users the configured server is shared with."""
         response = self._request("GET", f"{PLEX_TV_BASE}/api/users")
-        return _parse_user_list(response, "User")
+        users = []
+        for user in _parse_user_list(response, "User"):
+            servers = user.get("Server") or []
+            if not isinstance(servers, list) or not all(isinstance(s, dict) for s in servers):
+                raise PlexWatchlistError("Plex user list response was malformed")
+            if any(server.get("machineIdentifier") == self.server_id for server in servers):
+                users.append(user)
+        return users
 
     def _add_items(self, index, items, user_label):
         for item in items:
@@ -401,6 +425,22 @@ class PlexWatchlist:
                     f"Could not identify watchlist title '{item.get('title', 'unknown')}' "
                     f"for {user_label}"
                 )
+
+
+def _user_keys(user):
+    """Return the keys that identify one account in both Plex user APIs.
+
+    /api/users has no UUID field, but the avatar URL contains it.
+    """
+    keys = set()
+    avatar = AVATAR_UUID.search(user.get("thumb") or "")
+    uuid = avatar.group(1) if avatar else user.get("id")
+    if uuid:
+        keys.add(("uuid", str(uuid).lower()))
+    username = (user.get("username") or "").strip().lower()
+    if username:
+        keys.add(("username", username))
+    return keys
 
 
 def _index_size(bucket):
@@ -435,6 +475,8 @@ def _parse_user_list(response, key):
         if isinstance(payload, list):
             return [item for item in payload if isinstance(item, dict)]
         if isinstance(payload, dict):
+            if not {key, "users", "User"} & payload.keys():
+                raise PlexWatchlistError("Plex user list response was malformed")
             users = payload.get(key) or payload.get("users") or payload.get("User") or []
             if isinstance(users, dict):
                 users = [users]
@@ -446,9 +488,13 @@ def _parse_user_list(response, key):
         root = ElementTree.fromstring(text)
     except ElementTree.ParseError as e:
         raise PlexWatchlistError("Plex user list response was not valid XML") from e
+    if root.tag != "MediaContainer":
+        raise PlexWatchlistError("Plex user list response was malformed")
     users = []
     for node in list(root):
-        users.append({k: v for k, v in node.attrib.items()})
+        user = dict(node.attrib)
+        user["Server"] = [dict(server.attrib) for server in node.findall("Server")]
+        users.append(user)
     return users
 
 

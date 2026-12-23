@@ -1,6 +1,6 @@
 # Plex Watchlists
 
-Protect media that someone has added to a Plex watchlist. When `exclude.plex_watchlist` is true, Deleterr keeps a title if it is on the watchlist of the Plex token owner or of a Plex friend whose watchlist that account can read.
+Protect media that someone has added to a Plex watchlist. When `exclude.plex_watchlist` is true, Deleterr keeps a title if it is on the watchlist of the Plex token owner or of a Plex friend who has access to your server and whose watchlist that account can read.
 
 The option is off by default. Configs that omit it behave as before.
 
@@ -24,14 +24,15 @@ Plex does not give one server token a complete view of every account that can op
 | Account | Covered? |
 |---------|----------|
 | Token owner | Yes |
-| Plex friend whose watchlist is visible to the owner | Yes |
+| Plex friend with access to the server whose watchlist is visible to the owner | Yes |
 | Plex friend whose watchlist is private | No. Plex can return an empty list, and Deleterr cannot tell that from a truly empty watchlist |
+| Plex friend without access to the server | No. Their watchlist is not read |
 | Shared user who is not a Plex friend | No |
 | Managed / restricted Plex Home user | No. Those accounts have no Discover watchlist |
 
 Friends need **Friends' Watchlists** set to Friends or Friends of Friends in Plex privacy settings. Shared users who should be covered need to be friends with the token owner.
 
-If Deleterr cannot list friends, or cannot read a watchlist it tried to fetch, it skips that library for the run instead of treating the watchlist as empty. That keeps protected titles from being deleted when the exclusion cannot be verified.
+If Deleterr cannot list friends, cannot check who has access to the server, or cannot read a watchlist it tried to fetch, it skips that library for the run instead of treating the watchlist as empty. That keeps protected titles from being deleted when the exclusion cannot be verified.
 
 ## Matching
 
