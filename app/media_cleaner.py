@@ -1302,7 +1302,7 @@ class MediaCleaner:
 
         return items_to_delete
 
-    def process_leaving_soon(self, library_config, plex_library, items_to_tag, media_type, deletion_date=None, preserve_plex_items=None, tagged_dates=None, protected_keys=None):
+    def process_leaving_soon(self, library_config, plex_library, items_to_tag, media_type, deletion_date=None, preserve_plex_items=None, tagged_dates=None, protected_keys=None, sync_days_left=True):
         """
         Update leaving soon collection and labels for preview items.
 
@@ -1320,6 +1320,9 @@ class MediaCleaner:
             tagged_dates: Optional {rating_key: iso timestamp} map used for days-left labels.
             protected_keys: Rating keys owned by a sibling rule. Countdown writes and
                             leftover cleanup must leave these items untouched.
+            sync_days_left: When False, write only the base Leaving Soon label. Callers
+                            that confirm death-row membership afterwards should sync
+                            countdown labels themselves.
 
         Returns:
             List of resolved Plex items (same order as items_to_tag, None for unresolved)
@@ -1387,7 +1390,7 @@ class MediaCleaner:
             self._update_leaving_soon_labels(
                 plex_library, all_collection_items, labels_config,
                 library_config=library_config, tagged_dates=tagged_dates,
-                protected_keys=protected_keys,
+                protected_keys=protected_keys, sync_days_left=sync_days_left,
             )
 
         return resolved_plex_items
@@ -1456,7 +1459,7 @@ class MediaCleaner:
             return False
         return bool(labels_config.get("days_left"))
 
-    def _update_leaving_soon_labels(self, plex_library, plex_items, labels_config, library_config=None, tagged_dates=None, protected_keys=None):
+    def _update_leaving_soon_labels(self, plex_library, plex_items, labels_config, library_config=None, tagged_dates=None, protected_keys=None, sync_days_left=True):
         """
         Update leaving soon labels on media items.
 
@@ -1507,7 +1510,7 @@ class MediaCleaner:
             else:
                 logger.debug(f"No items had '{label_name}' label to clear")
 
-        if days_left_on:
+        if days_left_on and sync_days_left:
             if dry_run:
                 logger.info(
                     "[DRY-RUN] Skipping Plex days-left label writes for library '%s'",
@@ -1666,9 +1669,20 @@ class MediaCleaner:
             desired[key] = days_left_label_name(days)
         return desired
 
-    def _apply_days_left_label(self, item, desired, dry_run):
+    def _base_leaving_soon_label(self, library_config):
+        labels_config = ((library_config or {}).get("leaving_soon") or {}).get("labels") or {}
+        if not isinstance(labels_config, dict):
+            return None
+        return labels_config.get("name", "leaving-soon")
+
+    def _apply_days_left_label(self, item, desired, dry_run, base_label=None):
         current = self._days_left_labels_on_item(item)
         stale = [tag for tag in current if tag != desired]
+        if base_label:
+            stale = [
+                tag for tag in stale
+                if str(tag).lower() != str(base_label).lower()
+            ]
         for tag in stale:
             if dry_run:
                 logger.info(
@@ -1698,8 +1712,10 @@ class MediaCleaner:
                     getattr(item, "title", "Unknown"),
                 )
 
-    def _clear_days_left_labels(self, item, dry_run):
+    def _clear_days_left_labels(self, item, dry_run, base_label=None):
         for tag in self._days_left_labels_on_item(item):
+            if base_label and str(tag).lower() == str(base_label).lower():
+                continue
             if dry_run:
                 logger.info(
                     "[DRY-RUN] Would remove label '%s' from '%s'",
@@ -1746,6 +1762,7 @@ class MediaCleaner:
             plex_library, owned_items, library_config, tagged_dates
         )
         current_keys = {item.ratingKey for item in plex_items}
+        base_label = self._base_leaving_soon_label(library_config)
 
         for item in owned_items:
             key = str(item.ratingKey)
@@ -1753,7 +1770,7 @@ class MediaCleaner:
             if label is None:
                 # No deadline: leave any existing countdown labels alone rather than guessing.
                 continue
-            self._apply_days_left_label(item, label, dry_run)
+            self._apply_days_left_label(item, label, dry_run, base_label=base_label)
 
         seen = set()
         leftovers = list(departed_items) + self._items_with_days_left_labels(plex_library)
@@ -1762,7 +1779,7 @@ class MediaCleaner:
             if key in current_keys or key in seen or str(key) in protected:
                 continue
             seen.add(key)
-            self._clear_days_left_labels(item, dry_run)
+            self._clear_days_left_labels(item, dry_run, base_label=base_label)
 
     def preview_days_left_labels(self, library_config, plex_library, items_to_tag, tagged_dates=None, preserve_plex_items=None, protected_keys=None):
         """Log days-left label changes for a dry run without writing to Plex."""

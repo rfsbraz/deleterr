@@ -592,3 +592,96 @@ class TestDaysLeftDeleterrWiring:
         kwargs = deleterr.media_cleaner.process_leaving_soon.call_args.kwargs
         assert kwargs["protected_keys"] == {"2"}
         assert kwargs["tagged_dates"] == tagged["rule-a"]
+        assert kwargs["sync_days_left"] is False
+
+    def test_countdown_written_only_after_death_row_confirmation(self, media_server):
+        config = MagicMock(settings={
+            "dry_run": False,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        item = _item(1, "New Movie")
+        media_server.find_item.return_value = item
+        tagged = {"rule-a": {}}
+        deleterr = _deleterr([rule], tagged, media_cleaner=cleaner)
+        deleterr.notifications = MagicMock()
+        deleterr.notifications.is_leaving_soon_enabled.return_value = False
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+        deleterr.state_manager.get_tagged_dates.side_effect = (
+            lambda key: dict(tagged.get(key, {}))
+        )
+        deleterr._get_death_row_items = MagicMock(return_value=[item])
+
+        deleterr._process_library_leaving_soon(
+            rule, [{"title": "New Movie", "year": 2020}], "movie"
+        )
+
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert "leaving-soon" in added
+        assert "leaving-7d" in added
+
+    def test_failed_death_row_confirmation_skips_countdown_writes(self, media_server):
+        config = MagicMock(settings={
+            "dry_run": False,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        item = _item(1, "New Movie")
+        media_server.find_item.return_value = item
+        tagged = {"rule-a": {}}
+        deleterr = _deleterr([rule], tagged, media_cleaner=cleaner)
+        deleterr.notifications = MagicMock()
+        deleterr.notifications.is_leaving_soon_enabled.return_value = False
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+
+        def failed_read(library, plex_library):
+            deleterr._death_row_read_failed = True
+            return []
+
+        deleterr._get_death_row_items = failed_read
+
+        deleterr._process_library_leaving_soon(
+            rule, [{"title": "New Movie", "year": 2020}], "movie"
+        )
+
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert "leaving-soon" in added
+        assert "leaving-7d" not in added
+
+    def test_unconfirmed_tag_does_not_get_countdown_label(self, media_server):
+        config = MagicMock(settings={
+            "dry_run": False,
+            "scheduler": {},
+            "plex": {"url": "http://localhost:32400", "token": "test_token"},
+            "tautulli": {"url": "http://localhost:8181", "api_key": "test_api_key"},
+        })
+        with patch("app.media_cleaner.PlexServer", return_value=MagicMock()):
+            cleaner = MediaCleaner(config, media_server=media_server)
+        rule = _rule("rule-a")
+        item = _item(1, "New Movie")
+        media_server.find_item.return_value = item
+        tagged = {"rule-a": {}}
+        deleterr = _deleterr([rule], tagged, media_cleaner=cleaner)
+        deleterr.notifications = MagicMock()
+        deleterr.notifications.is_leaving_soon_enabled.return_value = False
+        plex_library = _plex_library("movies")
+        deleterr.media_server.get_library.return_value = plex_library
+        deleterr._get_death_row_items = MagicMock(return_value=[])
+
+        deleterr._process_library_leaving_soon(
+            rule, [{"title": "New Movie", "year": 2020}], "movie"
+        )
+
+        added = [call.args[1] for call in media_server.add_label.call_args_list]
+        assert "leaving-soon" in added
+        assert "leaving-7d" not in added

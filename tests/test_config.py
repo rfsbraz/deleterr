@@ -696,3 +696,24 @@ class TestLeavingSoonStateKeyValidation:
         }
         with pytest.raises(SystemExit):
             Config(settings).validate_leaving_soon_state_keys()
+
+
+class TestLeavingSoonDaysLeftValidation:
+    def test_reserved_countdown_base_label_is_rejected_when_days_left_on(self):
+        library = {
+            "name": "Movies",
+            "leaving_soon": {
+                "labels": {"name": "leaving-7d", "days_left": True},
+            },
+        }
+        with pytest.raises(SystemExit):
+            Config({"libraries": [library]}).validate_leaving_soon(library)
+
+    def test_reserved_countdown_base_label_allowed_when_days_left_off(self):
+        library = {
+            "name": "Movies",
+            "leaving_soon": {
+                "labels": {"name": "leaving-7d", "days_left": False},
+            },
+        }
+        assert Config({"libraries": [library]}).validate_leaving_soon(library)

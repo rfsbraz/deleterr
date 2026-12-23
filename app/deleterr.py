@@ -280,6 +280,47 @@ class Deleterr:
                 protected_keys=(context or {}).get("protected_keys"),
             )
 
+    def _sync_confirmed_days_left_labels(
+        self,
+        library,
+        plex_library,
+        death_row_plex_items,
+        foreign_plex_items,
+        death_row_read_failed,
+    ):
+        """Write countdown labels only after Plex confirms death-row membership."""
+        if not self._rule_days_left_enabled(library):
+            return
+        if death_row_read_failed:
+            logger.warning(
+                "Skipping days-left label sync for '%s' because the death-row "
+                "read failed; countdown labels stay unchanged until Plex can be read again",
+                library.get("name", "Unknown"),
+            )
+            return
+        state_key = self._leaving_soon_state_key(library)
+        context = self._days_left_label_context(library, state_key, False)
+        protected = set(context["protected_keys"])
+        protected.update(
+            str(getattr(item, "ratingKey", ""))
+            for item in (foreign_plex_items or [])
+            if getattr(item, "ratingKey", None) is not None
+        )
+        plex_items = [
+            item for item in (death_row_plex_items or [])
+            if str(getattr(item, "ratingKey", "")) not in protected
+        ]
+        refresh_fn = getattr(self.media_cleaner, "refresh_days_left_labels", None)
+        if callable(refresh_fn):
+            refresh_fn(
+                library,
+                plex_library,
+                plex_items,
+                tagged_dates=context["tagged_dates"],
+                dry_run=False,
+                protected_keys=protected,
+            )
+
     def _refresh_waiting_days_left_labels(self, library, death_row_plex_items, foreign_plex_items):
         """Update countdown labels while a duration batch is waiting, without rewriting collections."""
         if not self._rule_days_left_enabled(library):
@@ -1525,6 +1566,7 @@ class Deleterr:
             preserve_plex_items=foreign_plex_items,
             tagged_dates=tagged_dates_for_labels,
             protected_keys=days_left_context.get("protected_keys"),
+            sync_days_left=False,
         )
 
         # Re-read what actually made it onto the death row in Plex. The collection /
@@ -1597,6 +1639,14 @@ class Deleterr:
             )
         else:
             self.state_manager.cleanup_library(state_key, active_keys)
+
+        self._sync_confirmed_days_left_labels(
+            library,
+            plex_library,
+            current_death_row,
+            foreign_plex_items,
+            death_row_read_failed,
+        )
 
         # Determine which items to notify about
         if not self.notifications.is_leaving_soon_enabled():

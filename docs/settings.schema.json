@@ -656,7 +656,7 @@
         },
         "days_left": {
           "default": false,
-          "description": "Also write a per-item leaving-<N>d label with whole days remaining until deletion, for Kometa overlays. Off by default. Requires labels.name (the default leaving-soon label counts). Updated each run and removed when the item leaves Leaving Soon",
+          "description": "Also write a per-item leaving-<N>d label with whole days remaining until deletion, for Kometa overlays. Off by default. Requires labels.name (the default leaving-soon label counts). labels.name cannot itself be a leaving-<N>d countdown label. Updated each run and removed when the item leaves Leaving Soon",
           "title": "Days Left",
           "type": "boolean"
         }

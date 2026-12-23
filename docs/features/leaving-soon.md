@@ -133,13 +133,15 @@ leaving_soon:
 
 ### Days-left labels for Kometa overlays
 
-Set `leaving_soon.labels.days_left: true` together with `leaving_soon.labels.name`. Deleterr then writes one extra label per Leaving Soon item, `leaving-<N>d`, where `<N>` is the whole days remaining until that item's deletion deadline. The count uses the same one-hour tolerance as Leaving Soon due-date checks, then floors to whole days and clamps at `0`, so a newly tagged `7d` item starts at `leaving-7d` and deletion day or overdue items show `leaving-0d`. Each run replaces a stale `leaving-<M>d` label so an item never keeps more than one countdown label. The countdown label is removed when the item leaves Leaving Soon (watched, excluded, deleted, or removed from the collection or base label). Labels that do not match `leaving-<N>d` exactly are left alone.
+Set `leaving_soon.labels.days_left: true` together with `leaving_soon.labels.name`. `labels.name` cannot itself be a `leaving-<N>d` countdown label, because each run replaces those labels. Deleterr then writes one extra label per Leaving Soon item, `leaving-<N>d`, where `<N>` is the whole days remaining until that item's deletion deadline. The count uses the same one-hour tolerance as Leaving Soon due-date checks, then floors to whole days and clamps at `0`, so a newly tagged `7d` item starts at `leaving-7d` and deletion day or overdue items show `leaving-0d`. Each run replaces a stale `leaving-<M>d` label so an item never keeps more than one countdown label. The countdown label is removed when the item leaves Leaving Soon (watched, excluded, deleted, or removed from the collection or base label). Labels that do not match `leaving-<N>d` exactly are left alone.
 
 The deadline is the same one notifications and the collection description use: `tagged_at + duration` when `duration` is set, otherwise the next scheduler run. If neither a duration nor a schedule can produce a deadline, Deleterr skips the countdown label and logs why, leaving any previous countdown label unchanged. Turning `days_left` off, or removing `leaving_soon`, does not remove existing `leaving-<N>d` labels.
 
 With `keep_collections_together`, movies that share a Plex collection use the latest due date in that collection. That way a film tagged earlier does not sit at `leaving-0d` while the rest of the collection is still waiting.
 
 When two Leaving Soon rules share a Plex library, each rule writes countdown labels only for the items it owns and leaves a sibling rule's `leaving-<N>d` labels alone.
+
+Countdown labels are written only after Plex confirms the item is on the Leaving Soon death row. If that confirmation read fails, existing countdown labels stay unchanged.
 
 Dry runs never write or remove these labels. The log lists the labels that would change.
 

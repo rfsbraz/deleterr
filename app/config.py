@@ -1050,6 +1050,17 @@ class Config:
                 "requires leaving_soon.labels.name"
             )
 
+        if isinstance(labels, dict) and labels.get("days_left"):
+            from app.media_cleaner import is_days_left_label
+
+            label_name = labels.get("name", "leaving-soon")
+            if label_name and is_days_left_label(str(label_name).lower()):
+                self.log_and_exit(
+                    f"leaving_soon.labels.name '{label_name}' in library "
+                    f"'{library.get('name')}' cannot be a leaving-<N>d countdown label "
+                    "when leaving_soon.labels.days_left is enabled"
+                )
+
         return True
 
     def validate_leaving_soon_state_keys(self):

@@ -55,6 +55,15 @@ class TestLeavingSoonLabelConfig:
         config = LeavingSoonLabelConfig(name="leaving-soon", days_left=True)
         assert config.days_left is True
 
+    def test_days_left_rejects_reserved_countdown_base_label(self):
+        """A leaving-<N>d base label would be stripped when the countdown refreshes."""
+        with pytest.raises(ValidationError, match="leaving-<N>d"):
+            LeavingSoonLabelConfig(name="leaving-7d", days_left=True)
+
+    def test_reserved_countdown_name_allowed_when_days_left_off(self):
+        config = LeavingSoonLabelConfig(name="leaving-7d", days_left=False)
+        assert config.name == "leaving-7d"
+
 
 class TestLeavingSoonConfig:
     """Tests for LeavingSoonConfig model."""
