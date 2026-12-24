@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.8](https://github.com/rfsbraz/deleterr/compare/v0.3.7...v0.3.8) (2026-12-23)
+
+
+### Features
+
+* add a move action that sends media to an archive root folder ([#485](https://github.com/rfsbraz/deleterr/issues/485)) ([c5cf309](https://github.com/rfsbraz/deleterr/commit/c5cf309d53f1739e09615b1872e60b2b2ff50d6a))
+* **cli:** add --apply to execute a dry-run plan file ([#493](https://github.com/rfsbraz/deleterr/issues/493)) ([d01b87d](https://github.com/rfsbraz/deleterr/commit/d01b87d70b478b24101ce389749eb5ba1bca3d77))
+* **leaving-soon:** keep titles that were removed from Leaving Soon ([#480](https://github.com/rfsbraz/deleterr/issues/480)) ([45c12e0](https://github.com/rfsbraz/deleterr/commit/45c12e09cfcc53c682d14da8b6a6dc4a21915d7a))
+
+
+### Bug Fixes
+
+* **leaving-soon:** tag the Plex item the rules matched ([#495](https://github.com/rfsbraz/deleterr/issues/495)) ([3650a55](https://github.com/rfsbraz/deleterr/commit/3650a554ce40f2164177feab2ea109ecec216be8))
+* **plex-watchlist:** only count friends who have access to the server ([#491](https://github.com/rfsbraz/deleterr/issues/491)) ([6fc99de](https://github.com/rfsbraz/deleterr/commit/6fc99dea6351649bab503aad2b05a62af3c56d25))
+
 ## [0.3.7](https://github.com/rfsbraz/deleterr/compare/v0.3.6...v0.3.7) (2026-12-23)
 
 
