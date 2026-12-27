@@ -1084,3 +1084,60 @@ class TestDeletedItemHistory:
         assert find_watched_data(older_movie, WatchActivityIndex(movie_activity)) is not None
         assert find_watched_data(remake_movie, movie_activity) is None
         assert find_watched_data(remake_movie, WatchActivityIndex(movie_activity)) is None
+
+    def test_retained_guid_reattaches_renamed_library_item(
+        self, provider, mock_plex_server
+    ):
+        """A leftover GUID still identifies a current item after its title changed."""
+        from app.media_cleaner import WatchActivityIndex, find_watched_data
+
+        played = datetime(2025, 6, 1)
+        viewed_at = str(int(played.timestamp()))
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(
+                grandparentTitle="Old Show Title",
+                grandparentYear="2009",
+                guid="plex://episode/old",
+                grandparentGuid="plex://show/abc",
+                viewedAt=viewed_at,
+            ),
+        ]
+        renamed_show = _library_show(
+            title="New Show Title", rating_key=300, guid="plex://show/abc", year=2009
+        )
+        remake_show = _library_show(
+            title="Old Show Title", rating_key=301, guid="plex://show/remake", year=2009
+        )
+
+        show_activity = provider.get_activity(
+            "2", library_items=[renamed_show, remake_show]
+        )
+
+        assert find_watched_data(renamed_show, show_activity) is not None
+        assert find_watched_data(renamed_show, WatchActivityIndex(show_activity)) is not None
+        assert find_watched_data(remake_show, show_activity) is None
+        assert find_watched_data(remake_show, WatchActivityIndex(show_activity)) is None
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(
+                title="Old Movie Title",
+                year="2020",
+                guid="plex://movie/abc",
+                viewedAt=viewed_at,
+            ),
+        ]
+        renamed_movie = _library_movie(
+            title="New Movie Title", rating_key=77, guid="plex://movie/abc", year=2020
+        )
+        remake_movie = _library_movie(
+            title="Old Movie Title", rating_key=78, guid="plex://movie/remake", year=2020
+        )
+
+        movie_activity = provider.get_activity(
+            "1", library_items=[renamed_movie, remake_movie]
+        )
+
+        assert find_watched_data(renamed_movie, movie_activity) is not None
+        assert find_watched_data(renamed_movie, WatchActivityIndex(movie_activity)) is not None
+        assert find_watched_data(remake_movie, movie_activity) is None
+        assert find_watched_data(remake_movie, WatchActivityIndex(movie_activity)) is None
