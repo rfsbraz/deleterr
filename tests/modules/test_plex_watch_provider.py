@@ -816,3 +816,80 @@ class TestDeletedItemHistory:
 
         assert watched is not None
         assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_surviving_parent_key_still_fails_safe(self, provider, mock_plex_server):
+        """A season key means the episode metadata is still live."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(parentKey="/library/metadata/150"),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="Modern Family"):
+            provider.get_activity("2", library_items=[_library_show()])
+
+    def test_deleted_play_before_same_title_show_premiere_does_not_reattach(
+        self, provider, mock_plex_server
+    ):
+        """An older play must not mark a later same-titled remake as watched."""
+        from app.media_cleaner import find_watched_data
+
+        played = datetime(2010, 6, 1)
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt=str(int(played.timestamp()))),
+        ]
+        remake = _library_show(rating_key=300, guid="plex://show/remake", year=2020)
+
+        activity = provider.get_activity("2", library_items=[remake])
+
+        assert activity
+        assert find_watched_data(remake, activity) is None
+
+    def test_deleted_play_with_different_show_year_does_not_reattach(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentYear="2009", viewedAt="1759500000"),
+        ]
+        remake = _library_show(rating_key=300, guid="plex://show/remake", year=2020)
+
+        activity = provider.get_activity("2", library_items=[remake])
+
+        assert find_watched_data(remake, activity) is None
+
+    def test_readded_show_play_in_premiere_year_still_reattaches(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        played = datetime(2009, 10, 1)
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt=str(int(played.timestamp()))),
+        ]
+        readded = _library_show(rating_key=300, guid="plex://show/readded", year=2009)
+
+        activity = provider.get_activity("2", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == played
+
+    def test_deleted_movie_play_before_same_title_premiere_does_not_reattach(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        played = datetime(2010, 6, 1)
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(
+                year=None, viewedAt=str(int(played.timestamp()))
+            ),
+        ]
+        remake = _library_movie(rating_key=77, guid="plex://movie/remake", year=2020)
+
+        activity = provider.get_activity("1", library_items=[remake])
+
+        assert activity
+        assert find_watched_data(remake, activity) is None

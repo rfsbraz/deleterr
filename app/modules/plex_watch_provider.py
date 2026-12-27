@@ -59,15 +59,46 @@ def _show_rating_key(item) -> Optional[str]:
 
 
 def _has_live_metadata(item) -> bool:
-    """True when the history row still points at an item that exists in Plex.
+    """True when the history row still points at library metadata.
 
-    Deleted items keep a history row but lose ratingKey/key (and, for
-    episodes, the grandparent identifiers) because the metadata is gone.
+    Deleted items keep a history row but lose ratingKey/key and, for
+    episodes, the season and show identifiers. A surviving season or
+    show key means the play is still live metadata.
     """
     return bool(
         _rating_key_value(getattr(item, "ratingKey", None))
         or _metadata_key_id(getattr(item, "key", None))
+        or _rating_key_value(getattr(item, "parentRatingKey", None))
+        or _metadata_key_id(getattr(item, "parentKey", None))
+        or _show_rating_key(item)
     )
+
+
+def _parse_year(value) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _history_year(item, is_episode) -> Optional[int]:
+    """Return the movie year, or the show year for an episode play.
+
+    Episode air year is not the show premiere year, so it must not be
+    used to decide whether a deleted play belongs to a current show.
+    """
+    if not is_episode:
+        return _parse_year(getattr(item, "year", None))
+    year = _parse_year(getattr(item, "grandparentYear", None))
+    if year:
+        return year
+    data = getattr(item, "_data", None)
+    attrib = getattr(data, "attrib", None)
+    if isinstance(attrib, dict):
+        return _parse_year(attrib.get("grandparentYear"))
+    return None
 
 
 def _normalize_title(title) -> Optional[str]:
@@ -91,14 +122,20 @@ def _index_library_items(library_items):
 
 
 def _years_compatible(library_item, activity_entry) -> bool:
-    item_year = getattr(library_item, "year", None)
-    entry_year = activity_entry.get("year")
+    item_year = _parse_year(getattr(library_item, "year", None))
+    entry_year = _parse_year(activity_entry.get("year"))
     if not item_year or not entry_year:
         return True
-    try:
-        return abs(int(item_year) - int(entry_year)) <= 1
-    except (TypeError, ValueError):
-        return True
+    return abs(item_year - entry_year) <= 1
+
+
+def _play_predates_item(library_item, activity_entry) -> bool:
+    """True when the play happened before the current item existed."""
+    item_year = _parse_year(getattr(library_item, "year", None))
+    last_watched = activity_entry.get("last_watched")
+    if not item_year or not isinstance(last_watched, datetime):
+        return False
+    return last_watched.year < item_year
 
 
 class PlexWatchProvider:
@@ -152,9 +189,7 @@ class PlexWatchProvider:
 
             is_episode = item.type == "episode"
             title = item.grandparentTitle if is_episode else item.title
-            year = getattr(item, "year", None)
-            if is_episode:
-                year = getattr(item, "grandparentYear", year)
+            year = _history_year(item, is_episode)
 
             activity_entry = {
                 "last_watched": last_watched,
@@ -269,9 +304,10 @@ class PlexWatchProvider:
         """Keep deleted-item history from aborting the library or looking unwatched.
 
         Plays whose Plex metadata is gone cannot be keyed by rating key. If the
-        title still matches a current library item (a show or movie that was
-        deleted and later re-added), attach the play to that item. Otherwise
-        the play belongs to content that is no longer in the library.
+        title still matches one current library item, and the play could belong
+        to that item, attach it. A play from before the item's premiere, or
+        with a different year, belongs to content that is no longer in the
+        library.
         """
         if not deleted_plays:
             return
@@ -296,13 +332,12 @@ class PlexWatchProvider:
                 self._store_unmatched_deleted_play(last_activity, kind, activity_entry)
                 continue
 
-            matches = library_index.get(normalized_title, [])
-            if kind == "movie":
-                matches = [
-                    library_item
-                    for library_item in matches
-                    if _years_compatible(library_item, activity_entry)
-                ]
+            matches = [
+                library_item
+                for library_item in library_index.get(normalized_title, [])
+                if _years_compatible(library_item, activity_entry)
+                and not _play_predates_item(library_item, activity_entry)
+            ]
             if not matches:
                 # Keep the play so a library whose remaining titles were never
                 # watched is not treated as having empty watch history.
