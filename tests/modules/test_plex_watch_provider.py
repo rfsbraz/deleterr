@@ -927,3 +927,53 @@ class TestDeletedItemHistory:
         assert movie_activity
         assert find_watched_data(remake_movie, movie_activity) is None
         assert find_watched_data(remake_movie, WatchActivityIndex(movie_activity)) is None
+
+    def test_reattached_deleted_play_does_not_mark_nearby_remake_watched(
+        self, provider, mock_plex_server
+    ):
+        """A play reattached to the older title must not also mark the remake watched."""
+        from app.media_cleaner import WatchActivityIndex, find_watched_data
+
+        played = datetime(2019, 6, 1)
+        viewed_at = str(int(played.timestamp()))
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(
+                grandparentTitle="The Office",
+                grandparentYear="2019",
+                viewedAt=viewed_at,
+            ),
+        ]
+        older_show = _library_show(
+            title="The Office", rating_key=300, guid="plex://show/old", year=2019
+        )
+        remake_show = _library_show(
+            title="The Office", rating_key=301, guid="plex://show/new", year=2020
+        )
+
+        show_activity = provider.get_activity(
+            "2", library_items=[older_show, remake_show]
+        )
+
+        assert find_watched_data(older_show, show_activity) is not None
+        assert find_watched_data(older_show, WatchActivityIndex(show_activity)) is not None
+        assert find_watched_data(remake_show, show_activity) is None
+        assert find_watched_data(remake_show, WatchActivityIndex(show_activity)) is None
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(title="Dune", year="2019", viewedAt=viewed_at),
+        ]
+        older_movie = _library_movie(
+            title="Dune", rating_key=50, guid="plex://movie/old", year=2019
+        )
+        remake_movie = _library_movie(
+            title="Dune", rating_key=51, guid="plex://movie/new", year=2020
+        )
+
+        movie_activity = provider.get_activity(
+            "1", library_items=[older_movie, remake_movie]
+        )
+
+        assert find_watched_data(older_movie, movie_activity) is not None
+        assert find_watched_data(older_movie, WatchActivityIndex(movie_activity)) is not None
+        assert find_watched_data(remake_movie, movie_activity) is None
+        assert find_watched_data(remake_movie, WatchActivityIndex(movie_activity)) is None

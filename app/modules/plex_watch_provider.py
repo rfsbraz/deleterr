@@ -363,12 +363,17 @@ class PlexWatchProvider:
                 continue
 
             library_item = matches[0]
+            # Key the play to this item only. Clearing the year stops
+            # find_watched_data from also matching a same-titled remake
+            # whose year is within one year of this play.
+            attached = dict(activity_entry)
+            attached["year"] = None
             guid = getattr(library_item, "guid", None)
             if isinstance(guid, str) and guid:
-                self._update_if_newer(last_activity, guid, activity_entry)
+                self._update_if_newer(last_activity, guid, attached)
             rating_key = _rating_key_value(getattr(library_item, "ratingKey", None))
             if rating_key:
-                self._update_if_newer(last_activity, rating_key, activity_entry)
+                self._update_if_newer(last_activity, rating_key, attached)
 
         if unmatched:
             logger.info(
