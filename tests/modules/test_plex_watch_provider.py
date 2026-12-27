@@ -452,6 +452,37 @@ class TestPlexProviderShowHistoryOnDemand:
 
         assert candidates == []
 
+    def test_only_deleted_history_does_not_trip_empty_watch_guard(self):
+        """A library whose only Plex history is deleted titles must still be processed."""
+        recent = str(int((datetime.now() - timedelta(days=8)).timestamp()))
+        cleaner = self._cleaner([
+            _deleted_episode_history(
+                grandparentTitle="Gone Show",
+                viewedAt=recent,
+            ),
+        ])
+
+        show = MagicMock(
+            guid="plex://show/abc", guids=[], ratingKey=100,
+            title="Modern Family", year=2009, collections=[],
+            addedAt=datetime(2015, 1, 1), type="show",
+        )
+        plex_library = MagicMock(key=2, totalSize=1)
+        plex_library.all.return_value = [show]
+        cleaner.get_plex_library = MagicMock(return_value=plex_library)
+        sonarr_show = {
+            "title": "Modern Family", "year": 2009, "alternateTitles": [],
+            "tvdbId": 95011, "seriesType": "standard", "path": "/tv/Modern Family",
+            "statistics": {"episodeFileCount": 250, "sizeOnDisk": 1},
+        }
+        library = {"name": "TV", "sonarr": "Sonarr", "last_watched_threshold": 365}
+
+        candidates = cleaner.get_ordered_candidates(
+            library, MagicMock(), "show", all_data=[sonarr_show]
+        )
+
+        assert [item["title"] for item in candidates] == ["Modern Family"]
+
 
 class TestDeletedItemHistory:
     """Deleted Plex metadata must not abort the library (#497)."""
@@ -633,9 +664,25 @@ class TestDeletedItemHistory:
             _deleted_episode_history(grandparentTitle="Gone Show"),
         ]
 
+        remaining = _library_show()
+        result = provider.get_activity("2", library_items=[remaining])
+
+        assert result
+        assert "100" not in result
+        from app.media_cleaner import find_watched_data
+        assert find_watched_data(remaining, result) is None
+
+    def test_only_deleted_history_does_not_look_empty_to_watch_guard(
+        self, provider, mock_plex_server
+    ):
+        """Unmatched deleted plays must keep activity non-empty for the empty-history guard."""
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentTitle="Gone Show"),
+        ]
+
         result = provider.get_activity("2", library_items=[_library_show()])
 
-        assert "100" not in result
+        assert result
 
     def test_untitled_deleted_episode_still_fails_safe(self, provider, mock_plex_server):
         """A deleted play with no title cannot be proven unrelated to the library."""
@@ -648,10 +695,9 @@ class TestDeletedItemHistory:
         with pytest.raises(PlexWatchHistoryError, match="unknown show"):
             provider.get_activity("2", library_items=[_library_show()])
 
-    def test_same_title_shows_are_both_protected_from_deleted_plays(
-        self, provider, mock_plex_server
-    ):
-        from app.media_cleaner import find_watched_data
+    def test_ambiguous_same_title_shows_fail_safe(self, provider, mock_plex_server):
+        """A deleted play must not mark every same-titled remake as watched."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
 
         mock_plex_server.history.return_value = [
             _deleted_episode_history(viewedAt="1759500000"),
@@ -659,10 +705,8 @@ class TestDeletedItemHistory:
         first = _library_show(rating_key=300, guid="plex://show/one")
         second = _library_show(rating_key=301, guid="plex://show/two", year=2010)
 
-        activity = provider.get_activity("2", library_items=[first, second])
-
-        assert find_watched_data(first, activity) is not None
-        assert find_watched_data(second, activity) is not None
+        with pytest.raises(PlexWatchHistoryError, match="Modern Family"):
+            provider.get_activity("2", library_items=[first, second])
 
     def test_readded_movie_year_mismatch_does_not_attach_wrong_title(
         self, provider, mock_plex_server
@@ -677,3 +721,98 @@ class TestDeletedItemHistory:
         activity = provider.get_activity("1", library_items=[current])
 
         assert find_watched_data(current, activity) is None
+
+    def test_whitespace_only_grandparent_title_fails_safe(self, provider, mock_plex_server):
+        """Whitespace-only show titles cannot be matched and must fail closed."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentTitle="   "),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="unknown show"):
+            provider.get_activity("2", library_items=[_library_show()])
+
+    def test_readded_show_reattaches_when_title_differs_by_case_or_space(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(
+                grandparentTitle="  MODERN FAMILY  ",
+                viewedAt="1759500000",
+            ),
+        ]
+        readded = _library_show(rating_key=300, guid="plex://show/readded")
+
+        activity = provider.get_activity("2", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_readded_show_reattaches_nfd_title_to_nfc_library_item(
+        self, provider, mock_plex_server
+    ):
+        import unicodedata
+        from app.media_cleaner import find_watched_data
+
+        nfc_title = unicodedata.normalize("NFC", "Café")
+        nfd_title = unicodedata.normalize("NFD", "Café")
+        assert nfc_title != nfd_title
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(
+                grandparentTitle=nfd_title,
+                viewedAt="1759500000",
+            ),
+        ]
+        readded = _library_show(
+            title=nfc_title, rating_key=300, guid="plex://show/readded"
+        )
+
+        activity = provider.get_activity("2", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_readded_movie_reattaches_when_title_differs_by_case_or_space(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(title="  TEST MOVIE  ", viewedAt="1759500000"),
+        ]
+        readded = _library_movie(rating_key=77, guid="plex://movie/readded")
+
+        activity = provider.get_activity("1", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_readded_movie_reattaches_nfd_title_to_nfc_library_item(
+        self, provider, mock_plex_server
+    ):
+        import unicodedata
+        from app.media_cleaner import find_watched_data
+
+        nfc_title = unicodedata.normalize("NFC", "Amélie")
+        nfd_title = unicodedata.normalize("NFD", "Amélie")
+        assert nfc_title != nfd_title
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(title=nfd_title, viewedAt="1759500000"),
+        ]
+        readded = _library_movie(
+            title=nfc_title, rating_key=77, guid="plex://movie/readded"
+        )
+
+        activity = provider.get_activity("1", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)

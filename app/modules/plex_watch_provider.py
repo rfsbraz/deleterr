@@ -1,5 +1,6 @@
 # encoding: utf-8
 
+import unicodedata
 from datetime import datetime
 from typing import Dict, Optional
 
@@ -69,14 +70,22 @@ def _has_live_metadata(item) -> bool:
     )
 
 
+def _normalize_title(title) -> Optional[str]:
+    """Return a comparable title, or None when the value is missing or blank."""
+    if not isinstance(title, str):
+        return None
+    normalized = unicodedata.normalize("NFC", title).strip().casefold()
+    return normalized or None
+
+
 def _index_library_items(library_items):
     """Map current library titles to Plex items, or None if unknown."""
     if library_items is None:
         return None
     indexed = {}
     for item in library_items:
-        title = getattr(item, "title", None)
-        if isinstance(title, str) and title:
+        title = _normalize_title(getattr(item, "title", None))
+        if title:
             indexed.setdefault(title, []).append(item)
     return indexed
 
@@ -267,10 +276,11 @@ class PlexWatchProvider:
         if not deleted_plays:
             return
 
-        ignored = 0
+        unmatched = 0
         for kind, activity_entry in deleted_plays:
             title = activity_entry.get("title")
-            if not (isinstance(title, str) and title):
+            normalized_title = _normalize_title(title)
+            if not normalized_title:
                 # Without a title we cannot prove the play is unrelated to a
                 # current library item, so keep the fail-closed path.
                 if kind == "episode":
@@ -283,13 +293,10 @@ class PlexWatchProvider:
                 continue
 
             if library_index is None:
-                # Callers that omit the library still get title/year matching
-                # through find_watched_data when years are present.
-                synthetic_key = f"deleted:{kind}:{title}:{activity_entry.get('year')}"
-                self._update_if_newer(last_activity, synthetic_key, activity_entry)
+                self._store_unmatched_deleted_play(last_activity, kind, activity_entry)
                 continue
 
-            matches = library_index.get(title, [])
+            matches = library_index.get(normalized_title, [])
             if kind == "movie":
                 matches = [
                     library_item
@@ -297,30 +304,45 @@ class PlexWatchProvider:
                     if _years_compatible(library_item, activity_entry)
                 ]
             if not matches:
-                ignored += 1
+                # Keep the play so a library whose remaining titles were never
+                # watched is not treated as having empty watch history.
+                unmatched += 1
+                self._store_unmatched_deleted_play(last_activity, kind, activity_entry)
                 logger.debug(
-                    "Ignoring Plex history for deleted %s %r in section %s",
+                    "Keeping unmatched Plex history for deleted %s %r in section %s",
                     kind,
                     title,
                     section,
                 )
                 continue
 
-            for library_item in matches:
-                guid = getattr(library_item, "guid", None)
-                if isinstance(guid, str) and guid:
-                    self._update_if_newer(last_activity, guid, activity_entry)
-                rating_key = _rating_key_value(getattr(library_item, "ratingKey", None))
-                if rating_key:
-                    self._update_if_newer(last_activity, rating_key, activity_entry)
+            if len(matches) > 1:
+                # Title-only matching cannot tell a re-added show from a remake.
+                # Assigning the play to every match would mark an unwatched
+                # remake as watched.
+                unresolved_shows.add(title.strip() if isinstance(title, str) else title)
+                continue
 
-        if ignored:
+            library_item = matches[0]
+            guid = getattr(library_item, "guid", None)
+            if isinstance(guid, str) and guid:
+                self._update_if_newer(last_activity, guid, activity_entry)
+            rating_key = _rating_key_value(getattr(library_item, "ratingKey", None))
+            if rating_key:
+                self._update_if_newer(last_activity, rating_key, activity_entry)
+
+        if unmatched:
             logger.info(
-                "Ignored %d Plex history play(s) in section %s for items that "
+                "Kept %d Plex history play(s) in section %s for items that "
                 "are no longer in the library",
-                ignored,
+                unmatched,
                 section,
             )
+
+    def _store_unmatched_deleted_play(self, last_activity, kind, activity_entry):
+        title = activity_entry.get("title")
+        synthetic_key = f"deleted:{kind}:{title}:{activity_entry.get('year')}"
+        self._update_if_newer(last_activity, synthetic_key, activity_entry)
 
     @staticmethod
     def _update_if_newer(activity_dict, key, entry):
