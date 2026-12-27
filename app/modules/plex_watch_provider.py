@@ -122,11 +122,17 @@ def _index_library_items(library_items):
 
 
 def _years_compatible(library_item, activity_entry) -> bool:
+    """True when a deleted play can belong to this library item.
+
+    When both years are known they must be equal. A one-year difference can
+    be a same-titled remake, and attaching that play would mark the remake
+    as watched.
+    """
     item_year = _parse_year(getattr(library_item, "year", None))
     entry_year = _parse_year(activity_entry.get("year"))
     if not item_year or not entry_year:
         return True
-    return abs(item_year - entry_year) <= 1
+    return item_year == entry_year
 
 
 def _play_predates_item(library_item, activity_entry) -> bool:
@@ -197,31 +203,34 @@ class PlexWatchProvider:
                 "year": year,
             }
 
-            # Key by GUID
+            live_metadata = _has_live_metadata(item)
+            # Deleted rows can keep a stale guid. Storing that alias leaves the
+            # original title and year in activity, and the ±1-year fallback can
+            # mark a same-titled remake as watched. Reattachment stores the
+            # compatibility-checked copy instead.
             guid = getattr(item, "guid", None)
-            if isinstance(guid, str) and guid:
+            if live_metadata and isinstance(guid, str) and guid:
                 self._update_if_newer(last_activity, guid, activity_entry)
 
             # Key by rating key (the show's for episodes, ratingKey for movies)
             if is_episode:
                 show_guid = getattr(item, "grandparentGuid", None)
-                if isinstance(show_guid, str) and show_guid:
+                if live_metadata and isinstance(show_guid, str) and show_guid:
                     self._update_if_newer(last_activity, show_guid, activity_entry)
                 show_key = _show_rating_key(item)
                 if show_key:
                     self._update_if_newer(last_activity, show_key, activity_entry)
+                elif not live_metadata:
+                    deleted_plays.append(("episode", activity_entry))
                 elif not (isinstance(show_guid, str) and show_guid):
-                    if not _has_live_metadata(item):
-                        deleted_plays.append(("episode", activity_entry))
-                    else:
-                        unresolved_shows.add(title or "<unknown show>")
+                    unresolved_shows.add(title or "<unknown show>")
             else:
                 rating_key = _rating_key_value(getattr(item, "ratingKey", None))
                 if rating_key:
                     self._update_if_newer(
                         last_activity, rating_key, activity_entry
                     )
-                elif not (isinstance(guid, str) and guid) and not _has_live_metadata(item):
+                elif not live_metadata:
                     deleted_plays.append(("movie", activity_entry))
 
         self._apply_deleted_plays(
