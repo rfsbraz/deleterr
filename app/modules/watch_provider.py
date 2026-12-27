@@ -14,8 +14,9 @@ class WatchDataProvider(Protocol):
         """Get watch activity for a library section.
 
         library_items is an optional iterable of Plex items in that section.
-        Tracearr uses it to keep only plays that belong to the library;
-        Tautulli and Plex ignore it.
+        Tracearr uses it to keep only plays that belong to the library.
+        Plex uses it to reattach history for items that were deleted and
+        later re-added. Tautulli ignores it.
         """
         ...
 

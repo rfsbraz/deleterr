@@ -214,6 +214,81 @@ def _episode_history(**attrs):
     return EpisodeHistory(MagicMock(), element, initpath="/status/sessions/history/all")
 
 
+def _deleted_episode_history(**attrs):
+    """Episode play whose Plex metadata was deleted (#497).
+
+    After a show is removed, Plex keeps the history row but drops the
+    metadata identifiers: grandparentKey, grandparentRatingKey,
+    grandparentGuid, ratingKey, and key are all empty.
+    """
+    deleted = {
+        "key": None,
+        "parentKey": None,
+        "grandparentKey": None,
+        "ratingKey": None,
+        "grandparentRatingKey": None,
+        "grandparentGuid": None,
+        "guid": None,
+    }
+    deleted.update(attrs)
+    return _episode_history(**deleted)
+
+
+def _movie_history(**attrs):
+    """Build a real plexapi MovieHistory as returned by PlexServer.history()."""
+    from xml.etree import ElementTree as ET
+    from plexapi.video import MovieHistory
+
+    base = {
+        "historyKey": "/status/sessions/history/9",
+        "key": "/library/metadata/50",
+        "ratingKey": "50",
+        "guid": "plex://movie/abc",
+        "title": "Test Movie",
+        "type": "movie",
+        "year": "2020",
+        "viewedAt": "1759500000",
+        "accountID": "1",
+        "librarySectionID": "1",
+    }
+    base.update(attrs)
+    element = ET.Element("Video", {k: v for k, v in base.items() if v is not None})
+    return MovieHistory(MagicMock(), element, initpath="/status/sessions/history/all")
+
+
+def _deleted_movie_history(**attrs):
+    """Movie play whose Plex metadata was deleted (#497)."""
+    deleted = {
+        "key": None,
+        "ratingKey": None,
+        "guid": None,
+    }
+    deleted.update(attrs)
+    return _movie_history(**deleted)
+
+
+def _library_show(title="Modern Family", rating_key=100, guid="plex://show/abc", year=2009):
+    return MagicMock(
+        type="show",
+        title=title,
+        ratingKey=rating_key,
+        guid=guid,
+        year=year,
+        guids=[],
+    )
+
+
+def _library_movie(title="Test Movie", rating_key=50, guid="plex://movie/abc", year=2020):
+    return MagicMock(
+        type="movie",
+        title=title,
+        ratingKey=rating_key,
+        guid=guid,
+        year=year,
+        guids=[],
+    )
+
+
 class TestEpisodeHistoryShowIdentity:
     """Episode plays must map back to their show (#317)."""
 
@@ -317,3 +392,288 @@ class TestPlexProviderShowHistoryOnDemand:
         )
 
         assert candidates == []
+
+    def test_deleted_show_history_does_not_block_candidates(self):
+        """Deleted-show plays must not skip --free-up for the rest of the library (#497)."""
+        recent = str(int((datetime.now() - timedelta(days=8)).timestamp()))
+        cleaner = self._cleaner([
+            _episode_history(viewedAt=recent),
+            _deleted_episode_history(
+                grandparentTitle="Gone Show",
+                viewedAt=recent,
+            ),
+        ])
+
+        show = MagicMock(
+            guid="plex://show/abc", guids=[], ratingKey=100,
+            title="Modern Family", year=2009, collections=[],
+            addedAt=datetime(2015, 1, 1), type="show",
+        )
+        plex_library = MagicMock(key=2, totalSize=1)
+        plex_library.all.return_value = [show]
+        cleaner.get_plex_library = MagicMock(return_value=plex_library)
+        sonarr_show = {
+            "title": "Modern Family", "year": 2009, "alternateTitles": [],
+            "tvdbId": 95011, "seriesType": "standard", "path": "/tv/Modern Family",
+            "statistics": {"episodeFileCount": 250, "sizeOnDisk": 1},
+        }
+        library = {"name": "TV", "sonarr": "Sonarr", "last_watched_threshold": 365}
+
+        candidates = cleaner.get_ordered_candidates(
+            library, MagicMock(), "show", all_data=[sonarr_show]
+        )
+
+        assert candidates == []
+
+    def test_readded_show_with_only_deleted_plays_is_not_a_candidate(self):
+        recent = str(int((datetime.now() - timedelta(days=8)).timestamp()))
+        cleaner = self._cleaner([
+            _deleted_episode_history(viewedAt=recent),
+        ])
+
+        show = MagicMock(
+            guid="plex://show/readded", guids=[], ratingKey=300,
+            title="Modern Family", year=2009, collections=[],
+            addedAt=datetime(2015, 1, 1), type="show",
+        )
+        plex_library = MagicMock(key=2, totalSize=1)
+        plex_library.all.return_value = [show]
+        cleaner.get_plex_library = MagicMock(return_value=plex_library)
+        sonarr_show = {
+            "title": "Modern Family", "year": 2009, "alternateTitles": [],
+            "tvdbId": 95011, "seriesType": "standard", "path": "/tv/Modern Family",
+            "statistics": {"episodeFileCount": 250, "sizeOnDisk": 1},
+        }
+        library = {"name": "TV", "sonarr": "Sonarr", "last_watched_threshold": 365}
+
+        candidates = cleaner.get_ordered_candidates(
+            library, MagicMock(), "show", all_data=[sonarr_show]
+        )
+
+        assert candidates == []
+
+
+class TestDeletedItemHistory:
+    """Deleted Plex metadata must not abort the library (#497)."""
+
+    def test_deleted_episode_fixture_has_no_metadata_ids(self):
+        entry = _deleted_episode_history()
+        assert entry.grandparentKey is None
+        assert entry.grandparentRatingKey is None
+        assert entry.grandparentGuid is None
+        assert entry.ratingKey is None
+        assert not entry.key
+
+    def test_deleted_show_history_does_not_skip_library(self, provider, mock_plex_server):
+        """Plays for shows already removed from Plex must not abort get_activity."""
+        mock_plex_server.history.return_value = [
+            _episode_history(),
+            _deleted_episode_history(
+                grandparentTitle="Deleted Show",
+                title="Old Pilot",
+                viewedAt="1700000000",
+            ),
+        ]
+
+        result = provider.get_activity("2")
+
+        assert "100" in result
+        assert result["100"]["title"] == "Modern Family"
+
+    def test_deleted_show_history_with_library_items(self, provider, mock_plex_server):
+        mock_plex_server.history.return_value = [
+            _episode_history(),
+            _deleted_episode_history(grandparentTitle="Gone Show", viewedAt="1700000000"),
+        ]
+        remaining = _library_show()
+
+        result = provider.get_activity("2", library_items=[remaining])
+
+        assert "100" in result
+        assert result["100"]["title"] == "Modern Family"
+
+    def test_deleted_show_history_without_library_items(self, provider, mock_plex_server):
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentTitle="Gone Show"),
+            _episode_history(),
+        ]
+
+        result = provider.get_activity("2", library_items=None)
+
+        assert "100" in result
+
+    def test_readded_show_keeps_newer_resolved_plays(self, provider, mock_plex_server):
+        """A re-added show with current plays stays protected; old deleted plays must not abort."""
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt="1700000000"),
+            _episode_history(
+                grandparentKey="/library/metadata/300",
+                key="/library/metadata/301",
+                viewedAt="1759500000",
+            ),
+        ]
+        readded = _library_show(rating_key=300, guid="plex://show/readded")
+
+        activity = provider.get_activity("2", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_readded_show_only_old_deleted_plays_protected_with_library_items(
+        self, provider, mock_plex_server
+    ):
+        """Old deleted plays must still protect a show that was later re-added."""
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt="1759500000"),
+        ]
+        readded = _library_show(rating_key=300, guid="plex://show/readded")
+
+        activity = provider.get_activity("2", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+        assert watched["title"] == "Modern Family"
+
+    def test_readded_show_only_old_deleted_plays_without_library_items(
+        self, provider, mock_plex_server
+    ):
+        """Without library_items, deleted plays still must not abort the library."""
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt="1759500000"),
+        ]
+
+        result = provider.get_activity("2")
+
+        assert result
+        titles = {entry["title"] for entry in result.values()}
+        assert "Modern Family" in titles
+
+    def test_live_episode_missing_show_ids_still_fails_safe(self, provider, mock_plex_server):
+        """A live episode that still has a metadata key but no show id stays fail-closed."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _episode_history(grandparentKey=None, viewedAt="1759600000"),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="Modern Family"):
+            provider.get_activity("2")
+
+    def test_live_unresolvable_episode_fails_even_when_title_matches_library(
+        self, provider, mock_plex_server
+    ):
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _episode_history(grandparentKey=None),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="Modern Family"):
+            provider.get_activity("2", library_items=[_library_show()])
+
+    def test_live_episode_with_rating_key_but_no_show_ids_fails_safe(
+        self, provider, mock_plex_server
+    ):
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _episode_history(grandparentKey=None, ratingKey="200"),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="Modern Family"):
+            provider.get_activity("2", library_items=[_library_show()])
+
+    def test_deleted_movie_history_does_not_skip_library(self, provider, mock_plex_server):
+        mock_plex_server.history.return_value = [
+            _movie_history(),
+            _deleted_movie_history(title="Gone Movie", year="1999", viewedAt="1700000000"),
+        ]
+
+        result = provider.get_activity("1", library_items=[_library_movie()])
+
+        assert "plex://movie/abc" in result
+        assert "50" in result
+
+    def test_readded_movie_only_old_deleted_plays_protected_with_library_items(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(viewedAt="1759500000"),
+        ]
+        readded = _library_movie(rating_key=77, guid="plex://movie/readded")
+
+        activity = provider.get_activity("1", library_items=[readded])
+        watched = find_watched_data(readded, activity)
+
+        assert watched is not None
+        assert watched["last_watched"] == datetime.fromtimestamp(1759500000)
+
+    def test_deleted_movie_history_without_library_items(self, provider, mock_plex_server):
+        mock_plex_server.history.return_value = [
+            _movie_history(),
+            _deleted_movie_history(title="Gone Movie", year="1999"),
+        ]
+
+        result = provider.get_activity("1")
+
+        assert "50" in result
+
+    def test_library_with_only_deleted_show_history_is_not_an_error(
+        self, provider, mock_plex_server
+    ):
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentTitle="Gone Show"),
+        ]
+
+        result = provider.get_activity("2", library_items=[_library_show()])
+
+        assert "100" not in result
+
+    def test_untitled_deleted_episode_still_fails_safe(self, provider, mock_plex_server):
+        """A deleted play with no title cannot be proven unrelated to the library."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentTitle=None, title=None),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="unknown show"):
+            provider.get_activity("2", library_items=[_library_show()])
+
+    def test_same_title_shows_are_both_protected_from_deleted_plays(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(viewedAt="1759500000"),
+        ]
+        first = _library_show(rating_key=300, guid="plex://show/one")
+        second = _library_show(rating_key=301, guid="plex://show/two", year=2010)
+
+        activity = provider.get_activity("2", library_items=[first, second])
+
+        assert find_watched_data(first, activity) is not None
+        assert find_watched_data(second, activity) is not None
+
+    def test_readded_movie_year_mismatch_does_not_attach_wrong_title(
+        self, provider, mock_plex_server
+    ):
+        from app.media_cleaner import find_watched_data
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(title="Test Movie", year="1999"),
+        ]
+        current = _library_movie(title="Test Movie", year=2020, rating_key=77)
+
+        activity = provider.get_activity("1", library_items=[current])
+
+        assert find_watched_data(current, activity) is None

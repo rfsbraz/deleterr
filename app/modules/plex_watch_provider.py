@@ -21,21 +21,75 @@ class PlexWatchHistoryError(TautulliApiError):
     """
 
 
+def _rating_key_value(value) -> Optional[str]:
+    """Normalize a Plex ratingKey to a digit string, or None if missing."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value or not value.is_integer():
+            return None
+        return str(int(value))
+    if isinstance(value, str) and value.isdigit():
+        return value
+    return None
+
+
+def _metadata_key_id(value) -> Optional[str]:
+    """Extract a rating key from a /library/metadata/<id> path."""
+    if isinstance(value, str) and value.startswith(_METADATA_KEY_PREFIX):
+        candidate = value[len(_METADATA_KEY_PREFIX):].strip("/")
+        if candidate.isdigit():
+            return candidate
+    return None
+
+
 def _show_rating_key(item) -> Optional[str]:
     """Return the show rating key for an episode history entry.
 
     Plex's history endpoint omits grandparentRatingKey for episodes, but
     grandparentKey ('/library/metadata/<ratingKey>') is present (#317).
     """
-    rating_key = getattr(item, "grandparentRatingKey", None)
-    if isinstance(rating_key, int) or (isinstance(rating_key, str) and rating_key.isdigit()):
-        return str(rating_key)
-    grandparent_key = getattr(item, "grandparentKey", None)
-    if isinstance(grandparent_key, str) and grandparent_key.startswith(_METADATA_KEY_PREFIX):
-        candidate = grandparent_key[len(_METADATA_KEY_PREFIX):].strip("/")
-        if candidate.isdigit():
-            return candidate
-    return None
+    rating_key = _rating_key_value(getattr(item, "grandparentRatingKey", None))
+    if rating_key:
+        return rating_key
+    return _metadata_key_id(getattr(item, "grandparentKey", None))
+
+
+def _has_live_metadata(item) -> bool:
+    """True when the history row still points at an item that exists in Plex.
+
+    Deleted items keep a history row but lose ratingKey/key (and, for
+    episodes, the grandparent identifiers) because the metadata is gone.
+    """
+    return bool(
+        _rating_key_value(getattr(item, "ratingKey", None))
+        or _metadata_key_id(getattr(item, "key", None))
+    )
+
+
+def _index_library_items(library_items):
+    """Map current library titles to Plex items, or None if unknown."""
+    if library_items is None:
+        return None
+    indexed = {}
+    for item in library_items:
+        title = getattr(item, "title", None)
+        if isinstance(title, str) and title:
+            indexed.setdefault(title, []).append(item)
+    return indexed
+
+
+def _years_compatible(library_item, activity_entry) -> bool:
+    item_year = getattr(library_item, "year", None)
+    entry_year = activity_entry.get("year")
+    if not item_year or not entry_year:
+        return True
+    try:
+        return abs(int(item_year) - int(entry_year)) <= 1
+    except (TypeError, ValueError):
+        return True
 
 
 class PlexWatchProvider:
@@ -63,6 +117,11 @@ class PlexWatchProvider:
         Fetches history from Plex and transforms into the same format as
         Tautulli: a dict keyed by GUID and rating key, with values containing
         last_watched, title, and year.
+
+        library_items is the current Plex library. It is used to reattach
+        historical plays whose metadata was deleted (including shows later
+        re-added under a new rating key) without treating those plays as
+        unresolvable live history.
         """
         history = self.plex.history(librarySectionID=int(section), maxresults=100000)
 
@@ -71,6 +130,8 @@ class PlexWatchProvider:
 
         last_activity = {}
         unresolved_shows = set()
+        deleted_plays = []
+        library_index = _index_library_items(library_items)
         for item in history:
             viewed_at = item.viewedAt
             if not viewed_at:
@@ -94,7 +155,7 @@ class PlexWatchProvider:
 
             # Key by GUID
             guid = getattr(item, "guid", None)
-            if guid:
+            if isinstance(guid, str) and guid:
                 self._update_if_newer(last_activity, guid, activity_entry)
 
             # Key by rating key (the show's for episodes, ratingKey for movies)
@@ -106,13 +167,22 @@ class PlexWatchProvider:
                 if show_key:
                     self._update_if_newer(last_activity, show_key, activity_entry)
                 elif not (isinstance(show_guid, str) and show_guid):
-                    unresolved_shows.add(title or "<unknown show>")
+                    if not _has_live_metadata(item):
+                        deleted_plays.append(("episode", activity_entry))
+                    else:
+                        unresolved_shows.add(title or "<unknown show>")
             else:
-                rating_key = getattr(item, "ratingKey", None)
+                rating_key = _rating_key_value(getattr(item, "ratingKey", None))
                 if rating_key:
                     self._update_if_newer(
-                        last_activity, str(rating_key), activity_entry
+                        last_activity, rating_key, activity_entry
                     )
+                elif not (isinstance(guid, str) and guid) and not _has_live_metadata(item):
+                    deleted_plays.append(("movie", activity_entry))
+
+        self._apply_deleted_plays(
+            last_activity, deleted_plays, library_index, unresolved_shows, section
+        )
 
         if unresolved_shows:
             names = ", ".join(sorted(str(n) for n in unresolved_shows)[:5])
@@ -183,6 +253,74 @@ class PlexWatchProvider:
             # Do not cache on failure so subsequent calls can retry the API
             logger.warning(f"Failed to fetch Plex system accounts: {e}")
             return None
+
+    def _apply_deleted_plays(
+        self, last_activity, deleted_plays, library_index, unresolved_shows, section
+    ):
+        """Keep deleted-item history from aborting the library or looking unwatched.
+
+        Plays whose Plex metadata is gone cannot be keyed by rating key. If the
+        title still matches a current library item (a show or movie that was
+        deleted and later re-added), attach the play to that item. Otherwise
+        the play belongs to content that is no longer in the library.
+        """
+        if not deleted_plays:
+            return
+
+        ignored = 0
+        for kind, activity_entry in deleted_plays:
+            title = activity_entry.get("title")
+            if not (isinstance(title, str) and title):
+                # Without a title we cannot prove the play is unrelated to a
+                # current library item, so keep the fail-closed path.
+                if kind == "episode":
+                    unresolved_shows.add("<unknown show>")
+                else:
+                    logger.debug(
+                        "Ignoring untitled deleted movie play in Plex section %s",
+                        section,
+                    )
+                continue
+
+            if library_index is None:
+                # Callers that omit the library still get title/year matching
+                # through find_watched_data when years are present.
+                synthetic_key = f"deleted:{kind}:{title}:{activity_entry.get('year')}"
+                self._update_if_newer(last_activity, synthetic_key, activity_entry)
+                continue
+
+            matches = library_index.get(title, [])
+            if kind == "movie":
+                matches = [
+                    library_item
+                    for library_item in matches
+                    if _years_compatible(library_item, activity_entry)
+                ]
+            if not matches:
+                ignored += 1
+                logger.debug(
+                    "Ignoring Plex history for deleted %s %r in section %s",
+                    kind,
+                    title,
+                    section,
+                )
+                continue
+
+            for library_item in matches:
+                guid = getattr(library_item, "guid", None)
+                if isinstance(guid, str) and guid:
+                    self._update_if_newer(last_activity, guid, activity_entry)
+                rating_key = _rating_key_value(getattr(library_item, "ratingKey", None))
+                if rating_key:
+                    self._update_if_newer(last_activity, rating_key, activity_entry)
+
+        if ignored:
+            logger.info(
+                "Ignored %d Plex history play(s) in section %s for items that "
+                "are no longer in the library",
+                ignored,
+                section,
+            )
 
     @staticmethod
     def _update_if_newer(activity_dict, key, entry):
