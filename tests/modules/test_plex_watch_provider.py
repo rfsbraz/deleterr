@@ -695,6 +695,18 @@ class TestDeletedItemHistory:
         with pytest.raises(PlexWatchHistoryError, match="unknown show"):
             provider.get_activity("2", library_items=[_library_show()])
 
+    def test_untitled_deleted_movie_still_fails_safe(self, provider, mock_plex_server):
+        """A deleted movie play with no title cannot be proven unrelated to the library."""
+        from app.modules.plex_watch_provider import PlexWatchHistoryError
+
+        mock_plex_server.history.return_value = [
+            _movie_history(title="Other Movie", ratingKey="50", guid="plex://movie/other"),
+            _deleted_movie_history(title=None),
+        ]
+
+        with pytest.raises(PlexWatchHistoryError, match="unknown movie"):
+            provider.get_activity("1", library_items=[_library_movie()])
+
     def test_ambiguous_same_title_shows_fail_safe(self, provider, mock_plex_server):
         """A deleted play must not mark every same-titled remake as watched."""
         from app.modules.plex_watch_provider import PlexWatchHistoryError

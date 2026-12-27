@@ -15,7 +15,7 @@ _METADATA_KEY_PREFIX = "/library/metadata/"
 class PlexWatchHistoryError(TautulliApiError):
     """Raised when Plex watch history can't be tied back to library items.
 
-    Treating those plays as missing would make watched shows look never
+    Treating those plays as missing would make watched items look never
     watched (fail open), so the library must be skipped instead. Subclasses
     TautulliApiError so the existing per-library watch-provider error handling
     (scheduled runs and --free-up) skips the library.
@@ -240,10 +240,10 @@ class PlexWatchProvider:
         if unresolved_shows:
             names = ", ".join(sorted(str(n) for n in unresolved_shows)[:5])
             raise PlexWatchHistoryError(
-                f"Plex watch history for section {section} has episode plays that "
-                f"can't be matched to a show ({names}"
+                f"Plex watch history for section {section} has plays that "
+                f"can't be matched to a library item ({names}"
                 f"{', ...' if len(unresolved_shows) > 5 else ''}). Treating those "
-                f"shows as unwatched could delete watched content, so this library "
+                f"items as unwatched could delete watched content, so this library "
                 f"is skipped."
             )
 
@@ -328,13 +328,9 @@ class PlexWatchProvider:
             if not normalized_title:
                 # Without a title we cannot prove the play is unrelated to a
                 # current library item, so keep the fail-closed path.
-                if kind == "episode":
-                    unresolved_shows.add("<unknown show>")
-                else:
-                    logger.debug(
-                        "Ignoring untitled deleted movie play in Plex section %s",
-                        section,
-                    )
+                unresolved_shows.add(
+                    "<unknown show>" if kind == "episode" else "<unknown movie>"
+                )
                 continue
 
             if library_index is None:
