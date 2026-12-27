@@ -341,8 +341,12 @@ class PlexWatchProvider:
             if not matches:
                 # Keep the play so a library whose remaining titles were never
                 # watched is not treated as having empty watch history.
+                # Drop the year so find_watched_data cannot rematch this play
+                # to a same-titled current item through the ±1-year fallback.
                 unmatched += 1
-                self._store_unmatched_deleted_play(last_activity, kind, activity_entry)
+                self._store_unmatched_deleted_play(
+                    last_activity, kind, activity_entry, clear_year=True
+                )
                 logger.debug(
                     "Keeping unmatched Plex history for deleted %s %r in section %s",
                     kind,
@@ -374,10 +378,18 @@ class PlexWatchProvider:
                 section,
             )
 
-    def _store_unmatched_deleted_play(self, last_activity, kind, activity_entry):
+    def _store_unmatched_deleted_play(
+        self, last_activity, kind, activity_entry, clear_year=False
+    ):
         title = activity_entry.get("title")
-        synthetic_key = f"deleted:{kind}:{title}:{activity_entry.get('year')}"
-        self._update_if_newer(last_activity, synthetic_key, activity_entry)
+        entry = activity_entry
+        year = activity_entry.get("year")
+        if clear_year:
+            entry = dict(activity_entry)
+            entry["year"] = None
+            year = None
+        synthetic_key = f"deleted:{kind}:{title}:{year}"
+        self._update_if_newer(last_activity, synthetic_key, entry)
 
     @staticmethod
     def _update_if_newer(activity_dict, key, entry):

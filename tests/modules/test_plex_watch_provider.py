@@ -893,3 +893,37 @@ class TestDeletedItemHistory:
 
         assert activity
         assert find_watched_data(remake, activity) is None
+
+    def test_unmatched_deleted_play_year_does_not_rematch_nearby_remake(
+        self, provider, mock_plex_server
+    ):
+        """A rejected deleted play must not rematch through the ±1-year fallback."""
+        from app.media_cleaner import WatchActivityIndex, find_watched_data
+
+        played = datetime(2019, 6, 1)
+        viewed_at = str(int(played.timestamp()))
+        mock_plex_server.history.return_value = [
+            _deleted_episode_history(grandparentYear="2019", viewedAt=viewed_at),
+        ]
+        remake_show = _library_show(
+            rating_key=300, guid="plex://show/remake", year=2020
+        )
+
+        show_activity = provider.get_activity("2", library_items=[remake_show])
+
+        assert show_activity
+        assert find_watched_data(remake_show, show_activity) is None
+        assert find_watched_data(remake_show, WatchActivityIndex(show_activity)) is None
+
+        mock_plex_server.history.return_value = [
+            _deleted_movie_history(year="2019", viewedAt=viewed_at),
+        ]
+        remake_movie = _library_movie(
+            rating_key=77, guid="plex://movie/remake", year=2020
+        )
+
+        movie_activity = provider.get_activity("1", library_items=[remake_movie])
+
+        assert movie_activity
+        assert find_watched_data(remake_movie, movie_activity) is None
+        assert find_watched_data(remake_movie, WatchActivityIndex(movie_activity)) is None
