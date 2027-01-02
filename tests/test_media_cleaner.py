@@ -3384,3 +3384,10 @@ def test_watch_index_does_not_rescan_activity_during_repeated_lookups():
                            guids=["tmdb://42"], title="Film", year=2000)
     for _ in range(100):
         assert find_watched_data(item, index) == activity["movie:tmdb:42"]
+
+
+def test_check_mdblist_items_show_with_tmdb_and_tvdb_id(media_cleaner):
+    items = {81189: {"mdblist": {}, "list": "ls1"}}
+    show = {"title": "show", "tvdbId": 81189, "tmdbId": 1396}
+
+    assert media_cleaner.check_mdblist_items(show, items) is False

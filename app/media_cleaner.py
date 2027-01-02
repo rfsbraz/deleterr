@@ -3443,8 +3443,9 @@ class MediaCleaner:
         if not mdblist_items:
             return True
 
-        # Check by tmdbId (movies) or tvdbId (shows)
-        media_id = media_data.get("tmdbId") or media_data.get("tvdbId")
+        # Lists are indexed by tmdbId (movies) or tvdbId (shows); Sonarr series carry both
+        id_key = "tvdbId" if "tvdbId" in media_data else "tmdbId"
+        media_id = media_data.get(id_key)
         if media_id and media_id in mdblist_items:
             logger.debug(
                 f"{media_data['title']} found in mdblist list {mdblist_items[media_id]['list']}, skipping"
