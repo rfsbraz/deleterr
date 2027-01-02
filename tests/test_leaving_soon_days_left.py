@@ -1,9 +1,13 @@
 """Per-item leaving-<N>d countdown labels for Kometa overlays (#308)."""
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from xml.etree.ElementTree import Element, SubElement
 
 import pytest
+import yaml
+from plexapi.video import Movie
 
 from app.media_cleaner import (
     COLLECTIONS_UNAVAILABLE,
@@ -13,6 +17,7 @@ from app.media_cleaner import (
     is_days_left_label,
     parse_leaving_soon_duration,
 )
+from app.modules.plex import PlexMediaServer
 
 
 NOW = datetime(2026, 12, 23, 12, 0, 0)
@@ -891,3 +896,166 @@ class TestDaysLeftDeleterrWiring:
         assert len(archive_calls) == 1
         assert archive_calls[0].args[1] == [archive_waiting]
         deleterr._process_library_leaving_soon.assert_called_once()
+
+
+# Real plexapi objects returned by Plex listings (#499).
+class FakePlex:
+    """Stores labels on the server. Listings return only the first two labels."""
+
+    key = 1
+    title = "Movies"
+
+    def __init__(self, labels):
+        self.labels = list(labels)
+        self.reads = 0
+        self.writes = []
+        self.fail_read = False
+        self.library = SimpleNamespace(sectionByID=lambda _: self)
+
+    def _xml(self, labels):
+        elem = Element(
+            "Video", ratingKey="1", key="/library/metadata/1", type="movie",
+            title="Alpha", librarySectionID="1",
+        )
+        for index, label in enumerate(labels):
+            SubElement(elem, "Label", id=str(index + 1), tag=label)
+        return elem
+
+    def item(self, full=False):
+        item = Movie(self, self._xml(self.labels if full else self.labels[:2]),
+                     initpath="/library/collections/2/children")
+        if full:
+            item._initpath = item._details_key
+        return item
+
+    def query(self, key, **_kwargs):
+        self.reads += 1
+        if self.fail_read:
+            raise RuntimeError("Plex unavailable")
+        root = Element("MediaContainer")
+        root.append(self._xml(self.labels))
+        return root
+
+    def _edit(self, items=None, **kwargs):
+        self.writes.append(kwargs)
+        for name, value in kwargs.items():
+            if name == "label[].tag.tag-":
+                removed = str(value).split(",")
+                self.labels = [label for label in self.labels if label not in removed]
+            elif name.startswith("label[") and name.endswith(".tag.tag"):
+                if str(value) not in self.labels:
+                    self.labels.append(str(value))
+
+    def search(self, label=None, **_kwargs):
+        return [self.item()] if label in self.labels else []
+
+    def listFilterChoices(self, _name):
+        return [SimpleNamespace(title=label) for label in self.labels]
+
+    def collections(self):
+        return []
+
+
+@pytest.fixture
+def plex_cleaner(cleaner, media_server):
+    server = PlexMediaServer.__new__(PlexMediaServer)
+    media_server.add_label.side_effect = server.add_label
+    media_server.remove_label.side_effect = server.remove_label
+    media_server.get_items_with_label.side_effect = server.get_items_with_label
+    return cleaner
+
+
+def _library(days_left=True):
+    labels = {"name": "leaving-soon"}
+    if days_left is not None:
+        labels["days_left"] = days_left
+    return {"name": "Movies", "leaving_soon": {"duration": "14d", "labels": labels}}
+
+
+def _refresh(cleaner, plex, item, library=None, dry_run=False):
+    cleaner.refresh_days_left_labels(
+        library or _library(),
+        plex,
+        [item],
+        tagged_dates={"1": (datetime.now() - timedelta(days=12)).isoformat()},
+        dry_run=dry_run,
+    )
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["partial-listing", "full-metadata"])
+def test_replaces_all_stale_countdown_labels_on_plex(plex_cleaner, full, caplog):
+    plex = FakePlex(["Remove", "leaving-soon", "leaving-4d", "leaving-3d", "leaving-7days"])
+    cleaner = plex_cleaner
+    item = plex.item(full=full)
+    assert item.isPartialObject() is (not full)
+
+    with caplog.at_level("DEBUG"):
+        _refresh(cleaner, plex, item)
+
+    assert plex.labels == ["Remove", "leaving-soon", "leaving-7days", "leaving-2d"]
+    assert "Removed stale days-left label 'leaving-3d'" in caplog.text
+
+
+def test_clears_countdown_from_departed_partial_item(plex_cleaner):
+    plex = FakePlex(["favorite", "leaving-7days", "leaving-3d"])
+    cleaner = plex_cleaner
+
+    cleaner.refresh_days_left_labels(_library(), plex, [])
+
+    assert plex.labels == ["favorite", "leaving-7days"]
+
+
+def test_dry_run_reports_hidden_stale_label_without_writing(plex_cleaner, caplog):
+    plex = FakePlex(["Remove", "leaving-soon", "leaving-3d"])
+    cleaner = plex_cleaner
+
+    with caplog.at_level("INFO"):
+        _refresh(cleaner, plex, plex.item(), dry_run=True)
+
+    assert "[DRY-RUN] Would remove label 'leaving-3d' from 'Alpha'" in caplog.text
+    assert plex.writes == []
+
+
+def test_reload_failure_leaves_countdown_labels_unchanged(plex_cleaner, caplog):
+    plex = FakePlex(["Remove", "leaving-soon", "leaving-3d"])
+    cleaner = plex_cleaner
+    item = plex.item()
+    plex.fail_read = True
+
+    with caplog.at_level("WARNING"):
+        _refresh(cleaner, plex, item)
+
+    assert plex.labels == ["Remove", "leaving-soon", "leaving-3d"]
+    assert plex.writes == []
+    assert "Could not load full Plex metadata" in caplog.text
+
+
+@pytest.mark.parametrize("legacy_config", [True, False], ids=["existing-config", "days-left-false"])
+def test_existing_config_without_countdown_leaves_partial_item_labels_as_before(plex_cleaner, legacy_config):
+    plex = FakePlex(["Remove", "leaving-soon", "leaving-3d", "leaving-7days"])
+    cleaner = plex_cleaner
+    if legacy_config:
+        with open("tests/configs/0.3.6_leaving_soon_labels.yaml") as f:
+            library = yaml.safe_load(f)["libraries"][0]
+    else:
+        library = _library(days_left=False)
+
+    item = plex.item()
+    cleaner._update_leaving_soon_labels(plex, [item], library["leaving_soon"]["labels"], library_config=library)
+    cleaner.refresh_days_left_labels(library, plex, [item])
+
+    assert plex.labels == ["Remove", "leaving-soon", "leaving-3d", "leaving-7days"]
+    assert plex.writes == []
+    assert plex.reads == 0
+
+
+def test_current_countdown_label_is_left_alone_on_repeated_run(plex_cleaner):
+    plex = FakePlex(["leaving-2d", "leaving-soon", "Remove", "leaving-7days", "Leaving Soon 2"])
+    cleaner = plex_cleaner
+    item = plex.item(full=True)
+
+    _refresh(cleaner, plex, item)
+
+    assert plex.writes == []
+    assert plex.reads == 0
+    assert plex.labels == ["leaving-2d", "leaving-soon", "Remove", "leaving-7days", "Leaving Soon 2"]
