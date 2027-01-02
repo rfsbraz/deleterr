@@ -965,7 +965,7 @@ def plex_cleaner(cleaner, media_server):
     return cleaner
 
 
-def _library(days_left=True):
+def _plex_countdown_library(days_left=True):
     labels = {"name": "leaving-soon"}
     if days_left is not None:
         labels["days_left"] = days_left
@@ -974,7 +974,7 @@ def _library(days_left=True):
 
 def _refresh(cleaner, plex, item, library=None, dry_run=False):
     cleaner.refresh_days_left_labels(
-        library or _library(),
+        library or _plex_countdown_library(),
         plex,
         [item],
         tagged_dates={"1": (datetime.now() - timedelta(days=12)).isoformat()},
@@ -1000,7 +1000,7 @@ def test_clears_countdown_from_departed_partial_item(plex_cleaner):
     plex = FakePlex(["favorite", "leaving-7days", "leaving-3d"])
     cleaner = plex_cleaner
 
-    cleaner.refresh_days_left_labels(_library(), plex, [])
+    cleaner.refresh_days_left_labels(_plex_countdown_library(), plex, [])
 
     assert plex.labels == ["favorite", "leaving-7days"]
 
@@ -1038,7 +1038,7 @@ def test_existing_config_without_countdown_leaves_partial_item_labels_as_before(
         with open("tests/configs/0.3.6_leaving_soon_labels.yaml") as f:
             library = yaml.safe_load(f)["libraries"][0]
     else:
-        library = _library(days_left=False)
+        library = _plex_countdown_library(days_left=False)
 
     item = plex.item()
     cleaner._update_leaving_soon_labels(plex, [item], library["leaving_soon"]["labels"], library_config=library)
