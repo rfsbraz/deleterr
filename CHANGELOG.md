@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.9](https://github.com/rfsbraz/deleterr/compare/v0.3.8...v0.3.9) (2027-01-02)
+
+
+### Bug Fixes
+
+* **leaving-soon:** remove stale countdown labels from Plex items ([#503](https://github.com/rfsbraz/deleterr/issues/503)) ([6ccbb8a](https://github.com/rfsbraz/deleterr/commit/6ccbb8a48b71a33184328aef3c13eb6ea16c4340))
+
 ## [0.3.8](https://github.com/rfsbraz/deleterr/compare/v0.3.7...v0.3.8) (2026-12-23)
 
 
