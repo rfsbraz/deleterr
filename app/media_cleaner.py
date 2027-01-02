@@ -2458,6 +2458,20 @@ class MediaCleaner:
         return tags
 
     def _days_left_labels_on_item(self, item):
+        """Return the item's countdown labels, or None if full metadata can't be read."""
+        # Plex listings truncate labels, and plexapi only reloads automatically
+        # when the label list is empty (#499).
+        is_partial = getattr(item, "isPartialObject", None)
+        if callable(is_partial) and is_partial() is True:
+            try:
+                item.reload()
+            except Exception as e:
+                logger.warning(
+                    "Could not load full Plex metadata for '%s', leaving its days-left labels unchanged: %s",
+                    getattr(item, "title", "Unknown"),
+                    e,
+                )
+                return None
         return [tag for tag in self._item_label_tags(item) if is_days_left_label(tag)]
 
     def _parse_tagged_at(self, tagged_dates, rating_key):
@@ -2600,26 +2614,16 @@ class MediaCleaner:
 
     def _apply_days_left_label(self, item, desired, dry_run, base_label=None):
         current = self._days_left_labels_on_item(item)
+        if current is None:
+            return
         stale = [tag for tag in current if tag != desired]
         if base_label:
             stale = [
                 tag for tag in stale
                 if str(tag).lower() != str(base_label).lower()
             ]
-        for tag in stale:
-            if dry_run:
-                logger.info(
-                    "[DRY-RUN] Would remove label '%s' from '%s'",
-                    tag,
-                    getattr(item, "title", "Unknown"),
-                )
-            else:
-                self.media_server.remove_label(item, tag)
-                logger.debug(
-                    "Removed stale days-left label '%s' from '%s'",
-                    tag,
-                    getattr(item, "title", "Unknown"),
-                )
+        # Add first: plexapi addLabel sends back the labels cached on the item,
+        # so adding after removing would restore the removed countdown labels.
         if desired and desired not in current:
             if dry_run:
                 logger.info(
@@ -2635,8 +2639,23 @@ class MediaCleaner:
                     getattr(item, "title", "Unknown"),
                 )
 
+        for tag in stale:
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Would remove label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+            else:
+                self.media_server.remove_label(item, tag)
+                logger.debug(
+                    "Removed stale days-left label '%s' from '%s'",
+                    tag,
+                    getattr(item, "title", "Unknown"),
+                )
+
     def _clear_days_left_labels(self, item, dry_run, base_label=None):
-        for tag in self._days_left_labels_on_item(item):
+        for tag in self._days_left_labels_on_item(item) or []:
             if base_label and str(tag).lower() == str(base_label).lower():
                 continue
             if dry_run:
