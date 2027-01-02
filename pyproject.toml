@@ -1,6 +1,6 @@
 [project]
 name = "deleterr"
-version = "0.3.8"
+version = "0.3.9"
 description = "Intelligent media library cleanup for Plex, with user-friendly Leaving Soon notifications"
 readme = "README.md"
 license = "MIT"
